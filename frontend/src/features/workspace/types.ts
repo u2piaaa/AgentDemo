@@ -12,6 +12,7 @@ export type Options = {
   persona_id: string | null;
   include_global?: boolean;
   model_ids: string[];
+  auto_route?: boolean;
   effort: "low" | "medium" | "high" | null;
   tools_enabled?: boolean | null;
   summaries_enabled?: boolean;
@@ -45,6 +46,7 @@ export type Model = { id: string; name: string; provider: string; host: string }
 export type Catalog = {
   models: Model[];
   default_id: string;
+  route_groups?: string[][];
   embedding_host: string | null;
   rerank_host: string | null;
 };
@@ -53,6 +55,7 @@ export type WorkspaceTrace = {
   items?: SelectedItem[];
   options: Options;
   models: Model[];
+  auto_choice?: { candidates: Model[]; selected: number; reason: string };
   spaces: Pick<Space, "name" | "id">[];
   persona: string | null;
   history_count?: number;

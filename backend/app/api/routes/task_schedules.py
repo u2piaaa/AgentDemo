@@ -61,7 +61,7 @@ async def create_task_schedule(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     workspace = await task_workspace(
         session, current_user.id, get_settings(),
-        conversation if payload.conversation_id is not None else None, payload.workspace,
+        conversation if payload.conversation_id is not None else None, payload.workspace, prompt,
     )
     schedule = TaskSchedule(
         workspace=workspace,

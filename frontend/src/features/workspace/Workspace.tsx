@@ -131,6 +131,8 @@ export function useWorkspaceState(userId?: string) {
       !!selection.error ||
       effective.scope.space_ids.some((id) => !spaces.find((s) => s.id === id)) ||
       modelIds.some((id) => !catalog.models.some((m) => m.id === id)) ||
+      (!!effective.auto_route &&
+        !catalog.route_groups?.some((g) => modelIds.every((id) => g.includes(id)))) ||
       (!!effective.persona_id && !presets.some((p) => p.id === effective.persona_id)));
   return {
     page,

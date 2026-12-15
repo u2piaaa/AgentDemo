@@ -198,6 +198,7 @@ class WorkspaceOptions(StrictInput):
     persona_id: UUID | None = None
     include_global: bool = False
     model_ids: list[Name] = Field(default_factory=list, max_length=3)
+    auto_route: bool = False
     effort: Literal["low", "medium", "high"] | None = None
     tools_enabled: bool | None = None
     summaries_enabled: bool = True
@@ -220,6 +221,10 @@ class WorkspaceOptions(StrictInput):
             raise ValueError("自动保存问答需要选择单个空间、当前版本和对话模型")
         if self.scope.mode == "none" and (self.persona_id or self.semantic):
             raise ValueError("无记忆模式不能启用画像或资料检索")
+        if self.auto_route and (
+            len(self.model_ids) != 2 or "local" in self.model_ids or self.effort
+        ):
+            raise ValueError("自动选择需要两个对话模型，推理强度跟随服务配置")
         if len(set(self.model_ids)) != len(self.model_ids):
             raise ValueError("不能重复选择同一模型")
         if "local" in self.model_ids and (

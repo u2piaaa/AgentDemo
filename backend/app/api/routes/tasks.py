@@ -107,7 +107,7 @@ async def create_agent_task(
             return existing
     workspace = await task_workspace(
         session, current_user.id, get_settings(),
-        conversation if payload.conversation_id is not None else None, payload.workspace,
+        conversation if payload.conversation_id is not None else None, payload.workspace, prompt,
     )
     task = Task(
         name=(payload.name or _agent_task_name(prompt)).strip(),

@@ -304,9 +304,27 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
 
 function ModelEditor() {
   const { options, setOptions, catalog, local } = useWorkspace();
-  const [compare, setCompare] = useState(options.model_ids.length > 1);
+  const [compare, setCompare] = useState(!options.auto_route && options.model_ids.length > 1);
   const targets = catalog?.models ?? [];
   const ids = options.model_ids;
+  const group = catalog?.route_groups?.find((g) => g.includes(ids[0]));
+  function automatic(enabled: boolean) {
+    const other = group?.includes(ids[1]) ? ids[1] : group?.find((key) => key !== ids[0]);
+    if (enabled && !other) return;
+    setCompare(false);
+    setOptions({
+      ...options,
+      model_ids: enabled && other ? [ids[0], other] : [ids[0]],
+      auto_route: enabled,
+      effort: null,
+    });
+  }
+  function pickLane(index: number, id: string) {
+    const next = [...ids];
+    if (id === ids[1 - index]) next[1 - index] = ids[index];
+    next[index] = id;
+    setOptions({ ...options, model_ids: next });
+  }
   function select(key: string) {
     const simple = key === "local";
     const selected = compare && !simple && !local ? toggle(ids, key) : [key];
@@ -325,56 +343,95 @@ function ModelEditor() {
   }
   return (
     <>
-      {targets.filter((t) => t.id !== "local").length >= 2 && (
+      {(group || options.auto_route) && (
         <label className="check-option">
           <input
             type="checkbox"
-            checked={compare}
-            onChange={(e) => {
-              setCompare(e.target.checked);
-              if (!e.target.checked) setOptions({ ...options, model_ids: ids.slice(0, 1) });
-            }}
+            checked={!!options.auto_route}
+            onChange={(e) => automatic(e.target.checked)}
           />
-          并排对照 · 最多三个模型
+          按问题自动选择模型
         </label>
       )}
-      {targets.map((t) => (
-        <Choice
-          key={t.id}
-          label={t.name}
-          icon={t.id === "local" ? ScanText : Box}
-          hint={
-            t.id === "local"
-              ? "本机查找原文，不联网、不生成回答"
-              : t.provider === "loopback"
-                ? "本机推理 · " + t.host
-                : t.host
-          }
-          active={ids.includes(t.id)}
-          click={() => select(t.id)}
-          disabled={compare && ids.length === 3 && !ids.includes(t.id) && t.id !== "local"}
-        />
-      ))}
-      {compare && (
-        <p className="control-hint">问题与同一批资料会发送给选中的每个模型。默认沿用首个成功的回答。</p>
+      {options.auto_route ? (
+        group && ids.every((id) => group.includes(id)) ? (
+          <div className="auto-route">
+            {["常用模型", "深度分析"].map((label, index) => (
+              <label className="inline-select" key={label}>
+                {label}
+                <select aria-label={label} value={ids[index]} onChange={(e) => pickLane(index, e.target.value)}>
+                  {targets
+                    .filter((t) => group.includes(t.id))
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            ))}
+            <p className="control-hint">
+              本机按问题文本判断。长问题、推导、重构或多项问题用深度分析模型。其余使用常用模型。每轮只选一个，同一服务内切换。
+            </p>
+            <p className="control-hint">取消自动选择后可手动选模型、调整推理强度或并排对照。</p>
+          </div>
+        ) : (
+          <p className="control-hint">候选模型已变化，请取消自动选择并重新配置。</p>
+        )
+      ) : (
+        <>
+          {targets.filter((t) => t.id !== "local").length >= 2 && (
+            <label className="check-option">
+              <input
+                type="checkbox"
+                checked={compare}
+                onChange={(e) => {
+                  setCompare(e.target.checked);
+                  if (!e.target.checked) setOptions({ ...options, model_ids: ids.slice(0, 1) });
+                }}
+              />
+              并排对照 · 最多三个模型
+            </label>
+          )}
+          {targets.map((t) => (
+            <Choice
+              key={t.id}
+              label={t.name}
+              icon={t.id === "local" ? ScanText : Box}
+              hint={
+                t.id === "local"
+                  ? "本机查找原文，不联网、不生成回答"
+                  : t.provider === "loopback"
+                    ? "本机推理 · " + t.host
+                    : t.host
+              }
+              active={ids.includes(t.id)}
+              click={() => select(t.id)}
+              disabled={compare && ids.length === 3 && !ids.includes(t.id) && t.id !== "local"}
+            />
+          ))}
+          {compare && (
+            <p className="control-hint">问题与同一批资料会发送给选中的每个模型。默认沿用首个成功的回答。</p>
+          )}
+          {!local && (
+            <label className="inline-select">
+              推理强度
+              <select
+                value={options.effort ?? ""}
+                onChange={(e) =>
+                  setOptions({ ...options, effort: (e.target.value as Options["effort"]) || null })
+                }
+              >
+                <option value="">服务默认</option>
+                <option value="low">低</option>
+                <option value="medium">中</option>
+                <option value="high">高</option>
+              </select>
+            </label>
+          )}
+          {!local && <p className="control-hint">仅支持推理强度的模型可手动调整。</p>}
+        </>
       )}
-      {!local && (
-        <label className="inline-select">
-          推理强度
-          <select
-            value={options.effort ?? ""}
-            onChange={(e) =>
-              setOptions({ ...options, effort: (e.target.value as Options["effort"]) || null })
-            }
-          >
-            <option value="">服务默认</option>
-            <option value="low">低</option>
-            <option value="medium">中</option>
-            <option value="high">高</option>
-          </select>
-        </label>
-      )}
-      {!local && <p className="control-hint">仅支持推理强度的模型可手动调整。</p>}
     </>
   );
 }
@@ -613,7 +670,7 @@ export function ChatControls({
       <Menu
         icon={local ? ScanText : Sparkles}
         title="选择模型"
-        label={models.join(" / ") || "选择模型"}
+        label={opts.auto_route ? "自动选择" : models.join(" / ") || "选择模型"}
         disabled={busy || !catalog}
         style="model-control"
       >
@@ -673,6 +730,7 @@ export function RoutingHint() {
   return (
     <span>
       {prefix} → {hosts.join("、")}
+      {options.auto_route && " · 自动选择一个模型"}
       {options.include_global && preferences.traits.some((t) => t.enabled) && " · 通用特征"}
       {options.remember && " · 自动保存问答"}
       {options.scope.mode === "conversation" && options.recall_earlier && " · 回查早期原文"}
@@ -845,7 +903,11 @@ export function AnswerBody({
             <span>工具关闭</span>
           )}
           {trace.persona && <span>{trace.persona}</span>}
-          <span>{trace.models.map((m) => m.name).join(" / ")}</span>
+          <span>
+            {trace.auto_choice && "自动选择 · "}
+            {trace.models.map((m) => m.name).join(" / ")}
+            {trace.auto_choice && "（" + trace.auto_choice.reason + "）"}
+          </span>
           {trace.episode_id && (
             <button
               type="button"

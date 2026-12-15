@@ -213,3 +213,8 @@
 .earlier-load { display:grid; justify-items:center; margin:0 auto 20px; gap:8px; }
 .earlier-load .filter-chip { min-height:44px; }
 .earlier-approval > p { margin:6px 0; color:var(--text-soft); font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+
+
+.auto-route { border-top:1px solid var(--line); padding:6px 0; }
+.auto-route .inline-select select { max-width:65%; }
+.auto-route .control-hint { margin-top:8px; }

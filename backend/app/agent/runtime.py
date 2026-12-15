@@ -200,10 +200,14 @@ class AgentRuntime(AgentResponsePolicy):
         self.turn: WorkspaceTurn | None = None
         self._run_deadline: float | None = None
 
-    async def prepare_workspace(self, options: WorkspaceOptions, previous: dict | None = None):
+    async def prepare_workspace(
+        self, options: WorkspaceOptions, previous: dict | None = None, *, prompt: str = ""
+    ):
         if self.user_id is None:
             raise ValueError("A personal workspace requires a signed-in owner")
-        self.turn = await resolve_turn(self.session, self.user_id, self.settings, options, previous)
+        self.turn = await resolve_turn(
+            self.session, self.user_id, self.settings, options, previous, prompt=prompt
+        )
         self.model_gateway = self.turn.gateways[0]
         self.rag = RagService(
             self.session, user_id=self.user_id, scope=options.scope, offline=not options.semantic
@@ -211,7 +215,7 @@ class AgentRuntime(AgentResponsePolicy):
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[dict[str, str]]:
         if request.workspace and not self.turn:
-            await self.prepare_workspace(request.workspace)
+            await self.prepare_workspace(request.workspace, prompt=request.message)
         trace_id = uuid4().hex
         state: AgentGraphState = {
             "user_id": self.user_id,
@@ -377,7 +381,7 @@ class AgentRuntime(AgentResponsePolicy):
             # Workers and older callers inherit the bound scope too.
             await self.prepare_workspace(WorkspaceOptions.model_validate(
                 conversation.last_workspace or {"scope": conversation.memory_scope}
-            ))
+            ), prompt=state["message"])
         if self.turn:
             await bind_scope(self.session, conversation, self.turn, background=self.task_id is not None)
         return conversation

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -107,11 +108,52 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
     return result
 
 
+def endpoint_signature(route: ModelTarget) -> str:
+    if route.key == "local":
+        return "local"
+    url = urlsplit(route.settings.llm_base_url)
+    # A route can move to another port or path without its display name or
+    # hostname changing. Exclude credentials, queries and fragments.
+    parts = [url.scheme, url.hostname, url.port, url.path.rstrip("/")]
+    return sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def route_groups(routes: dict[str, ModelTarget]) -> list[list[str]]:
+    """Candidates must share the same configured endpoint and credential source."""
+    primary = [k for k in routes if k == "default" or k.startswith("extra-")]
+    local = [k for k in routes if k.startswith("loop-")]
+    return [keys for keys in (primary, local) if len(keys) >= 2]
+
+
+_ANALYSIS = re.compile(
+    r"深入|深度分析|推导|推理|论证|证明|逐步|多步|逐项分析|权衡|利弊|根因|排查|架构设计|"
+    r"重构|代码审查|对比分析|综合分析|可行性|风险分析|方案设计|"
+    r"\b(?:reasoning|prove|derive|debug|refactor|trade[ -]?offs?|step[ -]by[ -]step|"
+    r"root cause|deep dive|in depth|code review|design a system)\b",
+    re.IGNORECASE,
+)
+
+
+def choose_lane(prompt: str) -> tuple[int, str]:
+    """Transparent prompt-only rules. No extra inference and no use of private history."""
+    text = prompt.strip()
+    if len(text) >= 1200:
+        return 1, "长问题"
+    if _ANALYSIS.search(text):
+        return 1, "分析与推理"
+    if len(re.findall(r"[?？]", text)) >= 3 or len(
+        re.findall(r"^\s*(?:[-*]|[0-9]+[.、)])\s*\S", text, re.MULTILINE)
+    ) >= 4:
+        return 1, "多项问题"
+    return 0, "常规问题"
+
+
 def model_catalog(settings: Settings) -> dict:
     routes = targets(settings)
     return {
         "models": [route.describe() for route in routes.values()],
         "default_id": next(iter(routes)),
+        "route_groups": route_groups(routes),
         "embedding_host": hostname(settings.openai_base_url) if settings.openai_api_key else None,
         "rerank_host": hostname(settings.rag_rerank_url)
         if settings.rag_rerank_mode == "api"
@@ -243,6 +285,8 @@ async def resolve_turn(
     settings: Settings,
     options: WorkspaceOptions,
     previous: dict | None = None,
+    *,
+    prompt: str = "",
 ) -> WorkspaceTurn:
     available = targets(settings)
     ids = options.model_ids or [next(iter(available))]
@@ -252,6 +296,21 @@ async def resolve_turn(
         options = WorkspaceOptions.model_validate({**options.model_dump(), "model_ids": ids})
     except ValueError:
         raise HTTPException(422, "请重新选择模型和画像") from None
+    choice = None
+    if options.auto_route:
+        if not any(set(ids).issubset(group) for group in route_groups(available)):
+            raise HTTPException(422, "自动选择需要同一服务中配置的两个模型")
+        frozen = previous.get("auto_choice") if previous else None
+        if frozen:
+            lane, reason = frozen["selected"], frozen["reason"]
+        else:
+            lane, reason = choose_lane(prompt)
+        choice = {
+            "candidates": [available[k].describe() for k in ids],
+            "selected": lane,
+            "reason": reason,
+        }
+        ids = [ids[lane]]
     spaces = await require_spaces(session, user_id, options.scope.space_ids)
     persona_name = None
     style = {}
@@ -284,9 +343,12 @@ async def resolve_turn(
         "options": options.model_dump(mode="json"),
         "spaces": [{"id": str(s.id), "name": s.name, "revision": s.revision} for s in spaces],
         "models": models,
+        **({"auto_choice": choice} if choice else {}),
         "persona": persona_name,
         "profile_revision": sha256(preferences.encode()).hexdigest() if preferences else None,
     }
+    if not previous or "endpoints" in previous:
+        snapshot["endpoints"] = [endpoint_signature(available[k]) for k in options.model_ids]
     if options.include_global:
         snapshot["global_count"] = len(style.get("general_preferences", []))
     if options.scope.mode == "items":
@@ -334,6 +396,7 @@ async def task_workspace(
     settings: Settings,
     conversation: Conversation | None,
     options: WorkspaceOptions | None,
+    prompt: str,
 ) -> dict | None:
     """Freeze user intent, never credentials or full profile text, at queue admission."""
     if conversation and (getattr(conversation, "metadata_", None) or {}).get("import_digest"):
@@ -342,7 +405,7 @@ async def task_workspace(
         options = WorkspaceOptions.model_validate(conversation.last_workspace)
     if not options:
         return None
-    turn = await resolve_turn(session, user_id, settings, options)
+    turn = await resolve_turn(session, user_id, settings, options, prompt=prompt)
     if conversation:
         await bind_scope(session, conversation, turn, background=True)
     return turn.snapshot

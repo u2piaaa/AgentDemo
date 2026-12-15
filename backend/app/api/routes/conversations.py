@@ -147,7 +147,7 @@ async def chat_stream(
         options = payload.workspace or WorkspaceOptions.model_validate(
             conversation.last_workspace or {"scope": conversation.memory_scope}
         )
-        await runtime.prepare_workspace(options)
+        await runtime.prepare_workspace(options, prompt=payload.message)
         if payload.conversation_id:
             await bind_scope(session, conversation, runtime.turn)
     return EventSourceResponse(runtime.stream(payload))

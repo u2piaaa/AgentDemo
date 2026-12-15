@@ -284,7 +284,7 @@ export function NewChatDefaults() {
     const effort = opts.effort && { low: "低强度", medium: "中强度", high: "高强度" }[opts.effort];
     return [
       spaceLabel(opts.scope, spaces),
-      ...models,
+      ...(opts.auto_route ? ["自动选择", "常用 " + models[0], "深度分析 " + models[1]] : models),
       effort,
       profile,
       opts.include_global && "通用特征",

@@ -770,3 +770,83 @@ async def test_early_excerpt_requires_explicit_conversation_mode_and_fits_as_a_w
     )
     assert done["workspace"]["earlier_limited"] and not done["workspace"].get("earlier_ids")
     assert "SPLIT" not in str(gateway[-1]) and "latest" in str(gateway[-1])
+
+
+async def test_auto_routes_once_per_prompt_and_never_combines_service_credentials(
+    ws, gateway, monkeypatch
+):
+    c = ws.client
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openai_api_key", "private")
+    monkeypatch.setattr(settings, "local_llm_models", ["alpha", "beta"])
+    catalog = (await c.get("models")).json()
+    primary, loops = catalog["route_groups"]
+    assert len(primary) == 3 and len(loops) == 2
+    assert "openai" not in primary and not set(primary).intersection(loops)
+    auto = {"auto_route": True, "model_ids": primary[:2], "tools_enabled": False}
+    url = CHAT + "stream"
+    cid = None
+    for message, index in (
+        ("今天天气？", 0),
+        ("帮我逐步推导", 1),
+        ("a" * 1200, 1),
+        ("短句", 0),
+        ("1. alpha\n2. beta\n3. gamma\n4. delta", 1),
+        ("debug issue", 1),
+    ):
+        prompt = {"message": message, "conversation_id": cid}
+        if not cid:
+            prompt["workspace"] = auto
+        events, done = sse(await c.post(url, json=prompt))
+        trace = done["workspace"]
+        assert trace["auto_choice"]["selected"] == index
+        assert trace["options"]["model_ids"] == primary[:2]
+        assert [m["id"] for m in trace["models"]] == [primary[index]]
+        assert not done.get("answers") and not any("comparison" in event for _, event in events)
+        cid = done["conversation_id"]
+    assert [m for m, _ in gateway] == ["fast", "slow", "slow", "fast", "slow", "slow"]
+    for ids in (
+        [],
+        ["default"],
+        primary,
+        ["default", "local"],
+        ["default", "openai"],
+        [primary[0], loops[0]],
+    ):
+        bad = {**auto, "model_ids": ids}
+        assert (await c.post(url, json={"message": "x", "workspace": bad})).status_code == 422
+    assert (
+        await c.post(url, json={"message": "x", "workspace": {**auto, "effort": "high"}})
+    ).status_code == 422
+    _, done = sse(
+        await c.post(url, json={"message": "hi", "workspace": {**auto, "model_ids": loops}})
+    )
+    assert done["workspace"]["models"][0]["provider"] == "loopback"
+
+
+async def test_frozen_auto_route_keeps_both_candidates_and_does_not_switch_on_resume(
+    ws, gateway, monkeypatch
+):
+    from app.services.workspace_turn import task_workspace, resolve_turn, choose_lane
+    from app.workspace_schemas import WorkspaceOptions
+    from fastapi import HTTPException
+
+    settings = get_settings()
+    keys = (await ws.client.get("models")).json()["route_groups"][0][:2]
+    opts = WorkspaceOptions(auto_route=True, model_ids=keys)
+    assert choose_lane("甲？乙？丙？")[0] == 1
+    async with ws.sessions() as db:
+        snapshot = await task_workspace(db, ws.owner, settings, None, opts, "对比分析")
+        assert snapshot["auto_choice"]["selected"] == 1
+        turn = await resolve_turn(db, ws.owner, settings, opts, snapshot, prompt="hi")
+        assert turn.snapshot == snapshot
+        assert len(turn.gateways) == 1 and turn.gateways[0].settings.llm_chat_model == "slow"
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, "llm_base_url", "http://test.local:9010/v1")
+            with pytest.raises(HTTPException) as changed:
+                await resolve_turn(db, ws.owner, settings, opts, snapshot)
+            assert changed.value.status_code == 409
+        monkeypatch.setattr(settings, "llm_chat_model", "other")
+        with pytest.raises(HTTPException) as exc:
+            await resolve_turn(db, ws.owner, settings, opts, snapshot)
+        assert exc.value.status_code == 409
