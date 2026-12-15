@@ -23,7 +23,7 @@ import { Attachment } from "./Attachment";
 import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
-import { LocalAccess, inClient, onDevice } from "./LocalAccess";
+import { LocalAccess, ModelSettingsLink, onDevice } from "./LocalAccess";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
@@ -69,11 +69,7 @@ function SettingsPage() {
             <Box size={18} />
             可选模型与检索服务
           </h3>
-          {inClient() && (
-            <a className="web-entry" href={location.origin + "/#setup-models"} target="_blank" rel="noopener noreferrer">
-              <Settings2 size={15} />打开模型设置
-            </a>
-          )}
+          <ModelSettingsLink />
           {catalog?.models.map((model) => (
             <div className="model-row" key={model.id}>
               <span>
@@ -110,8 +106,10 @@ function SettingsPage() {
             同一个服务配置两个及以上模型后，可在模型菜单开启自动选择，自己指定常用与深度分析模型。以本轮文本按规则选择，不用其他服务判断。模型选择记录可在回答下方查看。
           </p>
           <p>
-            已有本机推理服务时，可设置 LOCAL_LLM_BASE_URL 和
-            LOCAL_LLM_MODELS。选择本机模型时默认关闭工具和外部语义检索。若同时选择远端模型，远端也会收到相同上下文。
+            {onDevice()
+              ? "已有本机推理服务时，在模型设置中选择「接入本机模型」，填写服务根地址和模型名称。"
+              : "已有本机推理服务时，可设置 LOCAL_LLM_BASE_URL 和 LOCAL_LLM_MODELS。"}
+            选择本机模型时默认关闭工具和外部语义检索。若同时选择远端模型，远端也会收到相同上下文。
           </p>
         </section>
         <section>

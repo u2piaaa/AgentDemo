@@ -115,7 +115,7 @@ def test_model(app):
             subprocess.run([*command, "reset"], check=True)
 
 
-def test_install(setup, directory):
+def test_install(setup, directory, browser=False):
     root = directory / "中文 空间"
     listening = ports()
     ui, api_port = listening
@@ -128,6 +128,10 @@ def test_install(setup, directory):
     original = digest(exe)
     require(not personal.exists(), "Installer shipped runtime data")
     with serve(root, first=True):
+        if browser:
+            subprocess.run([
+                "node", ROOT / "frontend/qa/offline.mjs", f"http://127.0.0.1:{ui}/",
+            ], check=True, timeout=120)
         attached = api(api_port, "auth/register", data=account)
         other = api(ui, "auth/login", data=account)
         require(attached["token"] != other["token"], "Both sessions use the same token")
@@ -192,6 +196,7 @@ def test_install(setup, directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", type=Path, default=ROOT / ".local/releases/AgentDemo-Setup.exe")
+    parser.add_argument("--browser", action="store_true", help="Check offline onboarding with Chrome")
     args = parser.parse_args()
     setup = args.setup.resolve()
     require(digest(setup) == setup.with_suffix(".exe.sha256").read_text().split()[0], "SHA-256 mismatch")
@@ -199,7 +204,7 @@ def main():
     local.mkdir(exist_ok=True)
     case = local / ("qa-release-" + secrets.token_hex(8))
     case.mkdir()
-    test_install(setup, case)
+    test_install(setup, case, browser=args.browser)
     if case.resolve().parent != local or not case.name.startswith("qa-release-"):
         raise RuntimeError("Unexpected check directory")
     shutil.rmtree(case)

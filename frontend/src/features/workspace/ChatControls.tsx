@@ -36,6 +36,7 @@ import type { Citation, Conversation } from "../../types";
 import type { DraftMessage } from "../runtime/runtimeTrace";
 import { CopyButton, MessageContent } from "../chat/MessageContent";
 import { Emblem } from "./Shared";
+import { ModelSettingsLink, inClient, onDevice } from "./LocalAccess";
 import { fetchedSources } from "./fetchedSources";
 import { useAction, useWorkspace } from "./Workspace";
 import {
@@ -435,6 +436,16 @@ function ModelEditor() {
           )}
           {!local && <p className="control-hint">仅支持推理强度的模型可手动调整。</p>}
         </>
+      )}
+      {onDevice() && (
+        <div className="model-setup">
+          {targets.length === 1 && targets[0].id === "local" && (
+            <p className="control-hint">需要生成回答时，可以接入本机模型或兼容服务。</p>
+          )}
+          {inClient() ? <ModelSettingsLink /> : (
+            <p className="control-hint">右键系统托盘中的 AgentDemo 图标，选择「模型设置」。</p>
+          )}
+        </div>
       )}
     </>
   );

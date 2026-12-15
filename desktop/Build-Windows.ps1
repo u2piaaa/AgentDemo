@@ -2,9 +2,11 @@
 param(
     [string]$Cache,
     [string]$OutputDirectory,
+    [switch]$CheckBrowser,
     [switch]$SkipInstallerSmoke
 )
 $ErrorActionPreference = 'Stop'
+if ($CheckBrowser -and $SkipInstallerSmoke) { throw 'Browser verification requires installer checks' }
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Cache) { $Cache = Join-Path $root '.local\windows' }
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root '.local\releases' }
@@ -39,6 +41,8 @@ try {
     Invoke-CheckedBuild 'python' @('-B', 'desktop/package.py', '--cache', $Cache, '--out', $OutputDirectory)
     if (-not $SkipInstallerSmoke) {
         $setup = Join-Path $OutputDirectory 'AgentDemo-Setup.exe'
-        Invoke-CheckedBuild 'python' @('-B', 'desktop/verify_release.py', '--setup', $setup)
+        $checks = @('-B', 'desktop/verify_release.py', '--setup', $setup)
+        if ($CheckBrowser) { $checks += '--browser' }
+        Invoke-CheckedBuild 'python' $checks
     }
 } finally { Pop-Location }

@@ -218,3 +218,6 @@
 .auto-route { border-top:1px solid var(--line); padding:6px 0; }
 .auto-route .inline-select select { max-width:65%; }
 .auto-route .control-hint { margin-top:8px; }
+.model-setup { border-top: 1px solid var(--line); margin-top: 6px; padding: 10px 0 4px; }
+.model-setup .control-hint { margin-bottom: 4px; }
+.model-setup .web-entry { padding: 4px 10px; min-height: 36px; font-size: 13px; color: var(--primary); }

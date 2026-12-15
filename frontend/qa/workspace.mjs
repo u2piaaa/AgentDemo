@@ -263,6 +263,10 @@ async function pairedViews() {
     if (/^https?:/.test(request.url()) && !request.url().startsWith(origin)) errors.push("Off-origin request");
   });
   const button = (name) => web.getByRole("button", { name, exact: true });
+  await b(/选择模型，Orchid/).click();
+  const modelSettings = page.getByRole("link", { name: "打开模型设置" });
+  assert.equal(await modelSettings.getAttribute("href"), origin + "#setup-models");
+  await page.keyboard.press("Escape");
   await send("在独立客户端记录候机楼 Gate-118");
   await q(".message.assistant > .message-actions").waitFor();
   const link = page.getByRole("link", { name: "在浏览器打开当前对话" });
@@ -282,6 +286,10 @@ async function pairedViews() {
   await web.locator(".message.user").filter({ hasText: "Gate-118" }).waitFor();
   assert.doesNotMatch(await web.locator(".message-list").innerText(), /Gate-442/);
   assert.equal(new URL(web.url()).hash, "#chat");
+  await web.getByRole("button", { name: /选择模型，Orchid/ }).click();
+  await web.getByText(/右键系统托盘中的 AgentDemo 图标/).waitFor();
+  assert.equal(await web.getByRole("link", { name: "打开模型设置" }).count(), 0);
+  await web.keyboard.press("Escape");
   await web.locator("#chat-input").fill("网页草稿不要覆盖");
   await q(".conversation-select").nth(1).click();
   await q(".message.user").filter({ hasText: "Gate-118" }).waitFor();

@@ -1,4 +1,4 @@
-import { Check, Copy, ExternalLink, Globe2, Monitor } from "lucide-react";
+import { Check, Copy, ExternalLink, Globe2, Monitor, Settings2 } from "lucide-react";
 import { useState } from "react";
 import { useWorkspace } from "./Workspace";
 
@@ -22,6 +22,15 @@ export function WebEntry({ chat, compact = false }: { chat?: string | null; comp
        title={label} aria-label={label} className={compact ? "icon-button web-entry" : "web-entry"}>
       {compact ? <Globe2 size={18} /> : <ExternalLink size={15} />}
       {compact ? <span>网页版</span> : "在浏览器打开"}
+    </a>
+  );
+}
+
+export function ModelSettingsLink() {
+  if (!inClient()) return null;
+  return (
+    <a className="web-entry" href={location.origin + "/#setup-models"} target="_blank" rel="noopener noreferrer">
+      <Settings2 size={15} />打开模型设置
     </a>
   );
 }
