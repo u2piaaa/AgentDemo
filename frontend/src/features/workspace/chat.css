@@ -160,3 +160,9 @@
   .empty-state h3 { font-size: 20px; }
   .first-actions { margin-top: 6px; }
 }
+
+.task-scope { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+.task-scope svg { flex: none; color: var(--primary); }
+.schedule-actions { flex-wrap: wrap; }
+.schedule-actions .destructive { margin-left: auto; }
+:is(input,textarea)::placeholder { opacity: 1; color: var(--text-muted); }

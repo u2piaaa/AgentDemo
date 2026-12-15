@@ -161,7 +161,10 @@ def build_scheduled_task(
     return Task(
         name=schedule.name,
         kind=TASK_KIND_AGENT,
-        input_={"prompt": schedule.prompt},
+        input_={
+            "prompt": schedule.prompt,
+            **({"workspace": schedule.workspace} if getattr(schedule, "workspace", None) else {}),
+        },
         user_id=schedule.user_id,
         conversation_id=schedule.conversation_id,
         schedule_id=schedule.id,

@@ -1,3 +1,4 @@
+import { TaskScope } from "./TaskScope";
 import { displayLabel } from "../runtime/display";
 import { Loader2, X } from "lucide-react";
 
@@ -72,6 +73,7 @@ function TaskCard({ task, isCancelling, onCancel }: TaskCardProps) {
       >
         <span style={{ width: `${progress}%` }} />
       </div>
+      {task.kind === "agent" && <TaskScope value={task.input?.workspace}/>}
       <div className="task-meta">
         <span>{progress}%</span>
         {task.kind === "agent" ? <span>后台执行</span> : null}

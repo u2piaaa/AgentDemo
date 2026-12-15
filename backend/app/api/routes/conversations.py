@@ -10,7 +10,9 @@ from app.agent.runtime import AgentRuntime
 from app.db.database import get_session
 from app.models.conversation import Conversation, MemorySummary, Message
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
-from app.models.task import Task
+from app.models.base import utc_now
+from app.models.task_schedule import TaskSchedule
+from app.models.task import Task, TASK_STATUS_QUEUED, TASK_STATUS_RUNNING, TASK_STATUS_CANCELLED
 from app.models.tool import ToolCall
 from app.services.tool_approvals import ToolApprovalStore
 from app.core.config import get_settings
@@ -197,6 +199,20 @@ async def get_owned_conversation(
 
 async def cleanup_conversation_records(session: AsyncSession, conversation_id: UUID) -> None:
     document_ids = select(KnowledgeDocument.id).where(KnowledgeDocument.conversation_id == conversation_id)
+    # Prevent a deleted project schedule or queued prompt from starting a new unrestricted chat.
+    # Existing tool and task audit rows survive. Clearing the lease also fences active workers.
+    await session.execute(delete(TaskSchedule).where(TaskSchedule.conversation_id == conversation_id))
+    await session.execute(
+        update(Task)
+        .where(
+            Task.conversation_id == conversation_id,
+            Task.status.in_([TASK_STATUS_QUEUED, TASK_STATUS_RUNNING]),
+        )
+        .values(
+            status=TASK_STATUS_CANCELLED, finished_at=utc_now(), run_token=None,
+            lease_expires_at=None, next_attempt_at=None, error="关联对话已删除，任务已停止",
+        )
+    )
     await session.execute(
         update(Task).where(Task.conversation_id == conversation_id).values(conversation_id=None)
     )

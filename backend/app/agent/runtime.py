@@ -353,7 +353,7 @@ class AgentRuntime(AgentResponsePolicy):
                 conversation.last_workspace or {"scope": conversation.memory_scope}
             ))
         if self.turn:
-            await bind_scope(self.session, conversation, self.turn)
+            await bind_scope(self.session, conversation, self.turn, background=self.task_id is not None)
         return conversation
 
     async def _retrieve_context(

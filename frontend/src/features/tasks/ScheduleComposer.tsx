@@ -80,11 +80,11 @@ export function ScheduleComposer({
   return (
     <fieldset
       className="schedule-composer"
-      disabled={disabled || isCreating}
+      disabled={isCreating}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          void submitSchedule();
+          if (!disabled) void submitSchedule();
         }
       }}
     >
@@ -169,6 +169,7 @@ export function ScheduleComposer({
         onChange={(event) => setMaxAttempts(Number(event.target.value))}
       />
 
+      <small>提交后使用当前的空间、画像和模型。相关配置有变化时，任务会停止并提示重新核对。</small>
       <small>前一次任务结束后才能再次执行。服务恢复时只补跑 5 分钟内最近的一次。每次任务限时 15 分钟，单次尝试限时 3 分钟。</small>
       {validationError ? <p className="inline-error" role="alert">{validationError}</p> : null}
       {error ? <p className="inline-error" role="alert">{error}</p> : null}

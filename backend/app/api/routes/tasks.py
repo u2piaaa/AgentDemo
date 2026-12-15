@@ -22,6 +22,7 @@ from app.models.task import (
     Task,
     is_valid_task_status_transition,
 )
+from app.services.workspace_turn import task_workspace
 from app.schemas import AgentTaskCreate, TaskCreate, TaskRead, TaskUpdate
 
 router = APIRouter(prefix="/tasks", tags=["tasks"])
@@ -104,10 +105,14 @@ async def create_agent_task(
             if scheduler is not None and existing.status == TASK_STATUS_QUEUED:
                 scheduler.enqueue(existing.id)
             return existing
+    workspace = await task_workspace(
+        session, current_user.id, get_settings(),
+        conversation if payload.conversation_id is not None else None, payload.workspace,
+    )
     task = Task(
         name=(payload.name or _agent_task_name(prompt)).strip(),
         kind=TASK_KIND_AGENT,
-        input_={"prompt": prompt},
+        input_={"prompt": prompt, **({"workspace": workspace} if workspace else {})},
         user_id=current_user.id,
         conversation_id=payload.conversation_id,
         status=TASK_STATUS_QUEUED,
@@ -285,6 +290,8 @@ def _agent_task_name(prompt: str) -> str:
 
 def _request_fingerprint(payload: AgentTaskCreate) -> str:
     values = payload.model_dump(mode="json", exclude={"idempotency_key"})
+    if payload.workspace is None:
+        values.pop("workspace", None)  # Preserve existing clients' idempotency keys.
     values["name"] = (payload.name or _agent_task_name(payload.prompt)).strip()
     values["max_attempts"] = payload.max_attempts or get_settings().agent_task_default_max_attempts
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()

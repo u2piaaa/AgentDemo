@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from random import uniform
 import logging
 
+from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agent.runtime import AgentRuntime
@@ -21,6 +22,7 @@ from app.models.task import (
     Task,
 )
 from app.schemas import ChatRequest
+from app.workspace_schemas import WorkspaceOptions
 from app.models.conversation import Conversation
 from app.services.task_lease import (
     TaskLease, TaskLeaseLost, current_task_lease, lock_task_lease, REPLAY_BLOCKED_ERROR,
@@ -114,6 +116,7 @@ class AgentTaskRunner:
             if task is None or task.kind != TASK_KIND_AGENT or task.status != TASK_STATUS_QUEUED:
                 return TaskRunOutcome()
             now = datetime.now(UTC)
+            workspace = (task.input_ or {}).get("workspace")
             prompt = str((task.input_ or {}).get("prompt") or "").strip()
             error = None
             if not prompt:
@@ -161,6 +164,10 @@ class AgentTaskRunner:
                         session=runtime_session, plugin_registry=self.tool_registry,
                         user_id=user_id, task_id=task_id,
                     )
+                    if workspace:
+                        await runtime.prepare_workspace(
+                            WorkspaceOptions.model_validate(workspace["options"]), workspace
+                        )
                     async with aclosing(runtime.stream(ChatRequest(
                         conversation_id=conversation_id, message=prompt, task_type="background",
                     ))) as stream:
@@ -196,6 +203,10 @@ class AgentTaskRunner:
                 task.lease_expires_at = None
                 task.run_token = None
                 await session.commit()
+            return TaskRunOutcome()
+        except HTTPException as exc:
+            with suppress(TaskLeaseLost):
+                return await self._finish_or_retry(str(exc.detail), retryable=False)
             return TaskRunOutcome()
         except TaskLeaseLost:
             return TaskRunOutcome()

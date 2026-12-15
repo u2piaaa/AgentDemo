@@ -44,6 +44,7 @@ import {
   createConversation,
   createTaskSchedule,
   deleteConversation,
+  deleteTaskSchedule,
   getCurrentUser,
   getAuthStatus,
   getConversations,
@@ -216,7 +217,7 @@ export function App() {
     if (!area) return;
     area.style.height = "auto";
     area.style.height = `${Math.min(area.scrollHeight, 200)}px`;
-  }, [input, currentUser]);
+  }, [input, currentUser, desk.page]);
 
   useEffect(() => {
     let active = true;
@@ -398,7 +399,7 @@ export function App() {
     const list = messageListRef.current;
     if (!list) return;
     if (followLatest.current) list.scrollTop = list.scrollHeight;
-  }, [messages, executionTraces]);
+  }, [messages, executionTraces, desk.page]);
 
   useEffect(() => {
     if (!currentUser || !activeConversationId) {
@@ -440,6 +441,13 @@ export function App() {
         setScheduleError("");
         if (completedTask && !isStreaming) {
           setStatus(taskStatusLabel(completedTask.status));
+          if (!streamStopped.current && !pendingConfirmationConversationRef.current) {
+            const nextMessages = await getMessages(activeConversationId!);
+            if (!isActive) return;
+            setMessages(nextMessages);
+            setCitations(extractLatestCitations(nextMessages));
+            desk.refresh();
+          }
         }
       } catch (error) {
         if (!isActive) return;
@@ -754,11 +762,12 @@ export function App() {
         setExecutionTraces({});
         setConfirmationDecisions({});
       }
-      const task = await createAgentTask(text, conversationId);
+      const task = await createAgentTask(text, conversationId, desk.options);
       taskStatusRef.current = { ...taskStatusRef.current, [task.id]: task.status };
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
       setInput("");
       setStatus("后台任务已排队");
+      desk.notify("后台任务已排队，可在运行详情查看");
     } catch (error) {
       const message = error instanceof Error ? error.message : "创建后台任务失败";
       setTaskError(message);
@@ -772,7 +781,7 @@ export function App() {
     draft: Omit<TaskScheduleCreateInput, "prompt" | "conversation_id">
   ) {
     const text = input.trim();
-    if (!text || isStreaming || isCreatingSchedule) return;
+    if (!text || isStreaming || isCreatingSchedule || desk.unavailable || !desk.catalog) return;
     setIsCreatingSchedule(true);
     setScheduleError("");
     setStatus("正在创建计划");
@@ -794,6 +803,7 @@ export function App() {
       }
       const schedule = await createTaskSchedule({
         ...draft,
+        workspace: desk.options,
         prompt: text,
         conversation_id: conversationId
       });
@@ -804,6 +814,7 @@ export function App() {
       setInput("");
       setIsScheduleComposerOpen(false);
       setStatus("计划已创建");
+      desk.notify("计划已创建，可在运行详情管理");
     } catch (error) {
       const message = error instanceof Error ? error.message : "创建计划失败";
       setScheduleError(message);
@@ -813,11 +824,17 @@ export function App() {
     }
   }
 
-  async function handleToggleSchedule(schedule: TaskSchedule) {
+  async function handleToggleSchedule(schedule: TaskSchedule, remove = false) {
     if (updatingScheduleIds.has(schedule.id)) return;
     setUpdatingScheduleIds((current) => new Set(current).add(schedule.id));
     setScheduleError("");
     try {
+      if (remove) {
+        await deleteTaskSchedule(schedule.id);
+        setSchedules(current => current.filter(item => item.id !== schedule.id));
+        setStatus("计划已删除");
+        return;
+      }
       const updated = await setTaskScheduleEnabled(schedule.id, !schedule.enabled);
       setSchedules((current) =>
         current.map((item) => (item.id === updated.id ? updated : item))
@@ -1048,7 +1065,7 @@ export function App() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const text = input.trim();
-    if (!text || isStreaming || !desk.catalog || desk.unavailable || isUploading) return;
+    if (!text || isStreaming || !desk.catalog || desk.unavailable || isUploading || isCreatingSchedule || isCreatingTask) return;
     const run = streamScope.current.begin();
     streamStopped.current = false;
     followLatest.current = true;
@@ -1569,7 +1586,7 @@ export function App() {
               </div>
               <ScheduleComposer
                 open={isScheduleComposerOpen}
-                disabled={isStreaming || !input.trim()}
+                disabled={isStreaming || !input.trim() || !desk.catalog || desk.unavailable || isUploading}
                 isCreating={isCreatingSchedule}
                 error={scheduleError}
                 onClose={() => setIsScheduleComposerOpen(false)}
@@ -1580,13 +1597,13 @@ export function App() {
                   accept=".txt,.md,.pdf,.docx,text/plain,text/markdown,application/pdf"
                   onChange={(event) => handleUploadDocument(event.target.files?.[0])}/>
                 <ChatControls bound={!!messages.length || !!activeConversation?.memory_scope}
-                  busy={isStreaming || isUploading} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
+                  busy={isStreaming || isUploading || isCreatingSchedule || isCreatingTask} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
                   attach={() => fileInputRef.current?.click()} schedule={() => setIsScheduleComposerOpen(current => !current)}
                   background={() => void handleCreateBackgroundTask()}/>
                 <div className="composer-actions">
                   {isStreaming ? <button className="send-button stop-button" type="button" aria-label="停止生成"
                     title="停止生成" onClick={() => streamScope.current.stop()}><Square size={17} fill="currentColor" /></button>
-                    : <button className="send-button" aria-label="发送消息" title="发送消息" disabled={isCreatingTask || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
+                    : <button className="send-button" aria-label="发送消息" title="发送消息" disabled={isCreatingTask || isCreatingSchedule || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
                       <ArrowUp size={21} aria-hidden="true" />
                     </button>}
                 </div>
@@ -1662,6 +1679,7 @@ export function App() {
                 isLoading={isLoadingSchedules}
                 updatingIds={updatingScheduleIds}
                 onToggle={(schedule) => void handleToggleSchedule(schedule)}
+                onDelete={(schedule) => void handleToggleSchedule(schedule, true)}
                 onRunNow={(schedule) => void handleRunScheduleNow(schedule)}
               />
             </section>
@@ -1874,7 +1892,7 @@ export function App() {
             aria-labelledby="delete-conversation-title"
           >
             <h3 id="delete-conversation-title">确定删除这条对话？</h3>
-            <p>将同时删除「{conversationToDelete.title}」的消息、附件和关联片段。已创建的独立副本会保留。</p>
+            <p>将同时删除「{conversationToDelete.title}」的消息、附件、片段和定时计划，并停止关联任务。独立副本和运行审计会保留。</p>
             <div className="confirm-actions">
               <button className="icon-button text-button" onClick={() => setConversationToDelete(null)}>
                 取消

@@ -132,6 +132,7 @@ export type Task = {
 };
 
 export type TaskSchedule = {
+  workspace?: WorkspaceTrace | null;
   id: string;
   conversation_id: string | null;
   name: string;
@@ -155,6 +156,7 @@ export type TaskSchedule = {
 };
 
 export type TaskScheduleCreateInput = {
+  workspace?: Options;
   prompt: string;
   conversation_id: string | null;
   schedule_kind: TaskSchedule["schedule_kind"];

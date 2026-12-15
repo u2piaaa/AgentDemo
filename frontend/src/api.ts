@@ -256,12 +256,13 @@ export async function reindexDocument(documentId: string, embed = false): Promis
 
 export async function createAgentTask(
   prompt: string,
-  conversationId: string | null
+  conversationId: string | null,
+  workspace?: Options
 ): Promise<Task> {
   const response = await request("/api/tasks/agent", {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ prompt, conversation_id: conversationId })
+    body: JSON.stringify({ prompt, conversation_id: conversationId, workspace })
   });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "创建后台任务失败"));
   return response.json();
@@ -308,6 +309,13 @@ export async function setTaskScheduleEnabled(
   });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "更新计划失败"));
   return response.json();
+}
+
+export async function deleteTaskSchedule(id: string) {
+  const response = await request("/api/task-schedules/" + encodeURIComponent(id), {
+    method: "DELETE", headers: authHeaders()
+  });
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "删除计划失败"));
 }
 
 export async function runTaskScheduleNow(scheduleId: string): Promise<Task> {

@@ -240,11 +240,13 @@ async def resolve_turn(
         "profile_revision": sha256(preferences.encode()).hexdigest() if preferences else None,
     }
     if previous and any(previous.get(key) != snapshot[key] for key in snapshot):
-        raise HTTPException(409, "空间、画像或模型配置已变化，请取消原审批并重新提问")
+        raise HTTPException(409, "空间、画像或模型配置已变化，请重新核对选项后提交")
     return WorkspaceTurn(options, snapshot, gateways)
 
 
-async def bind_scope(session: AsyncSession, conversation: Conversation, turn: WorkspaceTurn):
+async def bind_scope(
+    session: AsyncSession, conversation: Conversation, turn: WorkspaceTurn, *, background=False
+):
     """A different retrieval boundary always starts a fresh thread, including after reload."""
     saved = conversation.memory_scope
     requested = turn.options.scope
@@ -256,11 +258,34 @@ async def bind_scope(session: AsyncSession, conversation: Conversation, turn: Wo
         )
         if has_messages:
             raise HTTPException(409, "原有对话包含其他上下文，请切换到新对话")
+    if saved and background:
+        # A delayed job must not change the model and privacy options of the interactive composer.
+        return
     conversation.metadata_ = {
         **(conversation.metadata_ or {}),
         "memory_scope": requested.model_dump(mode="json"),
         "last_workspace": turn.snapshot["options"],
     }
+
+
+async def task_workspace(
+    session: AsyncSession,
+    user_id: UUID,
+    settings: Settings,
+    conversation: Conversation | None,
+    options: WorkspaceOptions | None,
+) -> dict | None:
+    """Freeze user intent, never credentials or full profile text, at queue admission."""
+    if conversation and (getattr(conversation, "metadata_", None) or {}).get("import_digest"):
+        raise HTTPException(409, "归档只能通过独立副本继续")
+    if not options and conversation and getattr(conversation, "last_workspace", None):
+        options = WorkspaceOptions.model_validate(conversation.last_workspace)
+    if not options:
+        return None
+    turn = await resolve_turn(session, user_id, settings, options)
+    if conversation:
+        await bind_scope(session, conversation, turn, background=True)
+    return turn.snapshot
 
 
 async def validate_pending_workspace(

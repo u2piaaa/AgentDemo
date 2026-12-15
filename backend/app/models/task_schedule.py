@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import UUID as PgUUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -24,6 +24,7 @@ class TaskSchedule(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     name: Mapped[str] = mapped_column(String(200))
     prompt: Mapped[str] = mapped_column(Text)
+    workspace: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     schedule_kind: Mapped[str] = mapped_column(String(32), index=True)
     timezone: Mapped[str] = mapped_column(String(80), default="UTC")
     run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

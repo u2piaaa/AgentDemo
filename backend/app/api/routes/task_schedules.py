@@ -12,6 +12,7 @@ from app.db.database import get_session
 from app.models.task import Task
 from app.models.task_schedule import TaskSchedule
 from app.schemas import TaskRead, TaskScheduleCreate, TaskScheduleRead, TaskScheduleUpdate
+from app.services.workspace_turn import task_workspace
 from app.services.task_schedules import active_schedule_task, build_scheduled_task, initial_next_run
 
 router = APIRouter(prefix="/task-schedules", tags=["task-schedules"])
@@ -58,7 +59,12 @@ async def create_task_schedule(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    workspace = await task_workspace(
+        session, current_user.id, get_settings(),
+        conversation if payload.conversation_id is not None else None, payload.workspace,
+    )
     schedule = TaskSchedule(
+        workspace=workspace,
         user_id=current_user.id,
         conversation_id=payload.conversation_id,
         name=(payload.name or _agent_task_name(prompt)).strip(),
@@ -77,6 +83,17 @@ async def create_task_schedule(
     await session.commit()
     await session.refresh(schedule)
     return schedule
+
+
+@router.delete("/{schedule_id}", status_code=204)
+async def delete_schedule(
+    schedule_id: UUID, current_user: CurrentUser, session: AsyncSession = Depends(get_session)
+) -> None:
+    schedule = await get_owned_schedule(session, schedule_id, current_user.id)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="找不到此计划")
+    await session.delete(schedule)
+    await session.commit()
 
 
 @router.patch("/{schedule_id}", response_model=TaskScheduleRead)

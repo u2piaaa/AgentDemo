@@ -176,6 +176,7 @@ class TaskCreate(BaseModel):
 
 
 class AgentTaskCreate(BaseModel):
+    workspace: WorkspaceOptions | None = None
     prompt: str = Field(min_length=1, max_length=20_000)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     conversation_id: UUID | None = None
@@ -204,6 +205,7 @@ class AgentTaskCreate(BaseModel):
 
 
 class TaskScheduleCreate(BaseModel):
+    workspace: WorkspaceOptions | None = None
     prompt: str = Field(min_length=1, max_length=20_000)
     name: str | None = Field(default=None, min_length=1, max_length=200)
     conversation_id: UUID | None = None
@@ -247,6 +249,7 @@ class TaskScheduleUpdate(BaseModel):
 
 
 class TaskScheduleRead(BaseModel):
+    workspace: dict | None = None
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID

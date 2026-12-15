@@ -159,6 +159,8 @@ async def test_delete_conversation_cleans_related_records_before_delete() -> Non
     await delete_conversation(conversation.id, current_user=user, session=session)  # type: ignore[arg-type]
 
     assert executed_table_names(session) == [
+        "task_schedules",
+        "tasks",
         "tasks",
         "tool_calls",
         "knowledge_chunks",
