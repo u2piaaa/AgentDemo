@@ -13,7 +13,8 @@ import {
   UserRound,
 } from "lucide-react";
 import { SpaceEditor, Catalog, PresetEditor } from "./Catalog";
-import { GlobalSearch, History, ImportHistory } from "./History";
+import { GlobalSearch, History } from "./History";
+import { ImportHistory } from "./ImportHistory";
 import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
 import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";

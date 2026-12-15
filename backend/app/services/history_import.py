@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from hashlib import sha256
 import json
 import re
@@ -31,7 +32,7 @@ class Thread:
     messages: list[tuple[str, str]]
     started: datetime | None
 
-    @property
+    @cached_property
     def digest(self) -> str:
         data = json.dumps([self.platform, self.title, self.messages], ensure_ascii=False)
         return sha256(data.encode()).hexdigest()
@@ -103,6 +104,7 @@ def timestamp(value) -> datetime | None:
             result = datetime.fromisoformat(str(value))
             if not result.tzinfo:
                 result = result.replace(tzinfo=UTC)
+        result = result.astimezone(UTC)
         return result if 1970 <= result.year <= 9998 else None
     except (OSError, ValueError, TypeError, OverflowError):
         return None
@@ -136,7 +138,7 @@ def parse_threads(filename: str, data: bytes) -> list[Thread]:
             title = thread.get("title") or thread.get("name") or messages[0][1]
             title = re.sub(r"\s+", " ", title.replace("\x00", "")).strip() or "导入的对话"
             started = timestamp(thread.get("create_time") or thread.get("created_at"))
-            record = Thread(title, platform, messages, started)
+            record = Thread(title[:4096], platform, messages, started)
             record.digest  # Validate Unicode before beginning a transaction.
             result.append(record)
         if not result:
@@ -174,8 +176,8 @@ def write_messages(session, conversation_id, messages, base, source, evidence=No
         )
 
 
-async def import_threads(session: AsyncSession, user_id: UUID, threads: list[Thread]) -> dict:
-    prior = set(
+async def known_digests(session: AsyncSession, user_id: UUID, threads: list[Thread]) -> set[str]:
+    return set(
         await session.scalars(
             select(Conversation.metadata_["import_digest"].astext).where(
                 Conversation.user_id == user_id,
@@ -183,7 +185,34 @@ async def import_threads(session: AsyncSession, user_id: UUID, threads: list[Thr
             )
         )
     )
-    created = []
+
+
+async def preview_threads(session: AsyncSession, user_id: UUID, threads: list[Thread]) -> dict:
+    """Identify duplicates within this file and this account without persisting the upload."""
+    seen = await known_digests(session, user_id, threads)
+    stamp = sha256(user_id.bytes)
+    rows = []
+    for index, thread in enumerate(threads):
+        duplicate = thread.digest in seen
+        seen.add(thread.digest)
+        started = thread.started.isoformat() if thread.started else None
+        stamp.update(f"{thread.digest}:{started}:{duplicate}\n".encode())
+        rows.append(
+            {
+                "index": index,
+                "title": thread.title[:200],
+                "platform": thread.platform,
+                "started": started,
+                "count": len(thread.messages),
+                "duplicate": duplicate,
+            }
+        )
+    return {"stamp": stamp.hexdigest(), "items": rows}
+
+
+async def import_threads(session: AsyncSession, user_id: UUID, threads: list[Thread]) -> dict:
+    prior = await known_digests(session, user_id, threads)
+    pending = []
     for thread in threads:
         digest = thread.digest
         if digest in prior:
@@ -202,9 +231,12 @@ async def import_threads(session: AsyncSession, user_id: UUID, threads: list[Thr
                 "imported_at": utc_now().isoformat(),
             },
         )
-        session.add(archive)
-        await session.flush()
-        write_messages(session, archive.id, thread.messages, stamp, thread.platform)
+        pending.append((archive, thread))
+    session.add_all([archive for archive, _ in pending])
+    await session.flush()
+    created = []
+    for archive, thread in pending:
+        write_messages(session, archive.id, thread.messages, archive.created_at, thread.platform)
         created.append(str(archive.id))
     return {"created": created, "skipped": len(threads) - len(created)}
 
@@ -231,7 +263,9 @@ async def fork(
     if metadata.get("import_digest"):
         # An imported archive should not implicitly query unrelated personal projects.
         options = WorkspaceOptions(
-            scope=MemoryScope(mode="conversation"), recall_earlier=True, summaries_enabled=False,
+            scope=MemoryScope(mode="conversation"),
+            recall_earlier=True,
+            summaries_enabled=False,
         ).model_dump(mode="json")
     selected = None
     messages, evidence = [], []

@@ -23,59 +23,6 @@ import { downloadText, Empty, Modal, Pages, SearchBox, Status } from "./Shared";
 import { dateLabel, errorText, type Answer, type HistoryRow, type Item, type Paged } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 
-export function ImportHistory() {
-  const { open, refresh, navigate, notify } = useWorkspace();
-  const [file, setFile] = useState<File>();
-  const action = useAction();
-  function submit() {
-    if (!file) return;
-    void action.run(async () => {
-      const body = new FormData();
-      body.append("file", file);
-      const result = await workspaceApi<{ created: string[]; skipped: number }>(
-        "history/import",
-        "POST",
-        body,
-      );
-      refresh();
-      navigate("history");
-      notify(`已导入 ${result.created.length} 条对话，跳过 ${result.skipped} 条重复记录`);
-    });
-  }
-  return (
-    <Modal title="导入对话历史" busy={action.busy} close={() => open(null)}>
-      <div className="work-form">
-        <p>选择 ChatGPT 或 Claude 的会话导出文件，也可以使用本应用导出的对话 JSON。</p>
-        <label className="import-file">
-          选择 ZIP 或 JSON
-          <input
-            type="file"
-            accept=".json,.zip"
-            disabled={action.busy}
-            onChange={(e) => setFile(e.target.files?.[0])}
-          />
-        </label>
-        <p className="muted">
-          ZIP 根目录需包含 conversations.json。只导入当前分支中用户与助手的可见文本，跳过系统消息和附件。
-          同一份对话重复导入会自动跳过。文件最大 64 MiB，最多 5 万条消息。
-        </p>
-        <p className="muted">
-          归档保留在本机。继续时会在独立副本中带入可见消息，默认只读本对话和附件，可在范围里关闭早期原文检索。默认不生成摘要。
-        </p>
-        <Status error={action.error} />
-        <div className="dialog-actions">
-          <button className="secondary-action" onClick={() => open(null)} disabled={action.busy}>
-            取消
-          </button>
-          <button className="primary-action" onClick={submit} disabled={!file || action.busy}>
-            {action.busy ? "解析中…" : "导入对话"}
-          </button>
-        </div>
-      </div>
-    </Modal>
-  );
-}
-
 function HistoryButton({ row, active, onClick }: { row: HistoryRow; active?: boolean; onClick: () => void }) {
   return (
     <button className="history-row" aria-pressed={active} onClick={onClick}>
@@ -92,18 +39,21 @@ export function History() {
   const { revision, open, historyFocus, focusHistory } = useWorkspace();
   const [query, setQuery] = useState(historyFocus?.query ?? "");
   const [platform, setPlatform] = useState("");
+  const [imported, setImported] = useState(historyFocus?.imported ?? false);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState(historyFocus?.id ?? "");
   useEffect(() => {
     if (!historyFocus) return;
     setQuery(historyFocus.query);
     setPlatform("");
+    setImported(historyFocus.imported ?? false);
     setOffset(0);
     setSelected(historyFocus.id);
   }, [historyFocus]);
   const step = 20;
   const params = new URLSearchParams({ q: query, offset: String(offset), limit: String(step) });
   if (platform) params.set("platform", platform);
+  if (imported) params.set("imported", "true");
   if (historyFocus?.last) params.set("thread_id", historyFocus.id);
   const { data, loading, error } = useResource<Paged<HistoryRow>>(
     "history?" + params,
@@ -112,7 +62,7 @@ export function History() {
   );
   const row = data?.items.find((t) => t.id === selected) ?? data?.items[0];
   function page(n: number) {
-    if (historyFocus?.last) focusHistory(null);
+    if (historyFocus) focusHistory(null);
     setOffset(n);
     setSelected("");
   }
@@ -149,7 +99,19 @@ export function History() {
             <option key={p}>{p}</option>
           ))}
         </select>
+        <button
+          className="filter-chip"
+          aria-pressed={imported}
+          onClick={() => {
+            setImported(!imported);
+            page(0);
+          }}
+        >
+          <Archive size={14} />
+          只看导入
+        </button>
       </div>
+      {imported && <p className="muted">按导入时间排序，列表显示原对话日期。</p>}
       {historyFocus?.last && (
         <div className="source-focus">
           <span>正在查看引用的消息</span>
@@ -177,7 +139,10 @@ export function History() {
             <Thread key={row.id + (historyFocus?.last ?? "")} row={row} query={query} />
           </div>
         ) : (
-          <Empty icon={HistoryIcon} title={query || platform ? "没有符合条件的对话" : "还没有对话"}>
+          <Empty
+            icon={HistoryIcon}
+            title={query || platform || imported ? "没有符合条件的对话" : "还没有对话"}
+          >
             <p>导入历史记录后，可以保留原件并在新对话中继续。</p>
           </Empty>
         ))}

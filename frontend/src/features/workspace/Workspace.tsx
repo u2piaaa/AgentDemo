@@ -34,6 +34,7 @@ export function useWorkspaceState(userId?: string) {
   const [historyFocus, focusHistory] = useState<{
     query: string;
     id: string;
+    imported?: boolean;
     first?: string | null;
     last?: string | null;
     answer?: number | null;

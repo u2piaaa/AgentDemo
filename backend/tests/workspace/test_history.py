@@ -197,3 +197,52 @@ async def test_read_only_archives_and_scoped_chats_cannot_accept_hidden_attachme
             await c.post(url + "documents", json={**data, "title": "x", "content": "abc"})
         ).status_code == 404
         ws.uid = ws.owner
+
+
+@pytest.mark.integration
+async def test_selective_import_preview_is_read_only_account_bound_and_atomic(ws):
+    c = ws.client
+    private = {"title": "不导入", "messages": [{"role": "user", "content": "omitted-only"}]}
+    diary = {"title": "想法", "messages": [{"role": "user", "content": "leaf"}]}
+    raw = json.dumps([example(), private, example(), diary]).encode()
+    files = {"file": ("in.json", raw)}
+    plan = await c.post("history/preview", files=files)
+    assert plan.status_code == 200
+    assert all(word not in plan.text for word in ("omitted-only", "leaf", "N-879"))
+    rows = plan.json()["items"]
+    assert [r["duplicate"] for r in rows] == [False, False, True, False]
+    assert rows[0]["platform"] == "ChatGPT" and rows[0]["count"] == 2
+    assert rows[0]["started"].startswith("2022-")
+    assert (await c.get("history")).json()["total"] == 0
+    stamp = plan.json()["stamp"]
+
+    async def submit(indices, upload=files):
+        return await c.post(
+            "history/import/selected",
+            files=upload,
+            data={"stamp": stamp, "selection": json.dumps(indices)},
+        )
+
+    for bad in ([], [0, 0], [0, 2], [-1], [1, 4], ["1"], [False], 1, {"id": 1}):
+        assert (await submit(bad)).status_code == 422
+    assert (await submit([0], package())).status_code == 409
+    ws.uid = ws.other
+    assert (await submit([0])).status_code == 409
+    ws.uid = ws.owner
+    assert (await c.get("history")).json()["total"] == 0
+    result = await submit([0, 3])
+    assert result.status_code == 200 and len(result.json()["created"]) == 2
+    assert (await submit([1])).status_code == 409
+    assert (await c.get("history", params={"q": "omitted-only"})).json()["total"] == 0
+    assert [
+        r["duplicate"] for r in (await c.post("history/preview", files=files)).json()["items"]
+    ] == [True, False, True, True]
+    await c.post("history/" + result.json()["created"][0] + "/continue", json={})
+    assert (await c.get("history")).json()["total"] == 3
+    assert (await c.get("history?imported=1")).json()["total"] == 2
+    assert (await c.get("history?imported=1&platform=ChatGPT")).json()["total"] == 1
+    ws.uid = ws.other
+    assert all(
+        not r["duplicate"]
+        for r in (await c.post("history/preview", files=package())).json()["items"][:1]
+    )

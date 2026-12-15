@@ -4,8 +4,8 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Query, UploadFile
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -15,7 +15,13 @@ from app.db.database import get_session
 from app.models import Conversation, Message
 from app.schemas import ConversationRead
 from app.services.file_import import read_file
-from app.services.history_import import MAX_HISTORY_BYTES, fork, import_threads, parse_threads
+from app.services.history_import import (
+    MAX_HISTORY_BYTES,
+    fork,
+    import_threads,
+    parse_threads,
+    preview_threads,
+)
 from app.services.library import workspace_write
 
 router = APIRouter(prefix="/workspace/history", tags=["history"])
@@ -50,6 +56,7 @@ async def history(
     q: str = Query("", max_length=160),
     platform: Literal["ChatGPT", "Claude", "JSON", "AgentDemo"] | None = None,
     thread_id: UUID | None = None,
+    imported: bool = False,
     offset: int = Query(0, ge=0),
     limit: int = Query(30, ge=1, le=100),
 ):
@@ -57,6 +64,10 @@ async def history(
     meta = c.metadata_
     filters = [c.user_id == user.id]
     source = func.coalesce(meta["platform"].astext, "AgentDemo")
+    order = c.updated_at.desc()
+    if imported:
+        filters.append(meta["import_digest"].astext.is_not(None))
+        order = meta["imported_at"].astext.desc()
     if thread_id:
         filters.append(c.id == thread_id)
     if platform:
@@ -91,7 +102,7 @@ async def history(
     result = await db.execute(
         select(c, source, count, snippet)
         .where(*filters)
-        .order_by(c.updated_at.desc(), c.id)
+        .order_by(order, c.id)
         .offset(offset)
         .limit(limit)
     )
@@ -111,6 +122,43 @@ async def history(
             for row, name, n, preview in result
         ],
     )
+
+
+@router.post("/preview")
+async def preview_history(file: UploadFile, user: CurrentUser, db: DB):
+    name, raw = await read_file(file, MAX_HISTORY_BYTES)
+    threads = await run_in_threadpool(parse_threads, name, raw)
+    return await preview_threads(db, user.id, threads)
+
+
+@router.post("/import/selected")
+async def import_selected(
+    file: UploadFile,
+    user: CurrentUser,
+    db: DB,
+    stamp: Annotated[str, Form(pattern="^[a-f0-9]{64}$")],
+    selection: Annotated[str, Form(max_length=32768)],
+):
+    name, raw = await read_file(file, MAX_HISTORY_BYTES)
+    threads = await run_in_threadpool(parse_threads, name, raw)
+    try:
+        indices = TypeAdapter(list[StrictInt]).validate_json(selection)
+    except ValidationError as exc:
+        raise HTTPException(422, "请选择要导入的对话") from exc
+    if (
+        not indices
+        or len(indices) != len(set(indices))
+        or min(indices) < 0
+        or max(indices) >= len(threads)
+    ):
+        raise HTTPException(422, "所选对话无效，请重新选择")
+    async with workspace_write(db, user.id):
+        plan = await preview_threads(db, user.id, threads)
+        if plan["stamp"] != stamp:
+            raise HTTPException(409, "文件或历史记录已变化，请重新选择文件并预览")
+        if any(plan["items"][i]["duplicate"] for i in indices):
+            raise HTTPException(422, "请取消选择重复对话")
+        return await import_threads(db, user.id, [threads[i] for i in indices])
 
 
 @router.post("/import")

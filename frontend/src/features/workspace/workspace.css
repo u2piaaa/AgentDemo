@@ -51,7 +51,7 @@ button, input, textarea, select { min-width: 0; }
 }
 .busy-line, .load-warning { display: flex; align-items: center; gap: 8px; color: var(--text-muted); font-size: 13px; padding: 14px 0; }
 .work-toast {
-  position: fixed; inset: auto 50% max(20px, env(safe-area-inset-bottom)) auto; z-index: 70;
+  position: fixed; inset: max(12px, env(safe-area-inset-top)) 50% auto auto; z-index: 70;
   transform: translateX(50%); pointer-events: none; border-radius: 12px;
   background: var(--text); color: var(--page); box-shadow: var(--shadow);
   padding: 12px 18px; font-size: 13px; width: max-content; max-width: calc(100% - 28px); overflow-wrap: anywhere;
