@@ -155,3 +155,15 @@
 @media (max-width: 640px) {
   .archive-count { width: 100%; margin: 0 0 4px; }
 }
+
+
+.tracker-head,.tracker-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.tracker-head { flex-wrap:wrap; }
+.tracker-list { display:grid; gap:4px; min-width:0; }
+.tracker-row { padding:10px 12px; border-radius:12px; background:var(--surface-soft); font-size:13px; overflow-wrap:anywhere; }
+.tracker-row > span { min-width:0; }
+.tracker-row small { display:block; padding-top:5px; font-size:12px; }
+.tracker-row .text-link { margin-top:4px; min-height:38px; text-align:left; }
+.tracker-row .icon-button { flex:none; }
+.tracker-list + .pagination { margin-top:0; }
+.dialog-actions .text-link.destructive { margin-right:auto; min-height:40px; color:var(--danger); }

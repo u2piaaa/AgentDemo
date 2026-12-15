@@ -359,7 +359,11 @@ function ModelEditor() {
             {["常用模型", "深度分析"].map((label, index) => (
               <label className="inline-select" key={label}>
                 {label}
-                <select aria-label={label} value={ids[index]} onChange={(e) => pickLane(index, e.target.value)}>
+                <select
+                  aria-label={label}
+                  value={ids[index]}
+                  onChange={(e) => pickLane(index, e.target.value)}
+                >
                   {targets
                     .filter((t) => group.includes(t.id))
                     .map((t) => (

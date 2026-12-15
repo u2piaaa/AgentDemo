@@ -66,6 +66,10 @@ function jsonAuthHeaders(): Record<string, string> {
   return { ...jsonHeaders, ...authHeaders() };
 }
 
+export function currentSessionSignal(): AbortSignal {
+  return sessionRequests.signal;
+}
+
 export function setAuthToken(token: string) {
   sessionRequests.abort();
   sessionRequests = new AbortController();

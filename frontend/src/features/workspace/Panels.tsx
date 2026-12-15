@@ -20,6 +20,7 @@ import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";
 import { SummaryManager } from "./SummaryManager";
 import { Transfer } from "./Transfer";
+import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
@@ -188,6 +189,7 @@ export function Editor() {
       {sheet?.type === "preset" && <PresetEditor sheet={sheet} />}
       {sheet?.type === "add" && <AddSource sheet={sheet} />}
       {sheet?.type === "bookmark" && <BookmarkSource sheet={sheet} />}
+      {sheet?.type === "folder" && <FolderUpdates ids={sheet.ids} />}
       {sheet?.type === "import" && <ImportHistory />}
       {sheet?.type === "search" && <GlobalSearch />}
     </>

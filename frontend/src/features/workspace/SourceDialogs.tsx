@@ -31,8 +31,8 @@ import {
 import { DocumentReader } from "./DocumentReader";
 import { Modal, SpaceChecks, Status, downloadText } from "./Shared";
 
-const accepted =
-  ".txt,.md,.mdx,.markdown,.pdf,.docx,.json,.jsonl,.csv,.tsv,.log,.rst,.yaml,.yml,.xml,.tex,.toml,.py,.ts,.tsx,.js,.jsx,.sql,.java,.rs,.go,.css,.srt,.vtt";
+import { accepted, eligibleFile } from "./folderFiles";
+
 type FileState = {
   file: File;
   state: "ready" | "reading" | "done" | "failed" | "changed";
@@ -71,18 +71,9 @@ function FileQueue({
   }, []);
   function add(input: FileList | null) {
     if (locked || !input) return;
-    const chosen = Array.from(input).filter((f) => {
-      if (!f.webkitRelativePath) return true;
-      return (
-        !f.webkitRelativePath
-          .split("/")
-          .some(
-            (p) => p.startsWith(".") || ["node_modules", "dist", "__pycache__"].includes(p.toLowerCase()),
-          ) &&
-        !/^(?:credentials?|secrets?|service[-_]?account|mcp\.servers)(?:[-_.]|$)/i.test(f.name) &&
-        accepted.split(",").includes("." + f.name.split(".").pop()?.toLowerCase())
-      );
-    });
+    const chosen = Array.from(input).filter(
+      (f) => !f.webkitRelativePath || eligibleFile(f.webkitRelativePath),
+    );
     const skipped = input.length - chosen.length;
     setHint(skipped ? `已跳过 ${skipped} 个隐藏、可能含凭据或不支持的文件。` : "");
     setFiles((old) => [

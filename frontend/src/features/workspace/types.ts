@@ -120,6 +120,7 @@ export type Sheet =
     }
   | { type: "detail"; id: string; query?: string; version?: number; start?: number; end?: number }
   | { type: "bookmark"; messageId: string; preview: string; ids: string[]; answer?: number }
+  | { type: "folder"; ids: string[] }
   | { type: "import" }
   | { type: "search" };
 

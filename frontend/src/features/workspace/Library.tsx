@@ -30,6 +30,7 @@ import {
 import { workspaceApi } from "../../api";
 import { SearchPreview } from "./DocumentReader";
 import { SpaceTopics, Timeline } from "./SpaceTopics";
+import { TrackingButton } from "./FolderUpdates";
 import { FolderPath, ManageSelection, type Facets } from "./LibraryTools";
 import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
@@ -209,6 +210,7 @@ export function Library({
     <>
       {!space && (
         <PageHeading title="资料库" subtitle="文档、笔记和对话中保存的片段">
+          <TrackingButton ids={scope && scope !== "unfiled" ? [scope] : []} />
           <SourceActions ids={scope && scope !== "unfiled" ? [scope] : []} />
         </PageHeading>
       )}

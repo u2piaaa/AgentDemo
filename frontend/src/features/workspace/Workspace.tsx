@@ -1,5 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../../api";
+import { FolderTracker } from "./folderTracker";
 import type { Conversation } from "../../types";
 import {
   errorText,
@@ -50,6 +51,14 @@ export function useWorkspaceState(userId?: string) {
   const options = chosen ?? preferences.defaults ?? freshOptions();
   const [loadError, setLoadError] = useState("");
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
+  const tracker = useMemo(() => new FolderTracker(refresh), [refresh, userId]);
+  useEffect(() => {
+    window.addEventListener("pagehide", tracker.stop);
+    return () => {
+      window.removeEventListener("pagehide", tracker.stop);
+      tracker.stop();
+    };
+  }, [tracker]);
   const owner = useRef(userId);
   owner.current = userId;
   const go = useCallback((next: Page, id = "") => {
@@ -139,6 +148,7 @@ export function useWorkspaceState(userId?: string) {
     spaceId,
     sheet,
     open,
+    tracker,
     historyFocus,
     focusHistory,
     notice,
