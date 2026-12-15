@@ -1,0 +1,250 @@
+// Invoked by backend/scripts/check_workspace.py with a fresh DB and local fixtures.
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { AxeBuilder } from "@axe-core/playwright";
+import { chromium } from "playwright-core";
+
+const [, , origin, temp] = process.argv;
+assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+const browser = await chromium.launch(
+  process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
+);
+const errors = [];
+const readLines = (name) => {
+  const path = join(temp, name);
+  return existsSync(path) ? readFileSync(path, "utf8").trim().split(/\r?\n/).filter(Boolean) : [];
+};
+const calls = () => readLines("calls.jsonl").map((line) => JSON.parse(line));
+const file = (name, content, mimeType = "text/plain") => ({
+  name,
+  mimeType,
+  buffer: Buffer.from(content),
+});
+
+async function open(mobile = false) {
+  const ctx = await browser.newContext({
+    locale: "zh-CN",
+    viewport: mobile ? { width: 375, height: 812 } : { width: 1366, height: 858 },
+    colorScheme: mobile ? "dark" : "light",
+  });
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(12000);
+  page.on("pageerror", (err) => errors.push(err.message));
+  page.on("request", (req) => {
+    if (/^https?:/.test(req.url()) && !req.url().startsWith(origin)) {
+      errors.push("Unexpected request to " + new URL(req.url()).origin);
+    }
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 500) errors.push("Server error " + new URL(res.url()).pathname);
+  });
+  const q = (sel) => page.locator(sel);
+  const b = (name, root = page) => root.getByRole("button", { name, exact: typeof name === "string" });
+  const scan = async (name) => {
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+      .analyze();
+    assert.deepEqual(
+      violations.map((v) => [v.id, v.nodes.map((n) => n.target)]),
+      [],
+      name,
+    );
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name);
+  };
+  const send = async (text) => {
+    await q("#chat-input").fill(text);
+    await b("发送消息").click();
+  };
+  const compare = async () => {
+    await b(/选择模型，Orchid/).click();
+    await page.getByLabel("并排对照", { exact: false }).check();
+    await b(/Cedar/, q("[role=dialog]")).click();
+    await page.keyboard.press("Escape");
+  };
+  const home = await page.goto(origin);
+  assert(home.headers()["content-security-policy"].includes("connect-src 'self'"));
+  if (!mobile) await scan("Login");
+  const user = "demo_" + randomBytes(6).toString("hex");
+  const password = randomBytes(24).toString("hex");
+  const credentials = async () => {
+    await q("#auth-username").fill(user);
+    await q("#auth-password").fill(password);
+  };
+  await b("注册").click();
+  await credentials();
+  await b("创建账户").click();
+  await b(/选择模型，Orchid/).waitFor();
+  if (!mobile) {
+    await b("退出登录").click();
+    await credentials();
+    await b("进入工作区").click();
+    await b(/选择模型，Orchid/).waitFor();
+  }
+  await scan(mobile ? "Dark home" : "Home");
+  return { page, ctx, q, b, send, scan, compare };
+}
+
+async function desktop() {
+  const { page, ctx, q, b, send, scan, compare } = await open();
+  for (const name of ["雨岸", "云顶"]) {
+    await b("新建空间").click();
+    await b("项目", q("dialog")).click();
+    await page.getByLabel("空间名称").fill(name);
+    await page.getByLabel("自动匹配关键词").fill(name);
+    await b("创建空间", q("dialog")).click();
+    await b("在这里提问").waitFor();
+    await q("dialog").waitFor({ state: "hidden" });
+  }
+  await b("资料库").click();
+  await b("导入资料").click();
+  await q("dialog input[type=file]")
+    .first()
+    .setInputFiles([
+      file("雨岸项目.txt", "雨岸项目验收口令 Rain-291。"),
+      file("云顶项目.txt", "云顶项目验收口令 Cloud-882。"),
+    ]);
+  await b("导入 2 份").click();
+  await b("完成", q("dialog")).click();
+  await q(".source-card").nth(1).waitFor();
+  await scan("Library");
+  await b(/^雨岸\s*1$/).click();
+  await b("在这里提问").click();
+  await compare();
+  await b(/画像与记忆/).click();
+  await page.getByLabel("在此空间自动保存问答").check();
+  await page.keyboard.press("Escape");
+  await send("请给出本次项目验收口令。协议测试");
+  await q(".comparison section").nth(1).waitFor();
+  await q(".message.assistant > .message-actions").waitFor();
+  await b("发送消息").waitFor();
+  const content = await q(".message-list").innerText();
+  assert.match(content, /Rain-291/);
+  assert.doesNotMatch(content, /Cloud-882|DSML|tool_calls|invoke/);
+  assert.deepEqual(
+    calls()
+      .map((c) => c.model)
+      .sort(),
+    ["Cedar", "Orchid"],
+  );
+  for (const call of calls()) assert.deepEqual(call.markers, ["Rain-291"]);
+  await scan("Model comparison");
+  await q(".citation-list details").first().locator("summary").click();
+  await b("在原文中定位").first().click();
+  await q("dialog mark").waitFor();
+  assert.match(await q("dialog").innerText(), /Rain-291/);
+  await page.keyboard.press("Escape");
+  await b("从此回答续聊").nth(1).click();
+  await b("选择模型，Cedar").waitFor();
+  await q(".citation-list details").first().waitFor();
+  await b(/记忆范围/).click();
+  await b(/无记忆/, q("[role=dialog]")).click();
+  await b("以此范围开启新对话").click();
+  await send("刚刚那份文档的验收口令是什么？");
+  await q(".message.assistant > .message-actions").waitFor();
+  await page.getByText("本轮没有项目资料。", { exact: true }).waitFor();
+  const last = calls().at(-1);
+  assert.deepEqual(last.markers, []);
+  assert.equal(last.count, 2);
+  console.log("PASS login, library, source isolation, comparison, citation, branch, no-memory");
+
+  await b("对话历史").click();
+  const thread = {
+    title: "秋林事件回顾",
+    messages: [
+      { role: "user", content: "最初的档案登记号是什么？" },
+      { role: "assistant", content: "Amber-871" },
+      ...Array.from({ length: 70 }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: "散步路线 " + i,
+      })),
+    ],
+  };
+  await b("导入对话").click();
+  await q("dialog input[type=file]").setInputFiles(
+    file("archive.json", JSON.stringify(thread), "application/json"),
+  );
+  await q("dialog .archive-count").waitFor();
+  await b("导入对话", q("dialog")).click();
+  await q("dialog").waitFor({ state: "hidden" });
+  await q('.history-preview article[data-index="0"]').waitFor();
+  assert.equal(await q(".history-preview article").count(), 48);
+  await b("最新消息").click();
+  await q('.history-preview article[data-index="71"]').waitFor();
+  await page.getByLabel("搜索历史对话").fill("Amber-871");
+  await q('.history-preview article.match[data-index="1"]').waitFor();
+  const [download] = await Promise.all([page.waitForEvent("download"), b("导出对话").click()]);
+  assert.deepEqual(JSON.parse(readFileSync(await download.path(), "utf8")).messages, thread.messages);
+  await b("继续对话").click();
+  await q(".history-break").waitFor();
+  await b(/选择模型，/).click();
+  await b(/本地摘录/, q(".floating-menu")).click();
+  await page.keyboard.press("Escape");
+  const before = calls().length;
+  await send("请回忆档案登记号，写出原始编号。");
+  await b(/查看本轮带入的早期原文/).click();
+  await q("article.match").last().waitFor();
+  assert.match(await q("article.match").last().innerText(), /Amber-871/);
+  assert.equal(calls().length, before);
+  await b("导入对话").click();
+  const event = (type, message) => JSON.stringify({ type: "event_msg", payload: { type, message } });
+  const log = [
+    event("user_message", "original"),
+    event("agent_reasoning", "hidden"),
+    event("agent_message", "visible response"),
+  ];
+  await q("dialog input[type=file]").setInputFiles(file("example.jsonl", log.join("\n"), "application/json"));
+  await page.getByLabel("编辑第 1 条文字").fill("approved");
+  await b("预览所选文字").click();
+  await b("导入对话", q("dialog")).click();
+  await page.getByLabel("来源平台").selectOption("Codex");
+  await page.getByText("visible response", { exact: true }).first().waitFor();
+  const preview = await q(".history-preview").innerText();
+  assert.match(preview, /approved/);
+  assert.doesNotMatch(preview, /hidden|original/);
+  await ctx.close();
+  console.log("PASS archive pagination, search, export, earlier history, local JSONL review");
+}
+
+async function mobile() {
+  const { page, ctx, q, b, send, scan, compare } = await open(true);
+  await compare();
+  const start = calls().length;
+  await send("请读取并总结这个网页 https://example.com/fixture");
+  await b(/确认执行/).waitFor();
+  assert.deepEqual(readLines("fetch.txt"), []);
+  await scan("Pending approval");
+  await page.reload();
+  await b(/确认执行/).waitFor();
+  assert.deepEqual(readLines("fetch.txt"), []);
+  await b(/确认执行/).click();
+  await q(".comparison .markdown-body strong").first().waitFor();
+  await b("发送消息").waitFor();
+  assert.match(await q(".message-list").innerText(), /Fixture-057/);
+  assert.deepEqual(readLines("fetch.txt"), ["fetch"]);
+  assert.deepEqual(
+    calls()
+      .slice(start)
+      .map((c) => c.markers),
+    [["Fixture-057"], ["Fixture-057"]],
+  );
+  await b(/打开运行详情/).click();
+  await b(/工具$/, q(".inspector-tabs")).click();
+  await q(".tool-history-card").first().scrollIntoViewIfNeeded();
+  await scan("Tool history");
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 320, height: 568 });
+  assert(await q("#chat-input").isVisible());
+  await scan("Small screen");
+  await ctx.close();
+  console.log("PASS dark mobile approval, refresh, one MCP call, two answers, history, 320px input");
+}
+
+try {
+  await desktop();
+  await mobile();
+  assert.deepEqual(errors, []);
+} finally {
+  await browser.close();
+}

@@ -49,13 +49,29 @@ jobs:
       - name: Install locked backend dependencies
         run: uv sync --locked --extra dev
       - name: Lint
-        run: uv run --locked --extra dev ruff check app tests
+        run: uv run --locked --extra dev ruff check app tests scripts
       - name: Migrate integration database
         run: uv run --locked --extra dev alembic upgrade head
       - name: Run deterministic agent evaluations
         run: uv run --locked --extra dev python -m app.evals
       - name: Test with coverage gate
         run: uv run --locked --extra dev pytest --cov=app --cov-report=term-missing --cov-fail-under=80 -q
+      - uses: actions/setup-node@v7
+        if: matrix.python-version == '3.12'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build for browser checks
+        if: matrix.python-version == '3.12'
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Check the built workspace with Chrome and a disposable database
+        if: matrix.python-version == '3.12'
+        timeout-minutes: 5
+        run: uv run --locked --extra dev python scripts/check_workspace.py
       - name: Audit backend dependencies
         run: uv run --locked --extra dev pip-audit --local --skip-editable
       - name: Check isolated Fetch MCP lock
