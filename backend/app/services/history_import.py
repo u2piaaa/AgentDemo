@@ -7,6 +7,7 @@ import json
 import re
 from uuid import UUID
 from zipfile import BadZipFile
+import zlib
 
 from fastapi import HTTPException
 from sqlalchemy import select
@@ -145,6 +146,7 @@ def parse_threads(filename: str, data: bytes) -> list[Thread]:
         ValueError,
         AttributeError,
         BadZipFile,
+        zlib.error,
         KeyError,
         RecursionError,
         RuntimeError,
@@ -154,7 +156,7 @@ def parse_threads(filename: str, data: bytes) -> list[Thread]:
         raise HTTPException(422, "未找到有效会话，请检查压缩包、消息和活动分支") from exc
 
 
-def write_messages(session, conversation_id, messages, base, source):
+def write_messages(session, conversation_id, messages, base, source, evidence=None):
     for i, (role, content) in enumerate(messages):
         session.add(
             Message(
@@ -162,7 +164,11 @@ def write_messages(session, conversation_id, messages, base, source):
                 role=role,
                 content=content,
                 created_at=base + timedelta(microseconds=i),
-                metadata_={"origin": source, "last_imported": i == len(messages) - 1},
+                metadata_={
+                    "origin": source,
+                    "last_imported": i == len(messages) - 1,
+                    **({"citations": evidence[i]} if evidence and evidence[i] else {}),
+                },
             )
         )
 
@@ -219,16 +225,26 @@ async def fork(
         )
         .order_by(Message.created_at, Message.id)
     )
-    messages = []
+    metadata = original.metadata_ or {}
+    options = metadata.get("last_workspace")
+    selected = None
+    messages, evidence = [], []
     found = message_id is None
     for m in rows:
         text = m.content
+        # A fork from an older exchange should not silently adopt a later model/persona.
+        fields = m.metadata_ or {}
+        snapshot = fields.get("workspace") or {}
+        if m.role == "assistant" and snapshot.get("options"):
+            options = snapshot["options"]
+        evidence.append(fields.get("citations") if m.role == "assistant" else None)
         if message_id == m.id:
             if answer_index is not None:
                 answers = (m.metadata_ or {}).get("answers", [])
                 if answer_index >= len(answers) or not answers[answer_index].get("content"):
                     raise HTTPException(422, "请选择有效的回答")
-                text = answers[answer_index]["content"]
+                selected = answers[answer_index]
+                text = selected["content"]
             found = True
         messages.append((m.role, text))
         if message_id == m.id:
@@ -237,27 +253,33 @@ async def fork(
         raise HTTPException(404, "找不到可继续的消息")
     if answer_index is not None and not message_id:
         raise HTTPException(422, "缺少回答来源")
-    metadata = original.metadata_ or {}
+    if options:
+        options = {**options, "remember": False}
+        if selected and selected.get("id"):
+            options["model_ids"] = [selected["id"]]
+    label = f"分支 · {selected['name']} · " if selected and selected.get("name") else "分支 · "
+    title = original.title if metadata.get("import_digest") else label + original.title
     stamp = utc_now()
     copy = Conversation(
         user_id=user_id,
-        title=original.title,
+        title=title[:200],
         created_at=stamp,
         metadata_={
             "fork_from": str(cid),
             "platform": "AgentDemo",
             "memory_scope": metadata.get("memory_scope"),
-            "last_workspace": metadata.get("last_workspace"),
+            "last_workspace": options,
         },
     )
     session.add(copy)
     await session.flush()
-    # Only copy role and visible text, never approval capabilities, audit or model instructions.
+    # Only visible text and read-only evidence. No approvals, tool records or model instructions.
     write_messages(
         session,
         copy.id,
         messages,
         stamp - timedelta(microseconds=len(messages)),
         metadata.get("platform", "AgentDemo"),
+        evidence=evidence,
     )
     return copy

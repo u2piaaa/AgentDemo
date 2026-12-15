@@ -134,7 +134,7 @@ async def test_import_search_and_independent_forks(ws):
 
 
 @pytest.mark.integration
-async def test_branch_from_second_model_only_copies_visible_text(ws):
+async def test_branch_keeps_chosen_model_and_evidence_but_drops_approval_and_auto_capture(ws):
     async with ws.sessions() as db:
         original = Conversation(user_id=ws.owner, title="Sample")
         db.add(original)
@@ -145,7 +145,12 @@ async def test_branch_from_second_model_only_copies_visible_text(ws):
             content="first",
             metadata_={
                 "approval": {"status": "pending"},
-                "answers": [{"content": "first"}, {"content": "alternative"}],
+                "answers": [
+                    {"id": "default", "name": "Alpha", "content": "first"},
+                    {"id": "openai", "name": "Beta", "content": "alternative"},
+                ],
+                "workspace": {"options": {"model_ids": ["default", "openai"], "remember": True}},
+                "citations": [{"source_number": 1, "content": "excerpt"}],
             },
         )
         db.add(message)
@@ -153,6 +158,11 @@ async def test_branch_from_second_model_only_copies_visible_text(ws):
     path = f"history/{original.id}/continue"
     data = {"message_id": str(message.id), "answer_index": 1}
     result = (await ws.client.post(path, json=data)).json()
+    assert result["last_workspace"]["model_ids"] == ["openai"]
+    assert result["last_workspace"]["remember"] is False
+    assert "Beta" in result["title"]
     async with ws.sessions() as db:
         copy = await db.scalar(select(Message).where(Message.conversation_id == UUID(result["id"])))
         assert copy.content == "alternative" and "approval" not in copy.metadata_
+        assert copy.metadata_["citations"] == message.metadata_["citations"]
+        assert "workspace" not in copy.metadata_ and "answers" not in copy.metadata_
