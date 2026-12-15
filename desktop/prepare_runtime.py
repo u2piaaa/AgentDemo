@@ -86,6 +86,19 @@ def build_postgres(cache: Path, target: Path):
         with ZipFile(vector) as source:
             source.extractall(tmp)
         src = Path(tmp) / f"pgvector-{VECTOR}"
+        # MSVC expands __FILE__ in inline diagnostics to absolute header paths.
+        # Give the temporary source copies stable relative names without shifting line numbers.
+        for folder in (src / "src", root / "include/server"):
+            for header in folder.rglob("*"):
+                if header.suffix not in {".c", ".h"} or not header.is_file():
+                    continue
+                label = header.relative_to(folder.parent).as_posix()
+                content = header.read_bytes()
+                prefix = f'#line 1 "{label}"\n'.encode("ascii")
+                if content.startswith(b"\xef\xbb\xbf"):
+                    header.write_bytes(content[:3] + prefix + content[3:])
+                else:
+                    header.write_bytes(prefix + content)
         # Fixed build commands. Directories are passed as environment values.
         commands = (r'call "%AGENT_VC%" && nmake /NOLOGO /F Makefile.win '
                     r'&& nmake /NOLOGO /F Makefile.win install')

@@ -75,6 +75,28 @@ def release_files(runtime: Path):
         yield "workspace/frontend/dist/" + name, item
 
 
+def check_for_private_data(stub: Path, payload: Path, cache: Path):
+    # Read back the entire archive, including CRC checks. Never print matching bytes.
+    roots = {str(path).replace("\\", "/").lower().encode() for path in (ROOT, cache)}
+    credentials = re.compile(
+        rb"gh[pousr]_[a-zA-Z0-9]{34,}|github_pat_[A-Za-z0-9_]{72,}|sk-[A-Za-z0-9_-]{40,}"
+        rb"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----\s+[A-Za-z0-9+/=]{30,}"
+    )
+
+    def inspect(name, content):
+        if credentials.search(content):
+            raise ValueError(f"Possible private credential in {name}")
+        flattened = content.replace(b"\x00", b"").replace(b"\\", b"/").replace(b"//", b"/").lower()
+        if any(root in flattened for root in roots):
+            raise ValueError(f"Build-machine path found in {name}")
+
+    inspect(stub.name, stub.read_bytes())
+    with ZipFile(payload) as archive:
+        for entry in archive.infolist():
+            inspect(entry.filename, archive.read(entry))
+    print("Release CRC, path and credential checks passed")
+
+
 def create_payload(runtime, output):
     entries = {}
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=6) as archive:
@@ -122,6 +144,7 @@ def main():
     out = args.out.resolve()
     create_payload(verify(cache), payload)
     if not args.payload_only:
+        check_for_private_data(INSTALLER, payload, cache)
         out.mkdir(parents=True, exist_ok=True)
         assemble(INSTALLER, payload, out / "AgentDemo-Setup.exe")
 
