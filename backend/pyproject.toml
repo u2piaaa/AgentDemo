@@ -57,6 +57,10 @@ markers = [
 ]
 testpaths = ["tests"]
 
+[tool.coverage.run]
+# SQLAlchemy async database calls switch greenlets even in a single asyncio task.
+concurrency = ["thread", "greenlet"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
