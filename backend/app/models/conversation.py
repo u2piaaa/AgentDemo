@@ -21,6 +21,14 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), default="New conversation")
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
 
+    @property
+    def memory_scope(self) -> dict | None:
+        return (self.metadata_ or {}).get("memory_scope")
+
+    @property
+    def fork_from(self) -> str | None:
+        return (self.metadata_ or {}).get("fork_from")
+
     user: Mapped["User"] = relationship(back_populates="conversations")
     messages: Mapped[list["Message"]] = relationship(back_populates="conversation")
     memory_summaries: Mapped[list["MemorySummary"]] = relationship(back_populates="conversation")

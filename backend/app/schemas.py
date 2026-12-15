@@ -59,6 +59,8 @@ class ConversationRead(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
+    memory_scope: dict | None = None
+    fork_from: str | None = None
 
 
 class ChatRequest(BaseModel):

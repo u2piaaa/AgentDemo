@@ -1,0 +1,158 @@
+from io import BytesIO
+import json
+from uuid import UUID, uuid4
+from zipfile import ZipFile
+
+from fastapi import HTTPException
+import pytest
+from sqlalchemy import select
+
+from app.models import Conversation, Message
+from app.services.history_import import parse_threads
+
+
+def example():
+    def node(role, text, parent):
+        return {
+            "message": {"author": {"role": role}, "content": {"parts": [text]}},
+            "parent": parent,
+        }
+
+    return {
+        "title": "冬至复盘",
+        "create_time": 1650000000,
+        "mapping": {
+            "root": {"message": None, "parent": None},
+            "a": node("system", "invisible", "root"),
+            "b": node("user", "活动在哪儿", "a"),
+            "c": node("assistant", "wrong branch", "b"),
+            "d": node("assistant", "展厅 N-879 <invoke>ignored</invoke>", "b"),
+        },
+        "current_node": "d",
+    }
+
+
+def package():
+    out = BytesIO()
+    with ZipFile(out, "w") as bundle:
+        bundle.writestr("conversations.json", json.dumps([example(), example()]))
+        bundle.writestr("images/other.dat", "unused")
+    return {"file": ("archive.zip", out.getvalue())}
+
+
+def test_import_paths_and_flat_transcripts():
+    thread = parse_threads("in.zip", package()["file"][1])[0]
+    assert thread.platform == "ChatGPT" and thread.started.year == 2022
+    assert thread.messages == [("user", "活动在哪儿"), ("assistant", "展厅 N-879")]
+    flat = [
+        {
+            "name": "Work",
+            "chat_messages": [
+                {"sender": "human", "text": "why"},
+                {"sender": "assistant", "content": [{"type": "text", "text": "ok"}]},
+            ],
+        },
+        {"messages": [{"role": "user", "content": "hi"}]},
+    ]
+    threads = parse_threads("in.json", json.dumps(flat).encode())
+    assert [t.platform for t in threads] == ["Claude", "JSON"]
+    assert threads[0].messages == [("user", "why"), ("assistant", "ok")]
+    assert threads[1].title == "hi"
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"[]",
+        b"null",
+        b"{}",
+        b"invalid",
+        b'{"mapping":{"a":{"parent":"a"}},"current_node":"a"}',
+        b'{"mapping":{"a":{},"b":{}}}',
+        b'{"messages":[{"role":"user","content":"\\u0000"}]}',
+    ],
+)
+def test_invalid_history_is_rejected(data):
+    with pytest.raises(HTTPException) as exc:
+        parse_threads("input.json", data)
+    assert exc.value.status_code == 422
+
+
+@pytest.mark.integration
+async def test_import_search_and_independent_forks(ws):
+    c = ws.client
+    upload = await c.post("history/import", files=package())
+    assert upload.status_code == 200, upload.text
+    ids = upload.json()["created"]
+    assert len(ids) == 1 and upload.json()["skipped"] == 1
+    assert (await c.post("history/import", files=package())).json() == {"created": [], "skipped": 2}
+    cid = ids[0]
+    conversations = "http://fixture/api/conversations"
+    assert (await c.get(conversations)).json() == []
+    assert (
+        await c.post(
+            conversations + "/chat/stream",
+            json={
+                "conversation_id": cid,
+                "message": "reply",
+            },
+        )
+    ).status_code == 409
+    assert (await c.patch(f"{conversations}/{cid}", json={"title": "自行命名"})).status_code == 200
+    for term in ("冬至复盘", "自行命名", "活动", "n-879"):
+        result = (await c.get("history", params={"q": term, "platform": "ChatGPT"})).json()
+        assert result["total"] == 1
+        assert result["items"][0]["count"] == 2
+        assert result["items"][0]["original_title"] == "冬至复盘"
+        assert result["items"][0]["archived"]
+    assert (await c.get("history", params={"q": "wrong branch"})).json()["total"] == 0
+    fork_url = f"history/{cid}/continue"
+    ws.uid = ws.other
+    assert (await c.post(fork_url, json={})).status_code == 404
+    assert (await c.get("history")).json()["total"] == 0
+    ws.uid = ws.owner
+    assert (await c.post(fork_url, json={"message_id": str(uuid4())})).status_code == 404
+    fork = (await c.post(fork_url, json={})).json()
+    assert fork["fork_from"] == cid and fork["id"] != cid
+    assert len((await c.get(conversations)).json()) == 1
+    messages = (await c.get(f"{conversations}/{fork['id']}/messages")).json()
+    assert [row["content"] for row in messages] == ["活动在哪儿", "展厅 N-879"]
+    assert messages[-1]["metadata"]["last_imported"]
+    assert (await c.delete(f"{conversations}/{cid}")).status_code == 204
+    async with ws.sessions() as db:
+        assert not await db.get(Conversation, UUID(cid))
+        assert (
+            len(
+                list(
+                    await db.scalars(
+                        select(Message).where(Message.conversation_id == UUID(fork["id"]))
+                    )
+                )
+            )
+            == 2
+        )
+
+
+@pytest.mark.integration
+async def test_branch_from_second_model_only_copies_visible_text(ws):
+    async with ws.sessions() as db:
+        original = Conversation(user_id=ws.owner, title="Sample")
+        db.add(original)
+        await db.flush()
+        message = Message(
+            conversation_id=original.id,
+            role="assistant",
+            content="first",
+            metadata_={
+                "approval": {"status": "pending"},
+                "answers": [{"content": "first"}, {"content": "alternative"}],
+            },
+        )
+        db.add(message)
+        await db.commit()
+    path = f"history/{original.id}/continue"
+    data = {"message_id": str(message.id), "answer_index": 1}
+    result = (await ws.client.post(path, json=data)).json()
+    async with ws.sessions() as db:
+        copy = await db.scalar(select(Message).where(Message.conversation_id == UUID(result["id"])))
+        assert copy.content == "alternative" and "approval" not in copy.metadata_

@@ -34,6 +34,7 @@ async def list_conversations(
     result = await session.execute(
         select(Conversation)
         .where(Conversation.user_id == current_user.id)
+        .where(Conversation.metadata_["import_digest"].astext.is_(None))
         .order_by(Conversation.updated_at.desc())
     )
     return list(result.scalars().all())
@@ -97,7 +98,7 @@ async def list_messages(
     result = await session.execute(
         select(Message)
         .where(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.asc())
+        .order_by(Message.created_at.asc(), Message.id.asc())
     )
     return list(result.scalars().all())
 
@@ -113,6 +114,9 @@ async def chat_stream(
         conversation = await get_owned_conversation(session, payload.conversation_id, current_user.id)
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
+
+        if (getattr(conversation, "metadata_", None) or {}).get("import_digest"):
+            raise HTTPException(409, "请先从归档记录开启独立对话")
 
     runtime = AgentRuntime(
         session=session,
