@@ -89,7 +89,7 @@ async def test_preflight_happens_before_one_lifespan(monkeypatch, tmp_path, read
         dispose.assert_awaited_once()
         probe.reset_mock()
         dispose.reset_mock()
-        await local_server.run(0, 0)
+        await local_server.run(0, 0, home=tmp_path)
         serve.assert_awaited_once()
         assert config.call_args.kwargs["timeout_graceful_shutdown"] == 30
         assert len(serve.await_args.kwargs["sockets"]) == 1

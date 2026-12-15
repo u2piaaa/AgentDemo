@@ -13,6 +13,7 @@ from starlette.staticfiles import StaticFiles
 import uvicorn
 
 from app.api.routes.health import readiness
+from app.desktop_protocol import ROOT, identity, publish_instance, watch_parent
 from app.db.database import SessionLocal, engine
 from app.main import create_app
 
@@ -47,6 +48,7 @@ def create_local_app(dist: Path | None = None) -> FastAPI:
         raise FileNotFoundError("前端入口引用的构建文件不完整，请重新执行 npm run build。")
     app = create_app()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.get("/api/health/desktop", include_in_schema=False)(identity)
     app.mount("/", WorkspaceFiles(directory=root, html=True), name="workspace")
     return app
 
@@ -74,7 +76,10 @@ def listeners(*ports: int):
         yield sockets
 
 
-async def run(ui_port: int, api_port: int, *, check: bool = False):
+async def run(
+    ui_port: int, api_port: int, *, check: bool = False,
+    desktop: bool = False, home: Path | None = None,
+):
     app = create_local_app()
     with listeners(ui_port, api_port) as sockets:
         try:
@@ -91,7 +96,11 @@ async def run(ui_port: int, api_port: int, *, check: bool = False):
             )
             server = uvicorn.Server(config)
             print(f"AgentDemo  http://127.0.0.1:{sockets[0].getsockname()[1]}/", flush=True)
-            await server.serve(sockets=sockets)
+            with publish_instance(home or ROOT, ui_port, api_port) as key:
+                app.state.desktop_key = key
+                if desktop:
+                    watch_parent(server)
+                await server.serve(sockets=sockets)
         finally:
             await engine.dispose()
 

@@ -17,3 +17,9 @@
 ## 官方技术资料
 
 Windows 前端采用系统 [WebView2 Evergreen Runtime](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) 和 [WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2)，遵循[导航和宿主边界建议](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。系统缺少运行时时提供可操作的提示并允许使用网页。
+
+## 同机识别与进程所有权
+
+- 本机服务同时取得 UI 和 API 两个回环监听后才发布该次启动的随机密钥。密钥保存在受忽略的本地运行目录，不经 HTTP 发送。客户端按随机挑战和实际监听端口核验 HMAC，检查数据库和构建就绪后才让 WebView2 导航。开发代理和其他工作区不自动接管。
+- 正常的命令行入口仍可单独使用。通过桌面入口启动时由子进程读父进程的标准输入管道，关闭管道或明确结束都通知 Uvicorn 正常停止，不增加网络关闭接口。窗口退出时不终止其他进程启动的服务。
+- 首轮静态检查通过，11 个协议及旧启动测试通过，涵盖端口、无效挑战、重新启动、密钥轮换、异常断开与正常退出。
