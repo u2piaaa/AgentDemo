@@ -18,6 +18,11 @@ uv sync --locked --extra dev --python 3.12
 .\.venv\Scripts\python.exe -m pip_audit --local --skip-editable
 ```
 
+Coverage monitors threads and greenlets so SQLAlchemy async queries remain
+visible after switching execution contexts. Use the project configuration in
+`backend/pyproject.toml`. Do not compare those figures directly with earlier
+thread-only measurements. The minimum coverage gate remains 80%.
+
 CI installs from `backend/uv.lock` with `--locked` and checks Python 3.11,
 3.12 and 3.14. The lockfile includes the development extra; CI audits installed
 third-party packages and excludes only this editable local project. Audit
@@ -103,7 +108,8 @@ The driver creates and migrates a fresh randomly named database, serves the
 built UI and API together, then drops only that database. A local model fixture
 and a stdio MCP fixture keep the input/output deterministic. Chrome verifies
 the actual request sequence, cross-space exclusion, citations, comparison and
-branching, archives, JSONL review, reload and mobile tool approval. See
+branching, archives, JSONL review, explicitly reconnecting a shared document
+from two space exports, round-trip export, reload and mobile tool approval. See
 [workspace verification](memory-workspace/verification.md) for the additional
 restart, directory, transfer and local inference checks.
 

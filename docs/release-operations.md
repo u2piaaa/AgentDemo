@@ -78,7 +78,10 @@ PostgreSQL installation. Add `-UseGitHubCli` only for an intended GitHub MCP
 configuration with a signed-in CLI. The script never changes the schema or
 downloads a model. Only one process owns the loopback UI and API listeners
 on 5173 and 8000. A running process will cause a second preflight to reject
-the occupied port. Ctrl+C stops the app. The database runs independently.
+the occupied port. Ctrl+C stops the app. Close active tasks first when possible.
+The local server waits up to 30 seconds for connections and in-flight requests
+before cancelling outstanding request tasks during shutdown. The database runs
+independently.
 For development only, use the [two-terminal setup](../README.md#development).
 
 After startup verify all of the following.

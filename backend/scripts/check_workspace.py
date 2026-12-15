@@ -157,7 +157,12 @@ async def smoke(root: Path, browser_env: dict[str, str]):
     await asyncio.to_thread(command.upgrade, config, "head")
     server = uvicorn.Server(
         uvicorn.Config(
-            create_local_app(), access_log=False, proxy_headers=False, log_level="warning"
+            create_local_app(),
+            access_log=False,
+            proxy_headers=False,
+            log_level="warning",
+            # A closed Chrome tab can leave a reset transport in the Windows event loop.
+            timeout_graceful_shutdown=5,
         )
     )
     with listeners(0) as sockets:
@@ -177,8 +182,14 @@ async def smoke(root: Path, browser_env: dict[str, str]):
                 str(root),
                 env=browser_env,
             )
-            if await browser.wait():
-                raise SystemExit("Workspace browser checks failed")
+            try:
+                async with asyncio.timeout(180):
+                    if await browser.wait():
+                        raise SystemExit("Workspace browser checks failed")
+            finally:
+                if browser.returncode is None:
+                    browser.terminate()
+                    await browser.wait()
         finally:
             server.should_exit = True
             try:

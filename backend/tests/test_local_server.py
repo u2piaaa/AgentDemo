@@ -1,6 +1,6 @@
 from pathlib import Path
 import socket
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import asyncpg
 import httpx
@@ -78,6 +78,8 @@ async def test_preflight_happens_before_one_lifespan(monkeypatch, tmp_path, read
     monkeypatch.setattr(local_server, "readiness", probe)
     serve = AsyncMock()
     dispose = AsyncMock()
+    config = Mock(wraps=local_server.uvicorn.Config)
+    monkeypatch.setattr(local_server.uvicorn, "Config", config)
     monkeypatch.setattr(local_server.uvicorn.Server, "serve", serve)
     monkeypatch.setattr(local_server, "engine", type("Engine", (), {"dispose": dispose}))
     if ready:
@@ -89,6 +91,7 @@ async def test_preflight_happens_before_one_lifespan(monkeypatch, tmp_path, read
         dispose.reset_mock()
         await local_server.run(0, 0)
         serve.assert_awaited_once()
+        assert config.call_args.kwargs["timeout_graceful_shutdown"] == 30
         assert len(serve.await_args.kwargs["sockets"]) == 1
     else:
         with pytest.raises(RuntimeError, match="PostgreSQL"):

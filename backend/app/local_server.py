@@ -85,7 +85,10 @@ async def run(ui_port: int, api_port: int, *, check: bool = False):
             if check:
                 print("AgentDemo  前端入口、本机端口、数据库与迁移版本检查通过。")
                 return
-            config = uvicorn.Config(app, access_log=False, proxy_headers=False)
+            # Bound shutdown even if Windows never reports a reset browser transport as closed.
+            config = uvicorn.Config(
+                app, access_log=False, proxy_headers=False, timeout_graceful_shutdown=30
+            )
             server = uvicorn.Server(config)
             print(f"AgentDemo  http://127.0.0.1:{sockets[0].getsockname()[1]}/", flush=True)
             await server.serve(sockets=sockets)
