@@ -69,6 +69,7 @@ import {
   updateConversationTitle,
   uploadDocument
 } from "./api";
+import { mergeComparison } from "./features/workspace/comparison";
 import { useWorkspaceState, WorkspaceContext, type Workspace } from "./features/workspace/Workspace";
 import { freshOptions, type Options, type Page } from "./features/workspace/types";
 import { AnswerBody, ChatControls, RoutingHint, SelectedSources, UserMessage } from "./features/workspace/ChatControls";
@@ -1037,6 +1038,8 @@ export function App() {
       // A rejected claim may still be pending. A consumed one must never be replayed.
       // Reload the persisted state, keeping a failure notice outside the message list.
       const reason = run.signal.aborted ? "已停止等待" : error instanceof Error ? displayLabel(error.message) : "继续执行工具失败";
+      setMessages(current => current.map(item => item.id === assistantMessageId && item.metadata?.preview
+        ? {...item, metadata: {...item.metadata, interrupted:true}} : item));
       setFeedback({message: `${reason} 请核对工具历史和审批状态。`});
       setStatus(reason);
     } finally {
@@ -1050,7 +1053,15 @@ export function App() {
       if (!activeConversationId && event.data.label === "save_user_message" && event.data.conversation_id) {
         setActiveConversationId(event.data.conversation_id);
       }
-      const label = runtimeStatusLabel(event.data.label, event.data.model);
+      const step = event.data.comparison;
+      if (step) {
+        setMessages(current => current.map(m => m.id === assistantMessageId ? {
+          ...m, metadata: { ...m.metadata, preview: true, answers: mergeComparison(m.metadata?.answers, step) }
+        } : m));
+      }
+      const label = step
+        ? `并排回答 · 已返回 ${step.completed}/${step.models.length}${step.result ? " · " + step.result.name : ""}`
+        : runtimeStatusLabel(event.data.label, event.data.model);
       setStatus(label);
       updateExecutionTrace(assistantMessageId, (trace) => ({
         ...trace,
@@ -1118,7 +1129,7 @@ export function App() {
       setCitations(event.data.citations);
       if (event.data.workspace?.episode_id) desk.refresh();
       setMessages(current => current.map(m => m.id === assistantMessageId ? {
-        ...m, metadata: { ...m.metadata, workspace: event.data.workspace,
+        ...m, metadata: { ...m.metadata, preview: false, workspace: event.data.workspace,
           answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls }
       } : m));
       setStatus(awaitingConfirmation ? "等待工具确认" : "已完成");
@@ -1182,6 +1193,8 @@ export function App() {
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
       streamStopped.current = run.signal.aborted;
+      setMessages(current => current.map(item => item.id === assistantMessageId && item.metadata?.preview
+        ? {...item, metadata: {...item.metadata, interrupted:true}} : item));
       const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? displayLabel(error.message) : "请求失败";
       setStatus(message);
       setFeedback({message, prompt:text});
@@ -1264,9 +1277,10 @@ export function App() {
 
     return (
       <details className="execution-trace" aria-label="执行步骤"
-        open={Boolean(needsApproval) || Boolean(trace?.error) || !message.content}>
+        open={Boolean(needsApproval) || (!message.content && !message.metadata?.preview && Boolean(trace?.toolCalls.length || trace?.error))}>
         <summary><Activity size={15} aria-hidden="true" /><span>
-          {needsApproval ? "等待批准" : trace?.error ? "运行中断" : "查看执行过程"}
+          {needsApproval ? "等待批准" : trace?.error ? "运行中断" : !message.content && isStreaming
+            ? trace?.statuses?.at(-1) || "正在运行" : "查看执行过程"}
         </span><span className="trace-count">{trace?.toolCalls.length || ""}</span></summary>
         <div className="execution-trace-body">
         {trace?.statuses?.map((label, index) => (
@@ -1663,7 +1677,7 @@ export function App() {
                       <div className="message-role">{message.role === "assistant" ? "AgentDemo" : "你"}</div>
                     </div>
                     {message.role === "assistant" ? renderExecutionTrace(message) : null}
-                    {message.content ? message.role === "assistant"
+                    {message.content || message.metadata?.preview === true ? message.role === "assistant"
                       ? <AnswerBody message={message} conversation={activeConversationId} busy={isStreaming}/>
                       : <UserMessage message={message} busy={isStreaming}/> : null}
                   </article>

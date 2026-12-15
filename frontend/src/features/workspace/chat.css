@@ -194,3 +194,7 @@
 .chat-feedback span { min-width:0; flex:1; max-height:18dvh; overflow:auto; overflow-wrap:anywhere; }
 .chat-feedback button { flex:none; }
 @container canvas (max-width:650px) { .chat-feedback button { min-height:44px; } }
+
+.preview-notice { margin:8px 0 14px; color:var(--text-soft); font-size:13px; }
+.comparison header strong { overflow-wrap:anywhere; }
+.execution-trace summary span { overflow-wrap:anywhere; }

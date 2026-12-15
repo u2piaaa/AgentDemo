@@ -1,4 +1,4 @@
-import type { Options, MemoryScope, WorkspaceTrace, Answer } from "./features/workspace/types";
+import type { Options, MemoryScope, WorkspaceTrace, Answer, Comparison } from "./features/workspace/types";
 
 export type Conversation = {
   memory_scope?: MemoryScope | null;
@@ -203,7 +203,7 @@ export type ToolResultData = {
 };
 
 export type StreamEvent =
-  | { event: "status"; data: { label: string; model?: string; conversation_id?: string } }
+  | { event: "status"; data: { label: string; model?: string; conversation_id?: string; comparison?:Comparison } }
   | { event: "token"; data: { text: string } }
   | { event: "plan"; data: AgentPlanData }
   | { event: "tool_call"; data: ToolCallData }

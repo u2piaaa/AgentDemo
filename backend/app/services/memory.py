@@ -11,7 +11,7 @@ from uuid import UUID
 from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.response_policy import RAW_TOOL_PROTOCOL_MARKERS, RAW_TOOL_PROTOCOL_RE
+from app.agent.response_policy import PROTOCOL_TAG_RE
 from app.core.config import Settings
 from app.models.conversation import Conversation, MemorySummary, Message
 from app.services.model_gateway import ModelGateway
@@ -92,12 +92,7 @@ class MemoryService:
             batch,
             existing_summary=existing.summary[:8000] if existing else None,
         )
-        if (
-            not summary.strip()
-            or len(summary) > 8000
-            or RAW_TOOL_PROTOCOL_RE.search(summary)
-            or any(marker in summary.lower() for marker in RAW_TOOL_PROTOCOL_MARKERS)
-        ):
+        if not summary.strip() or len(summary) > 8000 or PROTOCOL_TAG_RE.search(summary):
             await self.session.rollback()
             return False
         if existing:

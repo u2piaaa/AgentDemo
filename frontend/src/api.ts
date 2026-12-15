@@ -17,6 +17,7 @@ import type {
 } from "./types";
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from "./lib/browserStorage";
 
+import { parseComparison } from "./features/workspace/comparison";
 import type { Options, WorkspaceTrace, Answer } from "./features/workspace/types";
 
 import { displayLabel } from "./features/runtime/display";
@@ -475,6 +476,7 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
     return [{ event: "status", data: {
       label: data.label,
       model: stringOrUndefined(data.model),
+      ...(data.label === "comparing" ? {comparison:parseComparison(data.comparison)} : {}),
       ...(typeof data.conversation_id === "string" ? {conversation_id: data.conversation_id} : {})
     } }];
   }

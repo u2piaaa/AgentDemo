@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.events import emit_event
 from app.agent.graph import build_agent_graph
 from app.agent.context_budget import TRUNCATED, fit_context
 from app.agent.constants import (
@@ -196,6 +197,7 @@ class AgentRuntime(AgentResponsePolicy):
         self.settings = get_settings()
         self.approvals = approval_store or ToolApprovalStore(session)
         self.turn: WorkspaceTurn | None = None
+        self._run_deadline: float | None = None
 
     async def prepare_workspace(self, options: WorkspaceOptions, previous: dict | None = None):
         if self.user_id is None:
@@ -315,7 +317,10 @@ class AgentRuntime(AgentResponsePolicy):
         if len(state["message"]) > self.settings.agent_context_max_chars:
             raise ValueError("Current message exceeds the runtime context budget")
         try:
-            async with asyncio.timeout(self.settings.agent_run_timeout_seconds):
+            budget = self.settings.agent_run_timeout_seconds
+            # Leave a small portion of the run budget to persist completed lanes.
+            self._run_deadline = asyncio.get_running_loop().time() + budget
+            async with asyncio.timeout(budget):
                 graph = build_agent_graph(self, mode=mode)
                 async with aclosing(graph.astream(
                     state, config=self._graph_config(state), stream_mode="custom"
@@ -383,6 +388,11 @@ class AgentRuntime(AgentResponsePolicy):
             return await self.rag.search(message, conversation_id, limit=8)
         return await self.rag.search(message, conversation_id)
 
+    def _comparison_cutoff(self) -> float | None:
+        if self._run_deadline is None:
+            return None
+        return self._run_deadline - min(3, self.settings.agent_run_timeout_seconds * 0.15)
+
     async def _generate_answer(
         self, state: AgentExecutionState, model_name: str
     ) -> AsyncIterator[str]:
@@ -422,10 +432,21 @@ class AgentRuntime(AgentResponsePolicy):
                 yield state.final_answer
                 return
             if len(self.turn.gateways) > 1:
+                models = self.turn.snapshot["models"]
+
+                def report(completed, result):
+                    emit_event("status", {
+                        "label": "comparing",
+                        "comparison": {"models": models, "completed": completed, "result": result},
+                    })
+
                 answer, state.answers, route = await self.turn.compare(
-                    state.message, context, history, lambda text: self._sanitize_model_answer(text, state)
+                    state.message, context, history, lambda text: self._sanitize_model_answer(text, state),
+                    report=report, deadline=self._comparison_cutoff(),
                 )
                 state.workspace["primary_model"] = asdict(route)
+                primary = next(i for i, lane in enumerate(state.answers) if lane.get("primary"))
+                self.model_gateway = self.turn.gateways[primary]
                 state.final_answer = answer
                 yield answer
                 return
@@ -1539,7 +1560,17 @@ class AgentRuntime(AgentResponsePolicy):
         ]
 
     async def _maybe_update_memory_summary(self, conversation_id: UUID) -> None:
-        await MemoryService(self.session, self.model_gateway, self.settings, self.user_id).update(conversation_id)
+        # An optional summary must not turn an already saved answer into a
+        # failed stream. A later successful turn can advance the durable cursor.
+        if self._run_deadline is not None:
+            remaining = self._run_deadline - asyncio.get_running_loop().time()
+            if remaining < self.settings.agent_memory_timeout_seconds + 0.25:
+                return
+        gateway = self.model_gateway
+        if self.turn:
+            # Persona style belongs to the reply, not to durable summaries.
+            gateway = ModelGateway(gateway.settings)
+        await MemoryService(self.session, gateway, self.settings, self.user_id).update(conversation_id)
 
     async def _auto_title_conversation(
         self,

@@ -4,19 +4,15 @@ import re
 from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from app.schemas import AgentExecutionState
 
+_DSML = r"(?:[|｜]*DSML[|｜]*\s*)?"
 RAW_TOOL_PROTOCOL_RE = re.compile(
-    r"<\s*[|｜]*DSML[|｜]*tool_calls\s*>.*?(?:<\s*/\s*[|｜]*DSML[|｜]*tool_calls\s*>|$)"
-    r"|<\s*tool_calls?\s*>.*?(?:<\s*/\s*tool_calls?\s*>|$)"
-    r"|<\s*invoke\b[^>]*>.*?(?:<\s*/\s*invoke\s*>|$)",
+    rf"<\s*{_DSML}(?P<tag>tool_calls?|invoke)\b[^<>]*>.*?"
+    rf"(?:<\s*/\s*{_DSML}(?P=tag)\s*>|$)",
     re.IGNORECASE | re.DOTALL,
 )
-RAW_TOOL_PROTOCOL_MARKERS = (
-    "<｜｜dsml｜｜tool_calls>",
-    "<||dsml||tool_calls>",
-    "<tool_calls>",
-    "<tool_call",
-    "<invoke",
-    "invoke name=",
+PROTOCOL_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:[|｜]*DSML|tool_calls?\b|invoke\b)|\binvoke\s+name\s*=",
+    re.IGNORECASE,
 )
 
 
@@ -35,8 +31,7 @@ class AgentResponsePolicy:
         return self._fallback_answer_after_protocol_strip(state)
 
     def _contains_raw_tool_protocol(self, text: str) -> bool:
-        lowered = text.lower()
-        return any(marker in lowered for marker in RAW_TOOL_PROTOCOL_MARKERS)
+        return bool(PROTOCOL_TAG_RE.search(text))
 
     def _fallback_answer_after_protocol_strip(self, state: AgentExecutionState) -> str:
         tool_answer = self._successful_tool_fallback_answer(state)

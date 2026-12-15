@@ -158,20 +158,21 @@ class WorkspaceTurn:
         return best or "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料范围。"
 
     async def compare(
-        self, prompt, context, history, sanitize
+        self, prompt, context, history, sanitize, report=None, deadline: float | None = None
     ) -> tuple[str, list[dict], ModelRoute]:
         """Only the final read-only model step fans out. Never replay the graph."""
 
         async def generate(gateway, target):
             try:
                 parts = []
-                async for token in gateway.stream_reply(
-                    model_name=target["name"],
-                    prompt=prompt,
-                    context=context,
-                    history=history,
-                ):
-                    parts.append(token)
+                async with asyncio.timeout_at(deadline):
+                    async for token in gateway.stream_reply(
+                        model_name=target["name"],
+                        prompt=prompt,
+                        context=context,
+                        history=history,
+                    ):
+                        parts.append(token)
                 result = sanitize("".join(parts))
                 if not result.strip():
                     raise ValueError("Empty answer")
@@ -186,12 +187,26 @@ class WorkspaceTurn:
                     ),
                 }
 
-        answers = await asyncio.gather(
-            *(
-                generate(g, target)
+        # A lane is visible only after sanitizing its complete output. Report in
+        # completion order, but determine the continuation in the user's order.
+        finished = 0
+
+        async def lane(gateway, target):
+            nonlocal finished
+            answer = await generate(gateway, target)
+            finished += 1
+            if report:
+                report(finished, answer)
+            return answer
+
+        if report:
+            report(0, None)
+        async with asyncio.TaskGroup() as group:
+            jobs = [
+                group.create_task(lane(g, target))
                 for g, target in zip(self.gateways, self.snapshot["models"], strict=True)
-            )
-        )
+            ]
+        answers = [job.result() for job in jobs]
         index = next((i for i, answer in enumerate(answers) if answer["content"]), None)
         if index is None:
             raise RuntimeError("所选模型都未能完成回答，请检查服务配置或切换为本地摘录。")

@@ -482,3 +482,90 @@ def test_provider_error_mapping_is_safe():
         assert "secret" not in AgentRuntime._exception_message(error)
         assert "模型服务" in AgentRuntime._exception_message(error)
     assert "secret" not in AgentRuntime._exception_message(httpx.ConnectError("secret"))
+
+
+async def test_comparison_progress_is_sanitized_and_primary_follows_selected_order(
+    ws, gateway, monkeypatch
+):
+    async def reply(self, model_name, prompt, context, history):
+        if model_name == "slow":
+            await asyncio.sleep(0.09)
+        yield f"{model_name} <｜DS"
+        yield "ML｜invoke>hidden</｜DSML｜invoke>OK"
+
+    monkeypatch.setattr(ModelGateway, "stream_reply", reply)
+    slow = (await ws.client.get("models")).json()["models"][1]["id"]
+    response = await ws.client.post(
+        CHAT + "stream", json={"message": "hello", "workspace": {"model_ids": [slow, "default"]}}
+    )
+    events, done = sse(response)
+    updates = [
+        event["comparison"]
+        for name, event in events
+        if name == "status" and event["label"] == "comparing"
+    ]
+    assert [u["completed"] for u in updates] == [0, 1, 2]
+    assert updates[0]["result"] is None
+    assert [m["name"] for m in updates[0]["models"]] == ["slow", "fast"]
+    assert updates[1]["result"]["content"] == "fast OK"
+    assert not any(word in response.text for word in ["hidden", "DSML", "invoke"])
+    assert done["answers"][0]["primary"] and done["answers"][0]["content"] == "slow OK"
+    assert [data["text"] for name, data in events if name == "token"] == ["slow OK"]
+
+
+async def test_run_budget_preempts_stalled_comparison_lane_and_saves_fast_one(
+    ws, gateway, monkeypatch
+):
+    stopped = asyncio.Event()
+
+    async def reply(self, model_name, prompt, context, history):
+        if model_name == "slow":
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        yield "quick"
+
+    monkeypatch.setattr(ModelGateway, "stream_reply", reply)
+    slow = (await ws.client.get("models")).json()["models"][1]["id"]
+    monkeypatch.setattr(get_settings(), "agent_run_timeout_seconds", 1.6)
+    response = await ws.client.post(
+        CHAT + "stream", json={"message": "hello", "workspace": {"model_ids": [slow, "default"]}}
+    )
+    _, done = sse(response)
+    assert stopped.is_set() and done["answers"][0]["error"] == "模型响应超时"
+    assert done["answers"][1]["primary"]
+    async with ws.sessions() as db:
+        saved = await db.scalar(
+            select(Message).where(
+                Message.conversation_id == UUID(done["conversation_id"]),
+                Message.role == "assistant",
+            )
+        )
+        assert saved.content == "quick" and saved.metadata_["answers"] == done["answers"]
+
+
+async def test_compaction_uses_the_successful_route_without_communication_preferences(
+    ws, gateway, monkeypatch
+):
+    c = ws.client
+    monkeypatch.setattr(get_settings(), "agent_memory_message_limit", 1)
+    down = next(m for m in (await c.get("models")).json()["models"] if m["name"] == "down")
+    await c.put(
+        "preferences", json={"revision": 0, "traits": [{"label": "private style", "enabled": True}]}
+    )
+    seen = []
+
+    async def summarize(self, batch, existing_summary=None):
+        seen.append((self.settings.llm_chat_model, self.persona))
+        return "A summary."
+
+    monkeypatch.setattr(ModelGateway, "summarize_messages", summarize)
+    payload = {
+        "message": "hello",
+        "workspace": {"include_global": True, "model_ids": [down["id"], "default"]},
+    }
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    sse(await c.post(CHAT + "stream", json={**payload, "conversation_id": done["conversation_id"]}))
+    assert seen and set(seen) == {("fast", "")}
+    assert any("private style" in msgs[0]["content"] for _, msgs in gateway)

@@ -18,6 +18,7 @@ import {
   Globe2,
   Layers3,
   ListFilter,
+  LoaderCircle,
   MessageSquare,
   MessagesSquare,
   Plus,
@@ -681,6 +682,9 @@ export function AnswerBody({
     });
   return (
     <>
+      {!!meta.preview && (!!meta.interrupted || !busy) && (
+        <p className="preview-notice">对照未完成，以下为临时预览。可先复制需要的内容，保存情况请以对话历史为准。</p>
+      )}
       {answers.length > 1 ? (
         <div className="comparison" style={{ "--answers": answers.length } as React.CSSProperties}>
           {answers.map((answer, index) => (
@@ -690,7 +694,18 @@ export function AnswerBody({
                 <strong>{answer.name}</strong>
                 {answer.primary && <span>续聊中</span>}
               </header>
-              {answer.error ? (
+              {answer.pending ? (
+                <p className="busy-line">
+                  {meta.interrupted || !busy ? (
+                    "未收到完整回答"
+                  ) : (
+                    <>
+                      <LoaderCircle className="spin" size={15} />
+                      正在回答…
+                    </>
+                  )}
+                </p>
+              ) : answer.error ? (
                 <p className="inline-error">{answer.error}</p>
               ) : (
                 <>

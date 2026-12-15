@@ -57,7 +57,8 @@ export type WorkspaceTrace = {
   episode_id?: string;
   capture_failed?: boolean;
 };
-export type Answer = Model & { content: string; primary?: boolean; error?: string };
+export type Answer = Model & { content: string; primary?: boolean; error?: string; pending?: boolean };
+export type Comparison = { models: Model[]; completed: number; result: Answer | null };
 export type Page = "chat" | "library" | "history" | "spaces" | "personas" | "workflows" | "settings";
 export type Kind = "document" | "episode";
 export type Item = {
