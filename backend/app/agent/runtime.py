@@ -480,7 +480,9 @@ class AgentRuntime(AgentResponsePolicy):
         section_context = (citation.get("metadata") or {}).get("retrieval_context")
         if section_context:
             lines.append(f"Section context: {section_context}")
-        if source_uri and not (source_uri.startswith("upload:") and "/" in source_uri):
+        if source_uri and not source_uri.startswith("conversation:") and not (
+            source_uri.startswith("upload:") and "/" in source_uri
+        ):
             lines.append(f"Source: {source_uri}")
         if score is not None:
             lines.append(f"Retrieval: {retrieval_method}; relevance score: {score}")

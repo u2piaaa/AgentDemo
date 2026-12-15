@@ -71,3 +71,9 @@ class MemorySummary(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 
 Index("ix_messages_conversation_created", Message.conversation_id, Message.created_at)
+
+Index(
+    "ix_conversations_import_digest", Conversation.user_id,
+    Conversation.metadata_["import_digest"].astext, unique=True,
+    postgresql_where=Conversation.metadata_.has_key("import_digest"),
+)

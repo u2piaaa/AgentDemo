@@ -15,10 +15,11 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Conversation, KnowledgeDocument as Doc, LibraryItem, MemorySpace, Message
+from app.models import KnowledgeDocument as Doc, LibraryItem, MemorySpace, Message
 from app.models import KnowledgeChunk, SpaceLink
 from app.models.base import utc_now
 from app.schemas import KnowledgeDocumentCreate
+from app.services.excerpts import extract
 from app.services.rag import RagService
 from app.workspace_schemas import (
     BatchItems,
@@ -334,6 +335,8 @@ async def add_item(
     kind: str = "document",
     uri: str | None = None,
     message_id: UUID | None = None,
+    first_message_id: UUID | None = None,
+    answer_index: int | None = None,
     embed: bool = False,
 ) -> LibraryItem:
     await require_spaces(session, user_id, data.space_ids)
@@ -358,7 +361,13 @@ async def add_item(
             await add_links(session, duplicate, data.space_ids)
             return duplicate
     item = LibraryItem(
-        user_id=user_id, kind=kind, title=data.title, tags=data.tags, message_id=message_id
+        user_id=user_id,
+        kind=kind,
+        title=data.title,
+        tags=list(dict.fromkeys(data.tags)),
+        message_id=message_id,
+        first_message_id=first_message_id,
+        answer_index=answer_index,
     )
     session.add(item)
     await session.flush()
@@ -368,27 +377,18 @@ async def add_item(
 
 
 async def bookmark(session: AsyncSession, user_id: UUID, data):
-    message = await session.scalar(
-        select(Message)
-        .join(Conversation)
-        .where(
-            Message.id == data.message_id,
-            Conversation.user_id == user_id,
-            Message.role.in_(("user", "assistant")),
-            Message.content != "",
-        )
-    )
-    if not message:
-        raise HTTPException(404, "未找到可保存的消息")
+    message, first, index, content = await extract(session, user_id, data)
     return await add_item(
         session,
         user_id,
         data,
-        message.content,
-        "conversation",
+        content,
+        "excerpt" if first or index is not None else "conversation",
         kind="episode",
         uri=f"conversation:{message.conversation_id}#{message.id}",
         message_id=message.id,
+        first_message_id=first,
+        answer_index=index,
     )
 
 
@@ -534,6 +534,8 @@ async def library_page(
                 retrieval_mode=doc.retrieval_mode,
                 chunk_count=doc.metadata_["chunk_count"],
                 message_id=item.message_id,
+                first_message_id=item.first_message_id,
+                answer_index=item.answer_index,
                 conversation_id=conversation_id,
                 space_ids=[m.space_id for m in mapped if m.decision != "excluded"],
                 automatic_ids=[m.space_id for m in mapped if m.decision == "automatic"],

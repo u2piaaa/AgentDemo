@@ -240,3 +240,9 @@
  .workspace-dialog .trait-field>div { gap:3px; }
  .trait-field .text-link,.general-traits .text-link { min-height:44px; }
 }
+
+.source-focus, .history-msg-actions { display:flex; flex-wrap:wrap; gap:7px; align-items:center; }
+.source-focus { padding:12px 0 0; justify-content:space-between; font-size:13px; color:var(--text-muted); }
+.history-msg-actions strong { margin-right:auto; }
+.answer-choices { margin:8px 0; }
+@media(max-width:650px){ .source-focus button, .history-msg-actions button { min-height:44px; } }

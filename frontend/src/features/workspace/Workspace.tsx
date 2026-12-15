@@ -31,7 +31,13 @@ function readLocation() {
 
 export function useWorkspaceState(userId?: string) {
   const [{ page, spaceId }, setLocation] = useState(readLocation);
-  const [historyFocus, focusHistory] = useState<{ query: string; id: string } | null>(null);
+  const [historyFocus, focusHistory] = useState<{
+    query: string;
+    id: string;
+    first?: string | null;
+    last?: string | null;
+    answer?: number | null;
+  } | null>(null);
   const [sheet, open] = useState<Sheet | null>(null);
   const [notice, notify] = useState("");
   const [revision, setRevision] = useState(0);

@@ -448,8 +448,18 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
   );
 }
 
+type ClipPreview = { preview: string; length: number };
+type ClipWindow = {
+  messages: (ClipPreview & { id: string; role: string; created_at: string })[];
+  answers: (ClipPreview & { index: number; name: string; primary: boolean })[];
+};
 export function BookmarkSource({ sheet }: { sheet: Extract<Sheet, { type: "bookmark" }> }) {
   const { open, notify, refresh, spaces } = useWorkspace();
+  const { data, loading, error } = useResource<ClipWindow>(`bookmarks/${sheet.messageId}/context`);
+  const [first, setFirst] = useState(sheet.messageId);
+  const [answerIndex, setAnswerIndex] = useState<number | undefined>(sheet.answer);
+  const answer = data?.answers.find((a) => a.index === answerIndex);
+  const selected = data?.messages.slice(data.messages.findIndex((m) => m.id === first)) ?? [];
   const [ids, setIds] = useState(sheet.ids.filter((id) => spaces.some((s) => s.id === id)));
   const [title, setTitle] = useState(
     sheet.preview
@@ -468,6 +478,8 @@ export function BookmarkSource({ sheet }: { sheet: Extract<Sheet, { type: "bookm
           void action.run(async () => {
             await workspaceApi("bookmarks", "POST", {
               message_id: sheet.messageId,
+              first_message_id: first === sheet.messageId ? null : first,
+              answer_index: answerIndex,
               title,
               space_ids: ids,
               tags: splitTags(tags),
@@ -482,16 +494,66 @@ export function BookmarkSource({ sheet }: { sheet: Extract<Sheet, { type: "bookm
           标题
           <input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={260} />
         </label>
-        <p className="quote-preview">{sheet.preview.slice(0, 320)}</p>
+        <Status loading={loading} error={error} />
+        {data && data.messages.length > 1 && (
+          <label>
+            从哪条消息开始
+            <select value={first} onChange={(e) => setFirst(e.target.value)}>
+              {[...data.messages].reverse().map((m, i) => (
+                <option value={m.id} key={m.id}>
+                  {i === 0
+                    ? "只保存当前消息"
+                    : `共 ${i + 1} 条 · ${m.role === "user" ? "提问" : "回答"} · ${m.preview.slice(0, 32)}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {data && data.answers.length > 1 && (
+          <label>
+            结束时采用的回答
+            <select
+              value={answerIndex ?? data.answers.find((a) => a.primary)?.index}
+              onChange={(e) => setAnswerIndex(Number(e.target.value))}
+            >
+              {data.answers.map((a) => (
+                <option value={a.index} key={a.index}>
+                  {a.name}
+                  {a.primary ? " · 主回答" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {!!selected.length && (
+          <div className="clip-preview" aria-label="片段预览" role="region" tabIndex={0}>
+            {selected.map((m) => {
+              const chosen = m.id === sheet.messageId && answer ? answer : m;
+              return (
+                <div key={m.id}>
+                  <small>
+                    {m.role === "user" ? "提问" : "回答"} · {dateLabel(m.created_at)}
+                  </small>
+                  <p>
+                    {chosen.preview}
+                    {chosen.length > chosen.preview.length ? "…" : ""}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
         <label>
           标签
           <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="用逗号分隔" />
         </label>
         <SpaceChecks ids={ids} change={setIds} />
-        <p className="muted">将保存整条消息，并保留原对话链接。删除原对话会一并删除这个片段。</p>
+        <p className="muted">
+          将保存所选 {selected.length} 条消息的完整正文，前文以主回答为准。删除源对话时会一并删除片段。
+        </p>
         <Status error={action.error} />
         <div className="dialog-actions">
-          <button className="primary-action" disabled={action.busy}>
+          <button className="primary-action" disabled={action.busy || !data}>
             保存片段
           </button>
         </div>
@@ -535,7 +597,8 @@ function SourceEditor({
   select: (n?: number) => void;
   lock: (busy: boolean) => void;
 }) {
-  const { open, refresh, notify, spaces, catalog, selectChat, local, compose, options } = useWorkspace();
+  const { open, refresh, notify, spaces, catalog, navigate, focusHistory, local, compose, options } =
+    useWorkspace();
   const { item, versions, content, version } = detail;
   const [title, setTitle] = useState(item.title);
   const [tags, setTags] = useState(item.tags.join("，"));
@@ -656,7 +719,20 @@ function SourceEditor({
               </a>
             )}
             {item.conversation_id && (
-              <button type="button" className="text-link" onClick={() => selectChat(item.conversation_id!)}>
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  focusHistory({
+                    query: "",
+                    id: item.conversation_id!,
+                    first: item.first_message_id,
+                    last: item.message_id,
+                    answer: item.answer_index,
+                  });
+                  navigate("history");
+                }}
+              >
                 查看源对话
                 <ArrowUpRight size={14} />
               </button>

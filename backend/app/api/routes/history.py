@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -49,6 +49,7 @@ async def history(
     db: DB,
     q: str = Query("", max_length=160),
     platform: Literal["ChatGPT", "Claude", "JSON", "AgentDemo"] | None = None,
+    thread_id: UUID | None = None,
     offset: int = Query(0, ge=0),
     limit: int = Query(30, ge=1, le=100),
 ):
@@ -56,6 +57,8 @@ async def history(
     meta = c.metadata_
     filters = [c.user_id == user.id]
     source = func.coalesce(meta["platform"].astext, "AgentDemo")
+    if thread_id:
+        filters.append(c.id == thread_id)
     if platform:
         filters.append(source == platform)
     visible = [
@@ -66,7 +69,12 @@ async def history(
     match = select(Message.content).where(*visible)
     keyword = q.strip().lower()
     if keyword:
-        match = match.where(func.lower(Message.content).contains(keyword, autoescape=True))
+        # Search only user-visible answer bodies, never arbitrary tool or approval metadata.
+        fields = [Message.content] + [
+            Message.metadata_["answers"][i]["content"].astext for i in range(3)
+        ]
+        checks = [func.lower(field).contains(keyword, autoescape=True) for field in fields]
+        match = select(case(*zip(checks, fields, strict=True))).where(*visible, or_(*checks))
         filters.append(
             or_(
                 func.lower(c.title).contains(keyword, autoescape=True),

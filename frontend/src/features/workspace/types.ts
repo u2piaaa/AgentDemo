@@ -74,6 +74,8 @@ export type Item = {
   retrieval_mode: string;
   chunk_count: number;
   message_id: string | null;
+  first_message_id?: string | null;
+  answer_index?: number | null;
   conversation_id: string | null;
   space_ids: string[];
   automatic_ids: string[];
@@ -106,7 +108,7 @@ export type Sheet =
       url?: string;
     }
   | { type: "detail"; id: string; version?: number; start?: number; end?: number }
-  | { type: "bookmark"; messageId: string; preview: string; ids: string[] }
+  | { type: "bookmark"; messageId: string; preview: string; ids: string[]; answer?: number }
   | { type: "import" }
   | { type: "search" };
 

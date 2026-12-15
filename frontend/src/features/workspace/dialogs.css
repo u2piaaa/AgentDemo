@@ -118,3 +118,8 @@
 .file-queue span { overflow-wrap:anywhere; }
 .file-queue .text-link { margin-top:4px; text-align:left; }
 @media (max-width:650px){ .file-queue .text-link { min-height:44px; } }
+
+.clip-preview { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; max-height:25dvh; overflow:auto; padding:15px; border-radius:12px; background:var(--surface-soft); }
+.clip-preview p { white-space:pre-wrap; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
+.clip-preview small { font-size:12px; color:var(--text-muted); }
+.work-form label > select { min-width:0; width:100%; text-overflow:ellipsis; }

@@ -699,6 +699,24 @@ export function AnswerBody({
                     <CopyButton text={answer.content} label="复制这份回答" />
                     <button
                       type="button"
+                      className="icon-button"
+                      disabled={!persistent}
+                      title="摘录这份回答"
+                      aria-label={`摘录 ${answer.name} 的回答`}
+                      onClick={() =>
+                        open({
+                          type: "bookmark",
+                          messageId: message.id,
+                          preview: answer.content,
+                          answer: index,
+                          ids: trace?.options.scope.space_ids ?? [],
+                        })
+                      }
+                    >
+                      <BookmarkPlus size={15} />
+                    </button>
+                    <button
+                      type="button"
                       className="text-link"
                       disabled={action.busy || !persistent}
                       onClick={() => void branch(index)}

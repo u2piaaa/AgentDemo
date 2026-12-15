@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from app.db.database import get_health_session
 from app.core.config import get_settings
 
-REQUIRED_SCHEMA = "0013_workspace_preferences"
+REQUIRED_SCHEMA = "0014_episode_ranges"
 
 router = APIRouter(tags=["health"])
 

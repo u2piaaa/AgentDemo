@@ -121,6 +121,8 @@ class TextInput(ItemInput):
 
 class BookmarkInput(ItemInput):
     message_id: UUID
+    first_message_id: UUID | None = None
+    answer_index: int | None = Field(None, ge=0, le=2)
 
 
 class RevisionInput(StrictInput):
@@ -155,6 +157,8 @@ class ItemView(StrictInput):
     tags: list[str]
     updated_at: datetime
     message_id: UUID | None
+    first_message_id: UUID | None
+    answer_index: int | None
     conversation_id: UUID | None
     document_id: UUID
     preview: str

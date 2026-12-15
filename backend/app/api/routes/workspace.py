@@ -15,7 +15,7 @@ from app.services.workspace_turn import model_catalog, resolve_turn
 from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspacePreset
 from app.models.base import utc_now
-from app.services import library, preferences
+from app.services import excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.library import owned, workspace_write
 from app.workspace_schemas import (
@@ -271,6 +271,11 @@ async def upload(
 async def batch_items(payload: BatchItems, user: CurrentUser, db: DB):
     async with workspace_write(db, user.id):
         await library.batch_items(db, user.id, payload)
+
+
+@router.get("/bookmarks/{message_id}/context")
+async def bookmark_context(message_id: UUID, user: CurrentUser, db: DB):
+    return await excerpts.bookmark_context(db, user.id, message_id)
 
 
 @router.post("/bookmarks", response_model=ItemView, status_code=201)

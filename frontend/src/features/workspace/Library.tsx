@@ -71,6 +71,7 @@ const typeLabels: Record<string, string> = {
   text: "TXT",
   markdown: "Markdown",
   conversation: "对话收藏",
+  excerpt: "对话摘录",
   dialogue: "问答",
   web: "网页",
   import: "导入",

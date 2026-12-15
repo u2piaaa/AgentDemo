@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowUpRight,
+  BookmarkPlus,
   Check,
   Download,
   FileUp,
@@ -18,7 +19,7 @@ import type { Conversation, Message } from "../../types";
 import { MessageContent } from "../chat/MessageContent";
 import { PageHeading, SourceCard } from "./Library";
 import { downloadText, Empty, Modal, Pages, SearchBox, Status } from "./Shared";
-import { dateLabel, errorText, type HistoryRow, type Item, type Paged } from "./types";
+import { dateLabel, errorText, type Answer, type HistoryRow, type Item, type Paged } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 
 export function ImportHistory() {
@@ -87,7 +88,7 @@ function HistoryButton({ row, active, onClick }: { row: HistoryRow; active?: boo
   );
 }
 export function History() {
-  const { revision, open, historyFocus } = useWorkspace();
+  const { revision, open, historyFocus, focusHistory } = useWorkspace();
   const [query, setQuery] = useState(historyFocus?.query ?? "");
   const [platform, setPlatform] = useState("");
   const [offset, setOffset] = useState(0);
@@ -95,6 +96,7 @@ export function History() {
   const step = 20;
   const params = new URLSearchParams({ q: query, offset: String(offset), limit: String(step) });
   if (platform) params.set("platform", platform);
+  if (historyFocus?.last) params.set("thread_id", historyFocus.id);
   const { data, loading, error } = useResource<Paged<HistoryRow>>(
     "history?" + params,
     revision,
@@ -102,6 +104,7 @@ export function History() {
   );
   const row = data?.items.find((t) => t.id === selected) ?? data?.items[0];
   function page(n: number) {
+    if (historyFocus?.last) focusHistory(null);
     setOffset(n);
     setSelected("");
   }
@@ -139,6 +142,14 @@ export function History() {
           ))}
         </select>
       </div>
+      {historyFocus?.last && (
+        <div className="source-focus">
+          <span>正在查看片段来源</span>
+          <button className="text-link" onClick={() => focusHistory(null)}>
+            查看全部历史
+          </button>
+        </div>
+      )}
       <Status loading={loading} error={error} />
       {data &&
         (row ? (
@@ -167,8 +178,20 @@ export function History() {
 }
 
 function Thread({ row, query }: { row: HistoryRow; query: string }) {
-  const { resume, selectChat, refreshChats, refresh, notify } = useWorkspace();
+  const { resume, selectChat, refreshChats, refresh, notify, open, historyFocus, focusHistory } =
+    useWorkspace();
   const [messages, setMessages] = useState<Message[]>();
+  const [chosen, setChosen] = useState<Record<string, number>>(
+    historyFocus?.last && historyFocus.answer != null ? { [historyFocus.last]: historyFocus.answer } : {},
+  );
+  const preview = useRef<HTMLDivElement>(null);
+  const start = messages?.findIndex((m) => m.id === (historyFocus?.first ?? historyFocus?.last)) ?? -1;
+  const end = messages?.findIndex((m) => m.id === historyFocus?.last) ?? -1;
+  useEffect(() => {
+    if (!messages) return;
+    const match = preview.current?.querySelector("article.match");
+    if (match) match.scrollIntoView?.({ block: "nearest" });
+  }, [messages, start, query]);
   const [title, setTitle] = useState(row.title);
   const [mode, setMode] = useState<"read" | "rename" | "remove">("read");
   const [fetchError, setFetchError] = useState("");
@@ -191,6 +214,7 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
       if (mode === "remove") {
         await deleteConversation(row.id);
         await refreshChats(row.id);
+        if (historyFocus?.id === row.id) focusHistory(null);
         notify("对话已删除");
       } else {
         await updateConversationTitle(row.id, title.trim());
@@ -200,9 +224,14 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
       refresh();
     });
   }
-  function fork(message_id?: string) {
+  function fork(message_id?: string, answer_index?: number) {
     void action.run(async () => {
-      resume(await workspaceApi<Conversation>(`history/${row.id}/continue`, "POST", { message_id }));
+      resume(
+        await workspaceApi<Conversation>(`history/${row.id}/continue`, "POST", {
+          message_id,
+          answer_index,
+        }),
+      );
     });
   }
   function exportChat() {
@@ -280,26 +309,64 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
         </div>
       )}
       <Status error={action.error || fetchError} loading={!messages} />
-      <div className="history-preview">
-        {messages?.map((m) => (
-          <article
-            key={m.id}
-            className={
-              query.trim() && m.content.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-                ? "match"
-                : ""
-            }
-          >
-            <div>
-              <strong>{m.role === "user" ? "你" : "助手"}</strong>
-              <button className="text-link" onClick={() => fork(m.id)} disabled={action.busy}>
-                <GitFork size={14} />
-                从这里续聊
-              </button>
-            </div>
-            {m.role === "user" ? <p>{m.content}</p> : <MessageContent text={m.content} />}
-          </article>
-        ))}
+      <div className="history-preview" ref={preview}>
+        {messages?.map((m, i) => {
+          const answers = ((m.metadata ?? m.metadata_)?.answers ?? []) as Answer[];
+          const keyword = query.trim().toLocaleLowerCase();
+          const found =
+            keyword && !m.content.toLocaleLowerCase().includes(keyword)
+              ? answers.findIndex((a) => a.content.toLocaleLowerCase().includes(keyword))
+              : -1;
+          const selected = chosen[m.id] ?? (found >= 0 ? found : answers.findIndex((a) => a.primary));
+          const answerIndex = selected >= 0 ? selected : undefined;
+          const content = answers[selected]?.content || m.content;
+          const match =
+            (start >= 0 && i >= start && i <= end) ||
+            (query.trim() && content.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+          return (
+            <article key={m.id} className={match ? "match" : ""}>
+              <div className="history-msg-actions">
+                <strong>{m.role === "user" ? "你" : "助手"}</strong>
+                <button
+                  className="text-link"
+                  onClick={() =>
+                    open({
+                      type: "bookmark",
+                      messageId: m.id,
+                      preview: content,
+                      ids: [],
+                      answer: answerIndex,
+                    })
+                  }
+                >
+                  <BookmarkPlus size={14} />
+                  摘录
+                </button>
+                <button className="text-link" onClick={() => fork(m.id, answerIndex)} disabled={action.busy}>
+                  <GitFork size={14} />
+                  从这里续聊
+                </button>
+              </div>
+              {answers.length > 1 && (
+                <div className="chip-group answer-choices">
+                  {answers.map((a, idx) => (
+                    <button
+                      className="filter-chip"
+                      key={a.id}
+                      aria-pressed={idx === selected}
+                      disabled={!!a.error || !a.content}
+                      onClick={() => setChosen({ ...chosen, [m.id]: idx })}
+                    >
+                      {a.name}
+                      {a.error ? " · 失败" : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {m.role === "user" ? <p>{content}</p> : <MessageContent text={content} />}
+            </article>
+          );
+        })}
       </div>
       <div className="history-footer">
         {row.archived && <span className="muted">归档原件保持不变</span>}

@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -24,10 +24,7 @@ class MemorySpace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class LibraryItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "library_items"
-    __table_args__ = (
-        CheckConstraint("kind IN ('document', 'episode')", name="kind"),
-        UniqueConstraint("user_id", "message_id"),
-    )
+    __table_args__ = (CheckConstraint("kind IN ('document', 'episode')", name="kind"),)
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(16))
@@ -35,7 +32,22 @@ class LibraryItem(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     tags: Mapped[list[str]] = mapped_column(JSONB, default=list)
     # Saving a message is explicit. Deleting its source also removes the saved copy.
     message_id: Mapped[UUID | None] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"))
+    first_message_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE")
+    )
+    answer_index: Mapped[int | None]
     version: Mapped[int] = mapped_column(default=1)
+
+
+Index(
+    "uq_episode_span",
+    LibraryItem.user_id,
+    LibraryItem.message_id,
+    func.coalesce(LibraryItem.first_message_id, LibraryItem.message_id),
+    func.coalesce(LibraryItem.answer_index, -1),
+    unique=True,
+    postgresql_where=LibraryItem.message_id.is_not(None),
+)
 
 
 class SpaceLink(TimestampMixin, Base):
