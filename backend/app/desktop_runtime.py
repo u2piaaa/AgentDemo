@@ -46,7 +46,9 @@ def desktop(args):
         with personal_database(home, ROOT):
             serve(args, home)
         return
-    home = ROOT
+    home = Path.cwd().parent if args.linked else ROOT
+    if args.linked and not (home / "backend/.env").is_file():
+        raise StartupError("PROFILE")
     if args.github_cli:
         load_github_cli()
     report("POSTGRES")
@@ -76,7 +78,9 @@ def main():
     parser.add_argument("--ui-port", type=int, default=5173)
     parser.add_argument("--api-port", type=int, default=8000)
     parser.add_argument("--github-cli", action="store_true")
-    parser.add_argument("--packaged", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--packaged", action="store_true")
+    mode.add_argument("--linked", action="store_true")
     args = parser.parse_args()
     if any(not 0 < port <= 65535 for port in (args.api_port, args.ui_port)):
         parser.error("Invalid port")

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>obj/AgentDemo.ico</ApplicationIcon>
+    <ApplicationManifest>../app.manifest</ApplicationManifest>
+    <AssemblyName>AgentDemo-Setup</AssemblyName>
+    <RootNamespace>AgentDemo.Setup</RootNamespace>
+    <Title>安装 AgentDemo</Title>
+    <Description>AgentDemo 个人工作区安装程序</Description>
+    <Version>1.0.0</Version>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../AgentDemo/Workspace.cs" Link="Workspace.cs" />
+    <Compile Include="../AgentDemo/PrivateFolders.cs" Link="PrivateFolders.cs" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="Microsoft.CSharp" />
+  </ItemGroup>
+</Project>

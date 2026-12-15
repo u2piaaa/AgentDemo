@@ -43,15 +43,16 @@ namespace AgentDemo
             }
             var info = new ProcessStartInfo {
                 FileName = config.Python, WorkingDirectory = backend,
-                Arguments = (config.Packaged ? "-I" : "-E -s") +
+                Arguments = (config.Bundled ? "-I" : "-E -s") +
                     " -X utf8 -B -u -m app.desktop_runtime" +
                     $" --ui-port {config.UiPort} --api-port {config.ApiPort}" +
-                    (config.Packaged ? " --packaged" : config.GitHubCli ? " --github-cli" : ""),
+                    (config.Packaged ? " --packaged" : config.Bundled ? " --linked" : "") +
+                    (!config.Packaged && config.GitHubCli ? " --github-cli" : ""),
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
-            if (config.Packaged)
+            if (config.Bundled)
             {
                 // A fresh install must not inherit a developer's DB settings or API credentials.
                 var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {

@@ -24,7 +24,8 @@ namespace AgentDemo
         internal string Home { get; private set; }
         internal string Profile { get; private set; }
         internal string Id { get; private set; }
-        internal string Python => Packaged
+        internal bool Bundled { get; private set; }
+        internal string Python => Bundled
             ? Path.Combine(Root, @"runtime\python\python.exe")
             : Path.Combine(Root, @"backend\.venv\Scripts\python.exe");
         internal string KeyFile =>
@@ -40,12 +41,14 @@ namespace AgentDemo
                 || config.UiPort == config.ApiPort
                 || (!config.Packaged && !IsLocalFolder(config.LinkedWorkspace)))
                 throw new InvalidDataException();
-            var storage = config.Portable ? Path.Combine(folder, "data")
+            string parent = Directory.GetParent(Path.GetFullPath(folder).TrimEnd('\\')).FullName;
+            var storage = config.Portable ? Path.Combine(parent, "data")
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                "AgentDemo");
-            config.Root = config.Packaged ? Path.Combine(folder, "workspace")
+            config.Home = config.Packaged ? Path.Combine(storage, "Personal")
                 : Path.GetFullPath(config.LinkedWorkspace).TrimEnd('\\');
-            config.Home = config.Packaged ? Path.Combine(storage, "Personal") : config.Root;
+            config.Bundled = config.Packaged || File.Exists(Path.Combine(folder, "installation.json"));
+            config.Root = config.Bundled ? Path.Combine(folder, "workspace") : config.Home;
             using (var sha = SHA256.Create())
                 config.Id = Hex(sha.ComputeHash(Encoding.UTF8.GetBytes(
                     config.Home.ToUpperInvariant()))).Substring(0, 24);

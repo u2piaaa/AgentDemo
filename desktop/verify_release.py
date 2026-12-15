@@ -1,0 +1,165 @@
+"""Exercise the real installer and Windows host against an entirely disposable profile."""
+
+import argparse
+from contextlib import contextmanager
+from hashlib import file_digest
+import json
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import time
+from urllib.request import build_opener, ProxyHandler, Request
+
+ROOT = Path(__file__).resolve().parent.parent
+CHECKS = ROOT / "desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe"
+LOCAL = build_opener(ProxyHandler({}))
+
+
+def require(value, message):
+    if not value:
+        raise RuntimeError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def ports():
+    with socket.socket() as a, socket.socket() as b:
+        for sock in (a, b):
+            sock.bind(("127.0.0.1", 0))
+        return a.getsockname()[1], b.getsockname()[1]
+
+
+def inactive(port):
+    with socket.socket() as sock:
+        sock.settimeout(1)
+        return sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def install(setup, directory, listening, *args, expected=0):
+    result = subprocess.run([
+        setup, "--quiet", "--sandbox", directory, "--ports", *map(str, listening), *args,
+    ], timeout=150, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    require(result.returncode == expected, f"Installer expected {expected}, returned {result.returncode}")
+
+
+@contextmanager
+def serve(directory, first=False):
+    app = directory / "app"
+    start = time.monotonic()
+    proc = subprocess.Popen([CHECKS, "--host", app], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    stages = []
+    try:
+        for line in proc.stdout:
+            step = line.strip().decode("ascii", "replace")
+            if step == "READY":
+                break
+            stages.append(step)
+        else:
+            raise RuntimeError("Start failed " + str(stages))
+        require(("STAGE INITIALIZING" in stages) == first, "Unexpected attempt to initialize data")
+        print(f"Ready in {time.monotonic() - start:.1f}s " + ", ".join(stages), flush=True)
+        yield
+    finally:
+        proc.stdin.close()  # Simulate losing the launching terminal.
+        require(proc.wait(timeout=90) == 0, "Failed to close the native host")
+
+
+def api(port, path, token="", data=None, stream=False):
+    request = Request(
+        f"http://127.0.0.1:{port}/api/{path}", data=json.dumps(data).encode() if data else None,
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + token},
+    )
+    with LOCAL.open(request, timeout=30) as response:
+        if stream:
+            return response.read().decode("utf-8")
+        return json.load(response)
+
+
+def test_install(setup, directory):
+    root = directory / "中文 空间"
+    listening = ports()
+    ui, api_port = listening
+    account = {"username": "desktop_" + secrets.token_hex(5), "password": secrets.token_hex(24)}
+    title = "双端验证 · 月光 🌙"
+    install(setup, root, listening)
+    app = root / "app"
+    personal = root / "data/Personal/.local/postgres"
+    exe = app / "AgentDemo.exe"
+    original = digest(exe)
+    require(not personal.exists(), "Installer shipped runtime data")
+    with serve(root, first=True):
+        attached = api(api_port, "auth/register", data=account)
+        other = api(ui, "auth/login", data=account)
+        require(attached["token"] != other["token"], "Both sessions use the same token")
+        require(attached["user"]["id"] == other["user"]["id"], "User mismatch")
+        token = attached["token"]
+        tools = api(ui, "tools", token)
+        require("mcp.fetch.fetch" in [t["name"] for t in tools], "Missing bundled Fetch MCP")
+        conversation = api(ui, "conversations", token, {"title": title})
+        chat_id = conversation["id"]
+        require(api(api_port, "conversations", other["token"])[0]["title"] == title, "UTF-8 mismatch")
+        events = api(ui, "conversations/chat/stream", token, {
+            "message": "查找资料中的月光", "conversation_id": chat_id, "workspace": {"model_ids": ["local"]},
+        }, stream=True)
+        require("event: done" in events and "event: token" in events and "event: error" not in events,
+                "Local chat failed")
+        install(setup, root, listening, expected=3)
+        require(api(ui, "health/ready")["status"] == "ready", "Running workspace disturbed")
+    pg_port = int((personal / "desktop-port").read_text())
+    require(all(inactive(p) for p in (*listening, pg_port)), "A listener outlived the host")
+    identity = digest(personal / "connection.json")
+    broken = directory / "incomplete.exe"
+    shutil.copy2(setup, broken)
+    with broken.open("r+b") as stream:
+        stream.seek(-160, 2)
+        byte = stream.read(1)
+        stream.seek(-1, 1)
+        stream.write(bytes([byte[0] ^ 1]))
+    install(broken, root, listening, expected=2)
+    require(exe.is_file() and digest(exe) == original, "Damaged installer changed current release")
+    unexpected = app / "keep-this-note.txt"
+    unexpected.write_text("unmanaged", encoding="ascii")
+    install(setup, root, listening, "--uninstall", expected=3)
+    require(unexpected.read_text() == "unmanaged", "Unmanaged content was lost")
+    unexpected.unlink()
+    install(setup, root, listening)
+    require(digest(personal / "connection.json") == identity, "Upgrade changed data")
+    with serve(root):
+        session = api(ui, "auth/login", data=account)
+        require(api(ui, "conversations", session["token"])[0]["id"] == chat_id, "Upgrade lost history")
+    install(setup, root, listening, "--uninstall")
+    require(not app.exists() and digest(personal / "connection.json") == identity, "Uninstall state")
+    install(setup, root, listening)
+    with serve(root):
+        login = api(ui, "auth/login", data=account)
+        messages = api(ui, f"conversations/{chat_id}/messages", login["token"])
+        require(len(messages) >= 2 and messages[-1]["role"] == "assistant", "Reinstall lost answers")
+    install(setup, root, listening, "--uninstall")
+    require(all(inactive(p) for p in (*listening, pg_port)), "Uninstall left a listener")
+    print("New install, isolated auth, MCP, chat, conflict, corruption, upgrade, uninstall and restore passed.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--setup", type=Path, default=ROOT / ".local/releases/AgentDemo-Setup.exe")
+    args = parser.parse_args()
+    setup = args.setup.resolve()
+    require(digest(setup) == setup.with_suffix(".exe.sha256").read_text().split()[0], "SHA-256 mismatch")
+    local = (ROOT / ".local").resolve()
+    local.mkdir(exist_ok=True)
+    case = local / ("qa-release-" + secrets.token_hex(8))
+    case.mkdir()
+    test_install(setup, case)
+    if case.resolve().parent != local or not case.name.startswith("qa-release-"):
+        raise RuntimeError("Unexpected check directory")
+    shutil.rmtree(case)
+
+
+if __name__ == "__main__":
+    main()

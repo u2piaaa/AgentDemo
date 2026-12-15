@@ -42,7 +42,7 @@ namespace AgentDemo.Checks
                 return Workspace.Load(dir);
             }
             var config = Create(new { Portable = true });
-            Expect(config.Packaged && config.Home == Path.Combine(dir, "data", "Personal"), "portable data");
+            Expect(config.Packaged && config.Home == Path.Combine(Directory.GetParent(dir).FullName, "data", "Personal"), "portable data");
             Expect(config.Address == "http://127.0.0.1:5173/", "default address");
             Expect(config.LocalPage(config.Address + "#settings"), "settings route");
             Expect(config.LocalPage(config.Address + "#spaces/123"), "space route");
@@ -92,9 +92,44 @@ namespace AgentDemo.Checks
             finally { foreign.Stop(); }
         }
 
+        private static int RunHost(string path)
+        {
+            var config = Workspace.Load(path);
+            if (!config.Portable) throw new ArgumentException("The check requires an isolated sandbox");
+            var progress = new Progress<string>(stage => Console.WriteLine("STAGE " + stage));
+            using (var gate = new Instance(config.Id))
+            using (var host = new WorkspaceHost(config))
+            {
+                Expect(gate.First, "unused profile");
+                try
+                {
+                    host.StartAsync(progress, CancellationToken.None).GetAwaiter().GetResult();
+                    Expect(host.OwnsProcess, "owns server");
+                    using (var second = new WorkspaceHost(config))
+                    {
+                        second.StartAsync(progress, CancellationToken.None).GetAwaiter().GetResult();
+                        Expect(!second.OwnsProcess, "attached to the same server");
+                        second.StopAsync().GetAwaiter().GetResult();
+                    }
+                    Expect(host.Probe.ReadyAsync().GetAwaiter().GetResult(), "server still ready");
+                    Console.WriteLine("READY");
+                    Console.ReadLine();
+                }
+                catch (LaunchFailure error)
+                {
+                    Console.WriteLine("FAIL " + error.Message);
+                    return 1;
+                }
+                finally { Expect(host.StopAsync().GetAwaiter().GetResult(), "orderly stop"); }
+            }
+            return 0;
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 2 && args[0] == "--host")
+                return RunHost(Path.GetFullPath(args[1]));
             string temp = Path.Combine(Path.GetTempPath(), "AgentDemo-checks-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             try

@@ -102,3 +102,15 @@ jobs:
         run: npm run build
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build Windows x64 client with the locked WebView2 SDK
+        run: dotnet build desktop/Checks -c Release -p:RestoreLockedMode=true
+      - name: Verify native startup, navigation and process ownership
+        run: ./desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe
+      - name: Build the per-user installer
+        run: dotnet build desktop/Setup -c Release -p:RestoreLockedMode=true
