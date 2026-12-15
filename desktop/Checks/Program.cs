@@ -1,0 +1,114 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace AgentDemo.Checks
+{
+    internal static class Program
+    {
+        static int checks;
+        static void Expect(bool ok, string name)
+        {
+            if (!ok) throw new Exception("Failed: " + name);
+            checks++;
+        }
+
+        static void VerifyMac()
+        {
+            // Python hmac.digest(bytes(range(32)), b"AgentDemo/1/5173/" + b"ab"*32, "sha256").hex()
+            string mac = "04e3edb9178089da6718f3214954d4624c1b1ee451e07e28cf50759e0e8da067";
+            string nonce = string.Concat(Enumerable.Repeat("ab", 32));
+            var key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+            Expect(WorkspaceProbe.Matches(key, 5173, nonce, mac), "python protocol");
+            Expect(!WorkspaceProbe.Matches(key, 8000, nonce, mac), "different port");
+            Expect(!WorkspaceProbe.Matches(key, 5173, nonce + "b", mac), "different challenge");
+            Expect(!WorkspaceProbe.Matches(key, 5173, nonce, mac.Substring(1)), "truncated digest");
+            Expect(!WorkspaceProbe.Matches(new byte[32], 5173, nonce, mac), "different key");
+            Expect(!WorkspaceProbe.Matches(new byte[0], 5173, nonce, mac), "invalid key");
+        }
+
+        static async Task Exercise(string dir)
+        {
+            var serializer = new JavaScriptSerializer();
+            string configFile = Path.Combine(dir, "desktop.json");
+            Workspace Create(object obj)
+            {
+                File.WriteAllText(configFile, serializer.Serialize(obj));
+                return Workspace.Load(dir);
+            }
+            var config = Create(new { Portable = true });
+            Expect(config.Packaged && config.Home == Path.Combine(dir, "data", "Personal"), "portable data");
+            Expect(config.Address == "http://127.0.0.1:5173/", "default address");
+            Expect(config.LocalPage(config.Address + "#settings"), "settings route");
+            Expect(config.LocalPage(config.Address + "#spaces/123"), "space route");
+            foreach (var bad in new[] {
+                "http://localhost:5173", "https://127.0.0.1:5173", "http://127.0.0.1:8000/",
+                "http://x@127.0.0.1:5173/", "http://127.0.0.1.example.net:5173", "https://example.com/"
+            }) Expect(!config.LocalPage(bad), "navigation " + bad);
+            foreach (var bad in new[] {
+                "", "file:///a", "data:text/html,text", "javascript:alert(1)", "mailto:user@example.com",
+                @"C:\temp\file", @"\\example.com\test", "https://u:p@example.com", "ms-settings:privacy"
+            }) Expect(!Workspace.HttpLink(bad, out _), "external URL " + bad);
+            Expect(Workspace.HttpLink("https://example.com/project", out _), "external source");
+            string id = config.Id;
+            config = Create(new { LinkedWorkspace = dir, Portable = true });
+            Expect(!config.Packaged && id != config.Id && config.Home == dir, "linked data separation");
+            Expect(config.Id == Create(new { LinkedWorkspace = dir.ToLowerInvariant() + "\\" }).Id, "stable key");
+            foreach (var invalid in new object[] {
+                new { UiPort = 0 }, new { UiPort = 8000 }, new { ApiPort = 65536 },
+                new { LinkedWorkspace = "relative" }, new { LinkedWorkspace = @"\\test\share" }
+            })
+            {
+                try { Create(invalid); throw new Exception("Invalid config accepted"); }
+                catch (InvalidDataException) { checks++; }
+            }
+            using (var owner = new Instance(id))
+            using (var second = new Instance(id))
+                Expect(owner.First && !second.First, "single instance");
+            var foreign = new TcpListener(IPAddress.Loopback, 0);
+            foreign.Start();
+            try
+            {
+                int port = ((IPEndPoint)foreign.LocalEndpoint).Port;
+                config = Create(new { Portable = true, UiPort = port, ApiPort = port == 8000 ? 8001 : 8000 });
+                using (var host = new WorkspaceHost(config))
+                {
+                    Expect(!await host.Probe.AuthenticatedAsync(), "missing identity");
+                    try
+                    {
+                        await host.StartAsync(new Progress<string>(), CancellationToken.None);
+                        throw new Exception("Accepted an unknown server");
+                    }
+                    catch (LaunchFailure e) { Expect(e.Message == "PORTS", "conflict"); }
+                    Expect(!host.OwnsProcess && await host.StopAsync(), "no child to stop");
+                    Expect(WorkspaceProbe.Occupied(port) && !foreign.Pending(), "never contacted foreign server");
+                }
+            }
+            finally { foreign.Stop(); }
+        }
+
+        [STAThread]
+        static int Main(string[] args)
+        {
+            string temp = Path.Combine(Path.GetTempPath(), "AgentDemo-checks-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                VerifyMac();
+                Exercise(temp).GetAwaiter().GetResult();
+                Console.WriteLine($"Passed {checks} native checks.");
+                return 0;
+            }
+            finally
+            {
+                File.Delete(Path.Combine(temp, "desktop.json"));
+                Directory.Delete(temp);
+            }
+        }
+    }
+}

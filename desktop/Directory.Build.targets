@@ -1,0 +1,8 @@
+<Project>
+  <Target Name="GenerateDesktopIcon" BeforeTargets="CoreCompile"
+          Condition="'$(ApplicationIcon)' == 'obj/AgentDemo.ico'"
+          Inputs="$(MSBuildThisFileDirectory)Build-Icon.ps1;$(MSBuildThisFileDirectory)../frontend/public/mark.svg"
+          Outputs="$(MSBuildProjectDirectory)/obj/AgentDemo.ico">
+    <Exec Command="powershell.exe -Sta -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)Build-Icon.ps1&quot; -OutputPath &quot;$(MSBuildProjectDirectory)\obj\AgentDemo.ico&quot;" />
+  </Target>
+</Project>
