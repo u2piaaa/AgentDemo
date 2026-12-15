@@ -176,7 +176,9 @@ class ModelGateway:
         if self._http_client is not None:
             yield self._http_client
         else:
-            async with httpx.AsyncClient(timeout=self._timeout()) as client:
+            async with httpx.AsyncClient(
+                timeout=self._timeout(), trust_env=self.settings.llm_provider != "loopback"
+            ) as client:
                 yield client
 
     def _timeout(self) -> httpx.Timeout:

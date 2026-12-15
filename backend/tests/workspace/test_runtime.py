@@ -569,3 +569,54 @@ async def test_compaction_uses_the_successful_route_without_communication_prefer
     sse(await c.post(CHAT + "stream", json={**payload, "conversation_id": done["conversation_id"]}))
     assert seen and set(seen) == {("fast", "")}
     assert any("private style" in msgs[0]["content"] for _, msgs in gateway)
+
+
+async def test_can_use_own_model_or_disable_tools_without_losing_vault_context(
+    ws, gateway, monkeypatch
+):
+    from app.services.workspace_turn import targets
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "local_llm_models", ["Qwen", "Qwen", " "])
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://127.0.0.1:8971/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "hosted-only")
+    choices = targets(settings)
+    local = [v for v in choices.values() if v.provider == "loopback"]
+    assert len(local) == 1
+    route = local[0]
+    assert not route.settings.llm_api_key and not route.settings.deepseek_api_key
+    assert not route.settings.llm_api_key_required
+    c = ws.client
+    assert "hosted-only" not in (await c.get("models")).text
+    a, _ = await seed(c)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Do not run planners, plugin inventory or MCP on tool-free turns")
+
+    for name in (
+        "_load_mcp_resources_for_context",
+        "_load_mcp_prompts_for_context",
+        "_plan_early_confirmable_tool",
+        "_plan_next_step",
+        "_available_tools_context",
+    ):
+        monkeypatch.setattr("app.agent.runtime.AgentRuntime." + name, forbidden)
+    for opts in (
+        {"model_ids": [route.key]},
+        {"model_ids": ["default"], "tools_enabled": False},
+        {"model_ids": ["default", route.key]},
+    ):
+        opts["scope"] = {"mode": "spaces", "space_ids": [a]}
+        _, done = sse(
+            await c.post(
+                CHAT + "stream",
+                json={
+                    "workspace": opts,
+                    "message": "项目验收日期 请读取 https://example.com/guide",
+                },
+            )
+        )
+        assert done["citations"] and not done["tool_calls"]
+        assert "KK-113" in str(gateway[-1]) and "LL-992" not in str(gateway[-1])
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://127.0.0.1:8972/v1")
+    assert route.key not in targets(settings)

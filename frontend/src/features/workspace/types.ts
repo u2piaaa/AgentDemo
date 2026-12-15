@@ -13,6 +13,7 @@ export type Options = {
   include_global?: boolean;
   model_ids: string[];
   effort: "low" | "medium" | "high" | null;
+  tools_enabled?: boolean | null;
   semantic: boolean;
   remember: boolean;
 };
@@ -121,6 +122,11 @@ export const freshOptions = (): Options => ({
   remember: false,
   persona_id: null,
 });
+
+export function toolsEnabled(opts: Options) {
+  if (opts.scope.mode === "none" || opts.model_ids.includes("local")) return false;
+  return opts.tools_enabled ?? !opts.model_ids.some((id) => id.startsWith("loop-"));
+}
 
 export function sameScope(a: MemoryScope, b: MemoryScope) {
   return (

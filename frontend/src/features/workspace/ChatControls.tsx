@@ -44,6 +44,7 @@ import {
   sameScope,
   spaceLabel,
   toggle,
+  toolsEnabled,
   type Answer,
   type Options,
   type WorkspaceTrace,
@@ -298,6 +299,9 @@ function ModelEditor() {
     setOptions({
       ...options,
       model_ids: selected,
+      ...(key.startsWith("loop-") && !ids.includes(key)
+        ? { tools_enabled: false, semantic: false, effort: null }
+        : {}),
       ...(simple
         ? { persona_id: null, include_global: false, semantic: false, remember: false, effort: null }
         : {}),
@@ -323,7 +327,13 @@ function ModelEditor() {
           key={t.id}
           label={t.name}
           icon={t.id === "local" ? ScanText : Box}
-          hint={t.id === "local" ? "本机查找原文，不联网、不生成回答" : t.host}
+          hint={
+            t.id === "local"
+              ? "本机查找原文，不联网、不生成回答"
+              : t.provider === "loopback"
+                ? "本机推理 · " + t.host
+                : t.host
+          }
           active={ids.includes(t.id)}
           click={() => select(t.id)}
           disabled={compare && ids.length === 3 && !ids.includes(t.id) && t.id !== "local"}
@@ -527,6 +537,17 @@ export function ChatControls({
               {canRemember && (
                 <p className="control-hint">问题和主回答会成为可检索的记忆片段。删除源对话会一并删除。</p>
               )}
+              <label className="check-option">
+                <input
+                  type="checkbox"
+                  checked={toolsEnabled(opts)}
+                  onChange={(e) => setOptions({ ...opts, tools_enabled: e.target.checked })}
+                />
+                允许使用工具
+              </label>
+              <p className="control-hint">
+                关闭后仅用对话与选定资料回答，不执行搜索、网页读取、插件或 MCP 工具。待审批操作需单独取消。
+              </p>
               {(catalog?.embedding_host || catalog?.rerank_host) && (
                 <>
                   <label className="check-option">
@@ -612,6 +633,7 @@ export function RoutingHint() {
       {prefix} → {hosts.join("、")}
       {options.include_global && preferences.traits.some((t) => t.enabled) && " · 通用特征"}
       {options.remember && " · 自动保存问答"}
+      {!toolsEnabled(options) && options.scope.mode !== "none" && " · 工具关闭"}
       {options.semantic && " · 语义检索"}
     </span>
   );
@@ -683,7 +705,9 @@ export function AnswerBody({
   return (
     <>
       {!!meta.preview && (!!meta.interrupted || !busy) && (
-        <p className="preview-notice">对照未完成，以下为临时预览。可先复制需要的内容，保存情况请以对话历史为准。</p>
+        <p className="preview-notice">
+          对照未完成，以下为临时预览。可先复制需要的内容，保存情况请以对话历史为准。
+        </p>
       )}
       {answers.length > 1 ? (
         <div className="comparison" style={{ "--answers": answers.length } as React.CSSProperties}>
@@ -758,6 +782,9 @@ export function AnswerBody({
             <span>本轮引用未覆盖所有选定资料</span>
           )}
           {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
+          {trace.options.tools_enabled === false && trace.options.scope.mode !== "none" && (
+            <span>工具关闭</span>
+          )}
           {trace.persona && <span>{trace.persona}</span>}
           <span>{trace.models.map((m) => m.name).join(" / ")}</span>
           {trace.episode_id && (

@@ -1,8 +1,10 @@
 from functools import lru_cache
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,6 +38,8 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com"
     llm_chat_model: str = "deepseek-v4-pro"
     llm_extra_models: list[str] = Field(default_factory=list, max_length=24)
+    local_llm_base_url: str = "http://127.0.0.1:8080/v1"
+    local_llm_models: list[str] = Field(default_factory=list, max_length=24)
     tool_timeout_seconds: int = 30
     max_tool_output_chars: int = 8000
     llm_request_timeout_seconds: float = Field(default=120, gt=0, le=3600)
@@ -85,6 +89,17 @@ class Settings(BaseSettings):
     mcp_access_policy: str = "local-only"
     mcp_server_bind_host: str = "127.0.0.1"
     mcp_max_concurrent_tool_calls: int = 4
+
+    @field_validator("local_llm_base_url")
+    @classmethod
+    def only_loopback(cls, value: str) -> str:
+        if not re.fullmatch(
+            r"https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?"
+            r"(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*/?",
+            value,
+        ) or urlsplit(value).port == 0:
+            raise ValueError("LOCAL_LLM_BASE_URL requires a loopback URL without credentials")
+        return value.rstrip("/")
 
 
 @lru_cache

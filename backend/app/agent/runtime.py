@@ -467,8 +467,8 @@ class AgentRuntime(AgentResponsePolicy):
         if self.turn and self.turn.stateless:
             return []
         context = [f"Memory summary:\n{summary}" for summary in state.memory_summaries]
-        tool_context = self._available_tools_context()
-        if tool_context and (not self.turn or self.turn.tools) and self._requests_tool_inventory(state.message.lower()):
+        tool_context = self._available_tools_context() if not self.turn or self.turn.tools else ""
+        if tool_context and self._requests_tool_inventory(state.message.lower()):
             context.append(tool_context)
         context.extend(
             self._format_citation_context(item, index)

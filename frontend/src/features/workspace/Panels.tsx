@@ -67,7 +67,13 @@ function SettingsPage() {
             <div className="model-row" key={model.id}>
               <span>
                 {model.name}
-                <small>{model.id === "local" ? "直接返回原文" : model.provider}</small>
+                <small>
+                  {model.id === "local"
+                    ? "直接返回原文"
+                    : model.provider === "loopback"
+                      ? "本机推理"
+                      : model.provider}
+                </small>
               </span>
               <span>{model.host}</span>
             </div>
@@ -87,6 +93,10 @@ function SettingsPage() {
           <p>
             只列出后端已配置的服务，连通性以实际请求为准。在服务器的 backend/.env
             调整模型后，重启后端并刷新配置。密钥不传给浏览器。
+          </p>
+          <p>
+            已有本机推理服务时，可设置 LOCAL_LLM_BASE_URL 和
+            LOCAL_LLM_MODELS。选择本机模型时默认关闭工具和外部语义检索。若同时选择远端模型，远端也会收到相同上下文。
           </p>
         </section>
         <section>

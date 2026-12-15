@@ -82,6 +82,21 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
         result["openai"] = ModelTarget(
             "openai", cfg.llm_chat_model, cfg.llm_provider, hostname(cfg.llm_base_url), cfg
         )
+    # A separate optional loopback provider can be compared with a remote
+    # model. Never forward provider credentials or require a hosted account.
+    endpoint = settings.local_llm_base_url
+    for raw in settings.local_llm_models:
+        name = raw.strip()
+        if not name or len(name) > 120:
+            continue
+        key = "loop-" + sha256(f"{endpoint}/{name}".encode()).hexdigest()[:16]
+        cfg = settings.model_copy(update={
+            "llm_provider": "loopback", "llm_chat_model": name,
+            "llm_base_url": endpoint, "llm_api_key": "", "deepseek_api_key": "",
+            "llm_api_key_required": False, "llm_reasoning_effort": None,
+            "llm_output_token_parameter": "max_tokens",
+        })
+        result[key] = ModelTarget(key, name, "loopback", urlsplit(endpoint).netloc, cfg)
     result["local"] = ModelTarget(
         "local",
         "本地摘录",
@@ -120,7 +135,11 @@ class WorkspaceTurn:
 
     @property
     def tools(self):
-        return not self.stateless and not self.local
+        if self.local or self.stateless:
+            return False
+        if self.options.tools_enabled is not None:
+            return self.options.tools_enabled
+        return all(m["provider"] != "loopback" for m in self.snapshot["models"])
 
     def local_answer(self, query: str, citations: list[dict], history: list[dict]) -> str:
         if self.stateless:

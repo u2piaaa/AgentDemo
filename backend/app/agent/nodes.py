@@ -197,7 +197,8 @@ class AgentGraphNodes:
         conversation_id = state.get("conversation_id")
         if conversation_id is None:
             raise RuntimeError("Cannot update memory summary without a conversation")
-        if not self.runtime.turn or self.runtime.turn.tools:
+        turn = self.runtime.turn
+        if not turn or not (turn.local or turn.stateless):
             await self.runtime._maybe_update_memory_summary(conversation_id)
         execution_state = graph_state_to_execution_state(state)
         emit_runtime_event(done_event(conversation_id, execution_state, state["route"]))

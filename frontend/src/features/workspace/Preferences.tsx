@@ -3,7 +3,7 @@ import { ArrowUp, BadgeCheck, BookOpen, Plus, RotateCcw, Settings2, X } from "lu
 import { workspaceApi } from "../../api";
 import { Modal, Status } from "./Shared";
 import { useAction, useResource, useWorkspace } from "./Workspace";
-import { spaceLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
+import { toolsEnabled, spaceLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
 
 function Evidence({ id }: { id: string }) {
   const [shown, show] = useState(false);
@@ -282,7 +282,14 @@ export function NewChatDefaults() {
     const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "模型不可用");
     const profile = opts.persona_id && (presets.find((p) => p.id === opts.persona_id)?.name ?? "画像不可用");
     const effort = opts.effort && { low: "低强度", medium: "中强度", high: "高强度" }[opts.effort];
-    return [spaceLabel(opts.scope, spaces), ...models, effort, profile, opts.include_global && "通用特征"]
+    return [
+      spaceLabel(opts.scope, spaces),
+      ...models,
+      effort,
+      profile,
+      opts.include_global && "通用特征",
+      !toolsEnabled(opts) && "工具关闭",
+    ]
       .filter(Boolean)
       .join(" · ");
   }
