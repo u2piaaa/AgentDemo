@@ -38,3 +38,24 @@ async def test_readiness_returns_503_when_database_is_unavailable() -> None:
         "status": "unavailable",
         "database": "unavailable",
     }
+
+
+def test_readiness_requires_the_only_migration_head() -> None:
+    from pathlib import Path
+
+    from alembic.script import ScriptDirectory
+
+    scripts = ScriptDirectory(str(Path(__file__).resolve().parents[1] / "migrations"))
+    assert scripts.get_heads() == [REQUIRED_SCHEMA]
+
+
+@pytest.mark.asyncio
+async def test_readiness_rejects_partial_workspace_upgrade() -> None:
+    class Outdated(ReadySession):
+        def scalar_one_or_none(self):
+            return "0011_memory_workspace"
+
+    response = await readiness(Outdated())  # type: ignore[arg-type]
+    assert isinstance(response, JSONResponse)
+    assert response.status_code == 503
+    assert json.loads(response.body)["schema"] == "outdated"
