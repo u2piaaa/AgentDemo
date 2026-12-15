@@ -194,9 +194,7 @@ async def test_local_path_retrieves_without_model_calls(ws, gateway):
     assert "KK-113" not in str(events) and gateway == []
 
 
-async def test_confirm_once_restores_original_routes_and_rejects_stale_scope(ws, gateway):
-    c = ws.client
-    a, _ = await seed(c)
+def install_read_tool(ws):
     calls = []
 
     def read(path):
@@ -220,6 +218,13 @@ async def test_confirm_once_restores_original_routes_and_rejects_stale_scope(ws,
     registry.get = lambda name: tool if name == "read_file" else None
     registry.list_tools = lambda: [tool]
     ws.app.state.tool_registry = registry
+    return calls
+
+
+async def test_confirm_once_restores_original_routes_and_rejects_stale_scope(ws, gateway):
+    c = ws.client
+    a, _ = await seed(c)
+    calls = install_read_tool(ws)
     ids = [m["id"] for m in (await c.get("models")).json()["models"][:2]]
     opts = {"scope": {"mode": "spaces", "space_ids": [a]}, "model_ids": ids}
     data = {"message": "Read README.md", "workspace": opts}
@@ -891,3 +896,80 @@ async def test_each_model_streams_private_drafts_without_protocol_or_failed_text
             )
         )
         assert "slow draft" not in stored.content + json.dumps(stored.metadata_)
+
+
+async def test_delayed_confirmation_uses_only_original_unchanged_history_and_summary(
+    ws, gateway, monkeypatch
+):
+    calls = install_read_tool(ws)
+    c = ws.client
+    opts = {"scope": {"mode": "conversation"}, "model_ids": ["default"], "recall_earlier": True}
+    cid = UUID(
+        (await c.post("http://fixture/api/conversations", json={"workspace": opts})).json()["id"]
+    )
+    async with ws.sessions() as db:
+        summary = MemorySummary(conversation_id=cid, summary="original-summary")
+        old = Message(conversation_id=cid, role="user", content="original-question")
+        db.add_all([summary, old])
+        await db.commit()
+        original, sid = old.id, summary.id
+    prompt = "Read README.md"
+    _, pending = sse(
+        await c.post(
+            CHAT + "stream",
+            json={"conversation_id": str(cid), "workspace": opts, "message": prompt},
+        )
+    )
+    aid = pending["tool_calls"][-1]["approval_id"]
+    async with ws.sessions() as db:
+        approval = await db.get(Message, UUID(aid))
+        refs = approval.metadata_["continuation"]["context_refs"]
+        assert list(refs["messages"]) == [str(original)]
+        assert list(refs["summaries"]) == [str(sid)]
+        assert "original-summary" not in str(approval.metadata_)
+        current = await db.get(MemorySummary, sid)
+        current.summary = "changed-after-approval"
+        db.add_all(
+            [
+                Message(conversation_id=cid, role="user", content=f"later-private-{i} README.md")
+                for i in range(16)
+            ]
+        )
+        db.add(MemorySummary(conversation_id=cid, summary="new-summary"))
+        await db.commit()
+
+    from app.agent.runtime import AgentRuntime
+
+    def no_maintenance(*args):
+        raise AssertionError("a delayed approval must not compact newer messages")
+
+    monkeypatch.setattr(AgentRuntime, "_maybe_update_memory_summary", no_maintenance)
+    payload = {
+        "conversation_id": str(cid),
+        "message": prompt,
+        "approval_id": aid,
+        "arguments": {"path": "README.md"},
+        "tool_name": "read_file",
+    }
+    _, done = sse(await c.post(CHAT + "confirm/stream", json=payload))
+    assert len(calls) == len(gateway) == 1
+    material = str(gateway)
+    assert "original-question" in material
+    assert all(
+        marker not in material
+        for marker in ["later-private", "new-summary", "changed-after-approval", "original-summary"]
+    )
+    assert done["workspace"]["history_count"] == 1 and done["workspace"]["summary_count"] == 0
+    assert "earlier_ids" not in done["workspace"]
+
+
+async def test_follow_up_with_identical_settings_moves_chat_to_top(ws, gateway):
+    c = ws.client
+    api = "http://fixture/api/conversations"
+    data = {"workspace": {"model_ids": ["local"]}, "message": "note"}
+    _, first = sse(await c.post(CHAT + "stream", json=data))
+    _, other = sse(await c.post(CHAT + "stream", json=data))
+    assert (await c.get(api)).json()[0]["id"] == other["conversation_id"]
+    sse(await c.post(CHAT + "stream", json={**data, "conversation_id": first["conversation_id"]}))
+    assert (await c.get(api)).json()[0]["id"] == first["conversation_id"]
+    assert (await c.get("history")).json()["items"][0]["id"] == first["conversation_id"]

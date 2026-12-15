@@ -24,7 +24,8 @@ class ToolApprovalStore:
         self.session = session
 
     async def create(
-        self, state: AgentExecutionState, route, task_type: str, ttl_seconds: int
+        self, state: AgentExecutionState, route, task_type: str, ttl_seconds: int,
+        *, context_refs: dict[str, dict[str, str]] | None = None,
     ) -> None:
         approval_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
@@ -42,6 +43,7 @@ class ToolApprovalStore:
                 "model_route": asdict(route), "citations": state.citations,
                 **({"workspace": deepcopy(state.workspace)} if state.workspace else {}),
                 "continuation": {
+                    "context_refs": deepcopy(context_refs or {}),
                     "citations": state.citations, "mcp_resources": state.mcp_resources,
                     "mcp_prompts": state.mcp_prompts,
                     "observations": list(state.observations[:-1]),

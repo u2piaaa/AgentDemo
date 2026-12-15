@@ -31,6 +31,7 @@ from app.core.config import get_settings
 from app.core.mcp_security import McpIdentity
 from app.mcp.resources import extract_mcp_resource_text
 from app.models.conversation import Conversation, MemorySummary, Message
+from app.models.base import utc_now
 from app.schemas import (
     AgentExecutionState,
     AgentToolPlan,
@@ -198,6 +199,8 @@ class AgentRuntime(AgentResponsePolicy):
         self.settings = get_settings()
         self.approvals = approval_store or ToolApprovalStore(session)
         self.turn: WorkspaceTurn | None = None
+        self.context_refs: dict[str, dict[str, str]] = {}
+        self._approved_refs: dict[str, dict[str, str]] | None = None
         self._run_deadline: float | None = None
 
     async def prepare_workspace(
@@ -214,6 +217,8 @@ class AgentRuntime(AgentResponsePolicy):
         )
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[dict[str, str]]:
+        self._approved_refs = None
+        self.context_refs = {}
         if request.workspace and not self.turn:
             await self.prepare_workspace(request.workspace, prompt=request.message)
         trace_id = uuid4().hex
@@ -254,6 +259,10 @@ class AgentRuntime(AgentResponsePolicy):
         approval = approval or await self.approvals.claim(self.user_id, request)
         stored = approval.metadata_["approval"]
         continuation = approval.metadata_.get("continuation", {})
+        # A late approval must never load a newer conversation window into
+        # the original model. Legacy requests have no approved history IDs.
+        self._approved_refs = continuation.get("context_refs") or {}
+        self.context_refs = {}
         workspace = approval.metadata_.get("workspace")
         if workspace:
             await self.prepare_workspace(WorkspaceOptions.model_validate(workspace["options"]), workspace)
@@ -384,6 +393,9 @@ class AgentRuntime(AgentResponsePolicy):
             ), prompt=state["message"])
         if self.turn:
             await bind_scope(self.session, conversation, self.turn, background=self.task_id is not None)
+        # Reusing the same workspace options leaves the metadata unchanged.
+        # Still move this chat to the top on the next committed message.
+        conversation.updated_at = utc_now()
         return conversation
 
     async def _retrieve_context(
@@ -395,7 +407,7 @@ class AgentRuntime(AgentResponsePolicy):
 
     async def _earlier_match(self, state: AgentExecutionState) -> EarlierTurn | None:
         if (
-            not self.turn or not self.turn.options.recall_earlier
+            state.approval_id is not None or not self.turn or not self.turn.options.recall_earlier
             or self.user_id is None or state.conversation_id is None
         ):
             return None
@@ -477,6 +489,8 @@ class AgentRuntime(AgentResponsePolicy):
                 models = self.turn.snapshot["models"]
 
                 def report(completed, result, delta=None):
+                    if delta and self.task_id:
+                        return
                     emit_event("status", {
                         "label": "comparing",
                         "comparison": {
@@ -1566,6 +1580,7 @@ class AgentRuntime(AgentResponsePolicy):
             conversation = result.scalar_one_or_none()
             if conversation is not None:
                 return conversation
+            raise ValueError("Conversation is no longer available")
 
         conversation = Conversation(title="New conversation", user_id=self.user_id)
         self.session.add(conversation)
@@ -1573,6 +1588,25 @@ class AgentRuntime(AgentResponsePolicy):
         if conversation.id is None:
             conversation.id = uuid4()
         return conversation
+
+    def _approved_filter(self, model, group: str):
+        if self._approved_refs is None:
+            return True
+        return model.id.in_([UUID(key) for key in self._approved_refs.get(group, {})])
+
+    def _pin_context(self, rows, group: str):
+        approved = None if self._approved_refs is None else self._approved_refs.get(group, {})
+        refs, items = {}, []
+        for row in rows:
+            key = str(row.id)
+            revision = row.updated_at.isoformat() if row.updated_at else ""
+            if approved is not None and approved.get(key) != revision:
+                continue
+            if row.id:
+                refs[key] = revision
+            items.append(row)
+        self.context_refs[group] = refs
+        return items
 
     async def _load_recent_history(self, conversation_id: UUID) -> list[dict[str, str]]:
         limit = max(self.settings.agent_memory_message_limit, 0)
@@ -1582,6 +1616,7 @@ class AgentRuntime(AgentResponsePolicy):
         result = await self.session.execute(
             select(Message)
             .where(Message.conversation_id == conversation_id)
+            .where(self._approved_filter(Message, "messages"))
             .where(Message.metadata_["agent_task_id"].astext.is_distinct_from(str(self.task_id)))
             .where(Message.role.in_(("user", "assistant")))
             .where(Message.content != "")
@@ -1590,6 +1625,7 @@ class AgentRuntime(AgentResponsePolicy):
         )
         messages = [item for item in result.scalars().all() if isinstance(item, Message)]
         messages.reverse()
+        messages = self._pin_context(messages, "messages")
         return [{"role": message.role, "content": message.content} for message in messages]
 
     async def _load_active_memory_summaries(self, conversation_id: UUID) -> list[str]:
@@ -1598,15 +1634,16 @@ class AgentRuntime(AgentResponsePolicy):
             .join(Conversation, Conversation.id == MemorySummary.conversation_id)
             .where(Conversation.user_id == self.user_id)
             .where(MemorySummary.conversation_id == conversation_id)
+            .where(self._approved_filter(MemorySummary, "summaries"))
             .where(MemorySummary.valid_to.is_(None))
             .order_by(MemorySummary.updated_at.desc(), MemorySummary.created_at.desc())
             .limit(3)
         )
-        return [
-            item.summary
-            for item in result.scalars().all()
+        summaries = [
+            item for item in result.scalars().all()
             if isinstance(item, MemorySummary) and item.summary
         ]
+        return [item.summary for item in self._pin_context(summaries, "summaries")]
 
     async def _maybe_update_memory_summary(self, conversation_id: UUID) -> None:
         # An optional summary must not turn an already saved answer into a

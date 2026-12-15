@@ -152,6 +152,7 @@ class AgentGraphNodes:
             await self.runtime.approvals.create(
                 execution_state, state["route"], state.get("task_type", "conversation"),
                 self.runtime.settings.agent_approval_ttl_seconds,
+                context_refs=self.runtime.context_refs,
             )
         emit_runtime_event(done_event(state["conversation_id"], execution_state, state["route"]))
         return execution_state_updates(execution_state)
@@ -193,7 +194,9 @@ class AgentGraphNodes:
         if conversation_id is None:
             raise RuntimeError("Cannot update memory summary without a conversation")
         turn = self.runtime.turn
-        if not turn or turn.summaries:
+        # Recompacting the latest conversation now could disclose newer
+        # messages to the model used by an older approval.
+        if not state.get("approval_id") and (not turn or turn.summaries):
             await self.runtime._maybe_update_memory_summary(conversation_id)
         execution_state = graph_state_to_execution_state(state)
         emit_runtime_event(done_event(conversation_id, execution_state, state["route"]))

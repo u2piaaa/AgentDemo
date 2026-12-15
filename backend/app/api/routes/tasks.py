@@ -10,8 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import CurrentUser
 from app.core.config import get_settings
+from app.services.conversation_access import get_owned_conversation
 from app.db.database import get_session
-from app.models.conversation import Conversation
 from app.models.task import (
     TASK_KIND_AGENT,
     TASK_KIND_MANUAL,
@@ -87,7 +87,7 @@ async def create_agent_task(
 ) -> Task:
     if payload.conversation_id is not None:
         conversation = await get_owned_conversation(
-            session, payload.conversation_id, current_user.id
+            session, payload.conversation_id, current_user.id, lock=True,
         )
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
@@ -228,18 +228,6 @@ async def cancel_task(
     if scheduler is not None:
         scheduler.cancel(task.id)
     return task
-
-
-async def get_owned_conversation(
-    session: AsyncSession, conversation_id: UUID, user_id: UUID
-) -> Conversation | None:
-    result = await session.execute(
-        select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-        )
-    )
-    return result.scalar_one_or_none()
 
 
 def validate_task_transition(task: Task, next_status: str) -> None:

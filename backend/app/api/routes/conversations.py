@@ -16,6 +16,7 @@ from app.models.task import Task, TASK_STATUS_QUEUED, TASK_STATUS_RUNNING, TASK_
 from app.models.tool import ToolCall
 from app.services.tool_approvals import ToolApprovalStore
 from app.core.config import get_settings
+from app.services.conversation_access import get_owned_conversation
 from app.services.workspace_turn import bind_scope, resolve_turn
 from app.workspace_schemas import WorkspaceOptions
 from app.schemas import (
@@ -121,7 +122,9 @@ async def chat_stream(
 ) -> EventSourceResponse:
     conversation = None
     if payload.conversation_id is not None:
-        conversation = await get_owned_conversation(session, payload.conversation_id, current_user.id)
+        conversation = await get_owned_conversation(
+            session, payload.conversation_id, current_user.id, lock=True,
+        )
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")
 
@@ -136,14 +139,6 @@ async def chat_stream(
     if payload.workspace is not None or (
         payload.conversation_id and getattr(conversation, "memory_scope", None)
     ):
-        if payload.conversation_id:
-            conversation = await session.scalar(
-                select(Conversation).where(Conversation.id == payload.conversation_id,
-                                           Conversation.user_id == current_user.id)
-                .with_for_update().execution_options(populate_existing=True)
-            )
-            if conversation is None:
-                raise HTTPException(404, "Conversation not found")
         options = payload.workspace or WorkspaceOptions.model_validate(
             conversation.last_workspace or {"scope": conversation.memory_scope}
         )
@@ -183,18 +178,6 @@ async def cancel_tool_approval(
         current_user.id, payload.conversation_id, payload.approval_id,
     )
     return {"status": "cancelled"}
-
-
-async def get_owned_conversation(
-    session: AsyncSession, conversation_id: UUID, user_id: UUID
-) -> Conversation | None:
-    result = await session.execute(
-        select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-        )
-    )
-    return result.scalar_one_or_none()
 
 
 async def cleanup_conversation_records(session: AsyncSession, conversation_id: UUID) -> None:

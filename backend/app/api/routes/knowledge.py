@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import CurrentUser
 from app.db.database import get_session
-from app.models.conversation import Conversation
+from app.services.conversation_access import get_owned_conversation
 from app.models.knowledge import KnowledgeDocument
 from app.schemas import KnowledgeDocumentCreate, KnowledgeDocumentRead, McpResourceImportRequest
 from app.services.file_import import extract_document, read_file
@@ -121,13 +121,7 @@ async def require_owned_conversation(
     *,
     writable: bool = True,
 ) -> None:
-    result = await session.execute(
-        select(Conversation).where(
-            Conversation.id == conversation_id,
-            Conversation.user_id == user_id,
-        )
-    )
-    conversation = result.scalar_one_or_none()
+    conversation = await get_owned_conversation(session, conversation_id, user_id)
     if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
     if writable:

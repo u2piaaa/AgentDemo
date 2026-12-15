@@ -6,7 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import CurrentUser
-from app.api.routes.tasks import _agent_task_name, get_owned_conversation
+from app.api.routes.tasks import _agent_task_name
+from app.services.conversation_access import get_owned_conversation
 from app.core.config import get_settings
 from app.db.database import get_session
 from app.models.task import Task
@@ -42,7 +43,7 @@ async def create_task_schedule(
 ) -> TaskSchedule:
     if payload.conversation_id is not None:
         conversation = await get_owned_conversation(
-            session, payload.conversation_id, current_user.id
+            session, payload.conversation_id, current_user.id, lock=True,
         )
         if conversation is None:
             raise HTTPException(status_code=404, detail="Conversation not found")

@@ -98,3 +98,41 @@ async def test_remove_schedule_is_owner_only_and_does_not_remove_existing_task(w
     assert (await ws.client.post(path + "/run")).status_code == 404
     async with ws.sessions() as db:
         assert (await db.get(Task, UUID(task.json()["id"]))).schedule_id is None
+
+
+async def test_simultaneous_task_and_schedule_on_empty_conversation_bind_only_one_scope(ws):
+    import asyncio
+
+    c = ws.client
+    cid = (await c.post(API + "conversations", json={"title": "shared"})).json()["id"]
+    ids = [(await c.post("spaces", json={"name": name})).json()["id"] for name in ["甲", "乙"]]
+    payloads = [
+        {
+            "conversation_id": cid,
+            "prompt": "check",
+            "workspace": {"scope": {"mode": "spaces", "space_ids": [sid]}, "model_ids": ["local"]},
+        }
+        for sid in ids
+    ]
+    responses = await asyncio.gather(
+        c.post(API + "tasks/agent", json=payloads[0]),
+        c.post(
+            API + "task-schedules",
+            json={**payloads[1], "schedule_kind": "interval", "interval_minutes": 5},
+        ),
+    )
+    assert sorted(r.is_success for r in responses) == [False, True]
+    winner = next(i for i, r in enumerate(responses) if r.is_success)
+    assert responses[1 - winner].status_code == 409
+    async with ws.sessions() as db:
+        conversation = await db.get(Conversation, UUID(cid))
+        assert conversation.memory_scope["space_ids"] == [ids[winner]]
+    conflict = await c.post(
+        API + "conversations/chat/stream",
+        json={
+            "conversation_id": cid,
+            "message": "check",
+            "workspace": payloads[1 - winner]["workspace"],
+        },
+    )
+    assert conflict.status_code == 409
