@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { workspaceApi } from "../../api";
+import { workspaceApi, reindexDocument } from "../../api";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 import { dateLabel, errorText, splitTags, type Item, type ItemDetail, type Sheet } from "./types";
 import { Modal, SpaceChecks, Status, downloadText } from "./Shared";
@@ -494,14 +494,14 @@ function SourceEditor({
   select: (n?: number) => void;
   lock: (busy: boolean) => void;
 }) {
-  const { open, refresh, notify, spaces, catalog, selectChat } = useWorkspace();
+  const { open, refresh, notify, spaces, catalog, selectChat, local } = useWorkspace();
   const { item, versions, content, version } = detail;
   const [title, setTitle] = useState(item.title);
   const [tags, setTags] = useState(item.tags.join("，"));
   const [ids, setIds] = useState(item.space_ids);
   const [body, setBody] = useState(content);
   const [embed, setEmbed] = useState(false);
-  const [mode, setMode] = useState<"read" | "edit" | "delete" | "version">("read");
+  const [mode, setMode] = useState<"read" | "edit" | "delete" | "version" | "index">("read");
   const action = useAction();
   const mark = useRef<HTMLElement>(null);
   const locate = sheet.start != null && sheet.end != null && version === sheet.version;
@@ -529,6 +529,12 @@ function SourceEditor({
       } else if (mode === "edit") {
         await workspaceApi(base, "PUT", { title, tags: splitTags(tags), space_ids: ids });
         notify("已更新资料信息");
+      } else if (mode === "index") {
+        const result = await reindexDocument(item.document_id, !local && embed && !!catalog?.embedding_host);
+        if (embed && result.retrieval_mode !== "hybrid") {
+          throw new Error("向量服务不可用，已保留关键词检索。");
+        }
+        notify("索引已更新");
       } else if (mode === "version") {
         await workspaceApi(base + "/versions", "POST", {
           content: body,
@@ -572,6 +578,11 @@ function SourceEditor({
                   : "关键词索引"
                 : "历史版本"}
             </span>
+            {version === item.version && (
+              <button type="button" className="text-link" onClick={() => { setEmbed(false); setMode("index"); }}>
+                <RefreshCw size={14}/> 重建索引
+              </button>
+            )}
             {item.source_uri?.startsWith("http") && (
               <a href={item.source_uri} target="_blank" rel="noreferrer">
                 网页原址
@@ -683,6 +694,13 @@ function SourceEditor({
             ))}
         </>
       )}
+      {mode === "index" && <>
+        <p>重建当前版本的标题和分段索引。默认在本机运行，保留已存在的向量和引用位置。</p>
+        {!local && catalog?.embedding_host && <label className="check-option">
+          <input type="checkbox" checked={embed} onChange={e => setEmbed(e.target.checked)}/>
+          同时将正文发至 {catalog.embedding_host} 更新向量
+        </label>}
+      </>}
       {mode === "version" && (
         <>
           <p className="muted">
@@ -724,7 +742,7 @@ function SourceEditor({
             返回
           </button>
           <button disabled={action.busy} className={mode === "delete" ? "danger-action" : "primary-action"}>
-            {action.busy ? "处理中…" : mode === "delete" ? "确认删除" : "保存更改"}
+            {action.busy ? "处理中…" : mode === "delete" ? "确认删除" : mode === "index" ? "重建索引" : "保存更改"}
           </button>
         </div>
       )}

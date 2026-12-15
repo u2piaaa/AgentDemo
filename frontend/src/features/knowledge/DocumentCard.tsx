@@ -2,32 +2,40 @@ import { useState } from "react";
 import { reindexDocument } from "../../api";
 import type { KnowledgeDocument } from "../../types";
 
-export function DocumentCard({ document, onUpdated }: {
+export function DocumentCard({ document, onUpdated, embeddingHost }: {
   document: KnowledgeDocument;
   onUpdated: (document: KnowledgeDocument) => void;
+  embeddingHost?: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [embed, setEmbed] = useState(false);
   async function reindex() {
     if (busy) return;
     setBusy(true);
     setNotice("");
     try {
-      const updated = await reindexDocument(document.id);
+      const updated = await reindexDocument(document.id, !!embeddingHost && embed);
       onUpdated(updated);
-      setNotice(updated.retrieval_mode === "keyword" ? "Context updated. Embeddings unavailable; keyword search is ready." : "Context and embeddings updated.");
+      setNotice(embed && embeddingHost && updated.retrieval_mode === "keyword"
+        ? "向量服务不可用，已保留本地关键词检索。" : "索引已更新。");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Reindex failed");
+      setNotice(error instanceof Error ? error.message : "重建索引失败");
     } finally {
       setBusy(false);
+      setEmbed(false);
     }
   }
   return <div className="mini-card">
     <strong>{document.title}</strong>
-    <span>{document.source_type}</span>
-    <p>{document.status}{document.retrieval_mode === "hybrid" ? " · Semantic + keyword" : document.retrieval_mode === "keyword" ? " · Keyword only" : ""}</p>
-    <button type="button" className="icon-button text-button" onClick={() => void reindex()} disabled={busy}>
-      {busy ? "Reindexing…" : "Reindex document"}
+    <span>{document.source_type.toUpperCase()} · {document.status === "indexed" ? "已索引" : document.status}</span>
+    <p>{document.retrieval_mode === "hybrid" ? "语义与关键词" : "关键词检索"}</p>
+    {embeddingHost && <label className="check-option">
+      <input type="checkbox" disabled={busy} checked={embed} onChange={e => setEmbed(e.target.checked)} />
+      同时将正文发至 {embeddingHost} 更新向量
+    </label>}
+    <button type="button" className="text-link" onClick={() => void reindex()} disabled={busy}>
+      {busy ? "正在重建索引…" : "重建索引"}
     </button>
     {notice && <p role="status">{notice}</p>}
   </div>;

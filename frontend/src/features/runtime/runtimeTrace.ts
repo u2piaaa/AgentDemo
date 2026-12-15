@@ -73,16 +73,16 @@ export function appendTraceStatus(statuses: string[] | undefined, label: string)
 
 export function runtimeStatusLabel(label: string, model?: string): string {
   const labels: Record<string, string> = {
-    ensure_conversation: "Preparing conversation",
-    load_history: "Loading conversation history",
-    save_user_message: "Saving your message",
-    retrieving_context: "Retrieving context - still working",
-    planning: "Planning next step",
-    generating: model ? `Generating answer with ${model}` : "Generating answer",
-    save_assistant_message: "Saving answer",
-    update_memory_summary: "Updating memory",
-    saving_confirmation: "Saving tool confirmation",
-    retrieval_timeout: "Context lookup timed out; continuing with available information"
+    ensure_conversation: "正在准备对话",
+    load_history: "正在加载历史对话",
+    save_user_message: "正在保存提问",
+    retrieving_context: "正在查找相关资料，请稍候",
+    planning: "正在规划下一步",
+    generating: model ? `${model} 正在回答` : "正在生成回答",
+    save_assistant_message: "正在保存回答",
+    update_memory_summary: "正在更新记忆",
+    saving_confirmation: "正在保存审批请求",
+    retrieval_timeout: "资料查找超时，将使用已获取的内容"
   };
   return labels[label] ?? (model ? `${label}: ${model}` : label);
 }
@@ -220,7 +220,7 @@ function messageMetadata(message: DraftMessage): Record<string, unknown> | undef
   return message.metadata ?? message.metadata_;
 }
 
-function summarizeValue(value: unknown, fallback = "No data"): string {
+function summarizeValue(value: unknown, fallback = "暂无数据"): string {
   if (value === null || value === undefined) return fallback;
   if (typeof value === "string") return value || fallback;
   try {

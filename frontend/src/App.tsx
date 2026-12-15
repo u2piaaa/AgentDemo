@@ -73,6 +73,7 @@ import { freshOptions, type Options, type Page } from "./features/workspace/type
 import { AnswerBody, ChatControls, RoutingHint } from "./features/workspace/ChatControls";
 import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/workspace/Navigation";
 import { Mark } from "./features/workspace/Shared";
+import { displayLabel } from "./features/runtime/display";
 import { useModalLayer } from "./lib/useModalLayer";
 import { useMediaQuery } from "./lib/useMediaQuery";
 import { StreamScope } from "./lib/streamScope";
@@ -119,11 +120,7 @@ import type {
 } from "./types";
 
 function providerLabel(provider: string | undefined): string {
-  return provider === "mcp_server" ? "MCP" : "Local";
-}
-
-function countLabel(count: number, label: string): string {
-  return `${count} ${label}${count === 1 ? "" : "s"}`;
+  return provider === "mcp_server" ? "MCP" : "本机";
 }
 
 type Theme = "light" | "dark";
@@ -253,7 +250,7 @@ export function App() {
           }
         }
       } catch (error) {
-        if (active) setBootstrapError(error instanceof Error ? error.message : "Service is unavailable");
+        if (active) setBootstrapError(error instanceof Error ? error.message : "服务暂不可用");
       } finally {
         if (active) setIsCheckingAuth(false);
       }
@@ -289,7 +286,7 @@ export function App() {
     let active = true;
     const failed = (error: unknown) => {
       if (active && !(error instanceof DOMException && error.name === "AbortError")) {
-        setStatus(error instanceof Error ? error.message : "Could not load workspace");
+        setStatus(error instanceof Error ? error.message : "无法加载工作区");
       }
     };
     getConversations().then((items) => {
@@ -308,7 +305,7 @@ export function App() {
         setMcpPrompts(prompts);
         setMcpError("");
       })
-      .catch((error) => { if (active) setMcpError(error instanceof Error ? error.message : "Failed to load MCP"); })
+      .catch((error) => { if (active) setMcpError(error instanceof Error ? error.message : "无法载入 MCP 服务"); })
       .finally(() => { if (active) setIsLoadingMcp(false); });
     return () => { active = false; };
   }, [currentUser]);
@@ -326,7 +323,7 @@ export function App() {
       setMcpPrompts(prompts);
       setTools(availableTools);
     } catch (error) {
-      setMcpError(error instanceof Error ? error.message : "Failed to refresh MCP");
+      setMcpError(error instanceof Error ? error.message : "无法刷新 MCP 服务");
     } finally {
       setIsLoadingMcp(false);
     }
@@ -377,7 +374,7 @@ export function App() {
         setCitations(extractLatestCitations(loadedMessages));
       }
     ).catch((error) => {
-      if (active) setStatus(error instanceof Error ? error.message : "Could not load conversation");
+      if (active) setStatus(error instanceof Error ? error.message : "无法加载对话");
     });
     return () => { active = false; };
   }, [activeConversationId, isStreaming]);
@@ -446,8 +443,8 @@ export function App() {
         }
       } catch (error) {
         if (!isActive) return;
-        setTaskError(error instanceof Error ? error.message : "Failed to load tasks");
-        setScheduleError(error instanceof Error ? error.message : "Failed to load schedules");
+        setTaskError(error instanceof Error ? error.message : "无法加载任务");
+        setScheduleError(error instanceof Error ? error.message : "无法加载计划");
       } finally {
         if (isActive) {
           setIsLoadingTasks(false);
@@ -586,7 +583,7 @@ export function App() {
       const isAllowed = await checkAccessToken(token);
       if (!isAllowed) {
         clearAccessToken();
-        setAccessError("Invalid access token");
+        setAccessError("访问令牌无效");
         return;
       }
       setAccessToken(token);
@@ -599,12 +596,12 @@ export function App() {
           clearAuthToken();
           setCurrentUser(null);
         } else {
-          setBootstrapError(error instanceof Error ? error.message : "Service is unavailable");
+          setBootstrapError(error instanceof Error ? error.message : "服务暂不可用");
         }
       }
     } catch (error) {
       clearAccessToken();
-      setAccessError(error instanceof Error ? error.message : "Invalid access token");
+      setAccessError(error instanceof Error ? error.message : "访问令牌无效");
     }
   }
 
@@ -625,7 +622,7 @@ export function App() {
       setAuthPassword("");
     } catch (error) {
       clearAuthToken();
-      setAuthError(error instanceof Error ? error.message : "登录验证失败");
+      setAuthError(error instanceof Error ? displayLabel(error.message) : "登录验证失败");
     } finally {
       setIsAuthenticating(false);
     }
@@ -638,7 +635,7 @@ export function App() {
       await logout();
       resetWorkspace();
     } catch (error) {
-      setLogoutError(error instanceof Error ? error.message : "Could not revoke session. Retry logout.");
+      setLogoutError(error instanceof Error ? error.message : "未能注销当前会话，请重试。");
     } finally {
       setIsLoggingOut(false);
     }
@@ -727,7 +724,7 @@ export function App() {
         setStatus(taskStatusLabel(updated.status));
       }
     } catch (error) {
-      setTaskError(error instanceof Error ? error.message : "Failed to cancel task");
+      setTaskError(error instanceof Error ? error.message : "取消任务失败");
     } finally {
       setCancellingTaskIds((current) => {
         const next = new Set(current);
@@ -742,7 +739,7 @@ export function App() {
     if (!text || isStreaming || isCreatingTask) return;
     setIsCreatingTask(true);
     setTaskError("");
-    setStatus("Queueing background task");
+    setStatus("正在提交后台任务");
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
@@ -761,9 +758,9 @@ export function App() {
       taskStatusRef.current = { ...taskStatusRef.current, [task.id]: task.status };
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
       setInput("");
-      setStatus("Background task queued");
+      setStatus("后台任务已排队");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to create background task";
+      const message = error instanceof Error ? error.message : "创建后台任务失败";
       setTaskError(message);
       setStatus(message);
     } finally {
@@ -778,7 +775,7 @@ export function App() {
     if (!text || isStreaming || isCreatingSchedule) return;
     setIsCreatingSchedule(true);
     setScheduleError("");
-    setStatus("Creating schedule");
+    setStatus("正在创建计划");
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
@@ -806,9 +803,9 @@ export function App() {
       ]);
       setInput("");
       setIsScheduleComposerOpen(false);
-      setStatus("Schedule created");
+      setStatus("计划已创建");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to create schedule";
+      const message = error instanceof Error ? error.message : "创建计划失败";
       setScheduleError(message);
       setStatus(message);
     } finally {
@@ -825,9 +822,9 @@ export function App() {
       setSchedules((current) =>
         current.map((item) => (item.id === updated.id ? updated : item))
       );
-      setStatus(updated.enabled ? "Schedule resumed" : "Schedule paused");
+      setStatus(updated.enabled ? "计划已恢复" : "计划已暂停");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to update schedule";
+      const message = error instanceof Error ? error.message : "更新计划失败";
       setScheduleError(message);
       setStatus(message);
     } finally {
@@ -847,9 +844,9 @@ export function App() {
       const task = await runTaskScheduleNow(schedule.id);
       taskStatusRef.current = { ...taskStatusRef.current, [task.id]: task.status };
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
-      setStatus("Scheduled task queued now");
+      setStatus("计划任务已排队");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to run schedule";
+      const message = error instanceof Error ? error.message : "运行计划失败";
       setScheduleError(message);
       setStatus(message);
     } finally {
@@ -871,9 +868,9 @@ export function App() {
       setMessages(loaded);
       executionTraceRef.current = {};
       setExecutionTraces({});
-      setStatus("Tool approval cancelled");
+      setStatus("已取消工具审批");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to cancel tool approval");
+      setStatus(error instanceof Error ? error.message : "取消工具审批失败");
     }
   }
 
@@ -891,7 +888,7 @@ export function App() {
     if (!activeConversationId || isStreaming) return;
     const originalMessage = findPreviousUserMessage(assistantSourceId);
     if (!originalMessage) {
-      setStatus("Cannot confirm tool call: original user message is unavailable.");
+      setStatus("原始提问已不可用，无法继续审批。");
       return;
     }
 
@@ -902,7 +899,7 @@ export function App() {
     const assistantMessageId = makeClientId("assistant-confirmed");
     setConfirmationDecisions((current) => ({ ...current, [tool.id]: "confirmed" }));
     setIsStreaming(true);
-    setStatus(`Continuing ${tool.tool_name}`);
+    setStatus(`正在继续执行 ${tool.tool_name}`);
     const initialTrace = createExecutionTrace();
     executionTraceRef.current = { ...executionTraceRef.current, [assistantMessageId]: initialTrace };
     setExecutionTraces((current) => ({ ...current, [assistantMessageId]: initialTrace }));
@@ -926,13 +923,13 @@ export function App() {
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
       streamStopped.current = run.signal.aborted;
-      const message = run.signal.aborted ? "Generation stopped" : error instanceof Error ? error.message : "Failed to continue tool call";
+      const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? error.message : "继续执行工具失败";
       setStatus(message);
       updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: message }));
       setMessages((current) =>
         current.map((item) =>
           item.id === assistantMessageId && !item.content
-            ? { ...item, content: run.signal.aborted ? message : `Request failed: ${message}` }
+            ? { ...item, content: run.signal.aborted ? message : `请求失败 · ${message}` }
             : item
         )
       );
@@ -988,7 +985,7 @@ export function App() {
       }));
     }
     if (event.event === "error") {
-      setStatus(event.data.message);
+      setStatus(displayLabel(event.data.message));
       updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: event.data.message }));
     }
     if (event.event === "token") {
@@ -1016,7 +1013,7 @@ export function App() {
         ...m, metadata: { ...m.metadata, workspace: event.data.workspace,
           answers: event.data.answers, citations: event.data.citations }
       } : m));
-      setStatus(awaitingConfirmation ? "Waiting for tool confirmation" : "Done");
+      setStatus(awaitingConfirmation ? "等待工具确认" : "已完成");
       pendingConfirmationConversationRef.current = awaitingConfirmation ? conversationId : null;
       void getConversations().then(async (items) => {
         if (!streamScope.current.isCurrent(version)) return;
@@ -1043,7 +1040,7 @@ export function App() {
         setDocuments(loadedDocuments);
         void getTasks(conversationId).then((items) => { if (streamScope.current.isCurrent(version)) setTasks(items); }).catch(() => undefined);
       }).catch((error) => {
-        if (streamScope.current.isCurrent(version)) setStatus(error instanceof Error ? error.message : "Could not refresh conversation");
+        if (streamScope.current.isCurrent(version)) setStatus(error instanceof Error ? error.message : "无法刷新对话");
       });
     }
   }
@@ -1060,7 +1057,7 @@ export function App() {
     const assistantMessageId = makeClientId("assistant");
     setInput("");
     setIsStreaming(true);
-    setStatus("Starting");
+    setStatus("准备中");
     setCitations([]);
     const initialTrace = createExecutionTrace();
     executionTraceRef.current = { ...executionTraceRef.current, [assistantMessageId]: initialTrace };
@@ -1076,13 +1073,13 @@ export function App() {
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
       streamStopped.current = run.signal.aborted;
-      const message = run.signal.aborted ? "Generation stopped" : error instanceof Error ? error.message : "Request failed";
+      const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? error.message : "请求失败";
       setStatus(message);
       updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: message }));
       setMessages((current) =>
         current.map((item) =>
           item.id === assistantMessageId && !item.content
-            ? { ...item, content: run.signal.aborted ? message : `Request failed: ${message}` }
+            ? { ...item, content: run.signal.aborted ? message : `请求失败 · ${message}` }
             : item
         )
       );
@@ -1132,7 +1129,7 @@ export function App() {
       setUploadStatus(`${document.title} 已就绪`);
       setStatus("附件已就绪");
     } catch (error) {
-      setUploadError(error instanceof Error ? error.message : "Document upload failed");
+      setUploadError(error instanceof Error ? error.message : "附件上传失败");
     } finally {
       setIsUploading(false);
       if (fileInputRef.current) {
@@ -1148,17 +1145,17 @@ export function App() {
       && !["cancelled", "confirmed"].includes(confirmationDecisions[tool.id] ?? ""));
 
     return (
-      <details className="execution-trace" aria-label="Agent execution steps"
+      <details className="execution-trace" aria-label="执行步骤"
         open={Boolean(needsApproval) || Boolean(trace?.error) || !message.content}>
         <summary><Activity size={15} aria-hidden="true" /><span>
-          {needsApproval ? "Permission needed" : trace?.error ? "Run interrupted" : "View agent activity"}
+          {needsApproval ? "等待批准" : trace?.error ? "运行中断" : "查看执行过程"}
         </span><span className="trace-count">{trace?.toolCalls.length || ""}</span></summary>
         <div className="execution-trace-body">
         {trace?.statuses?.map((label, index) => (
           <div className="execution-step status-step" key={`${label}-${index}`}>
             <CircleDot size={15} aria-hidden="true" />
             <div>
-              <strong>Status</strong>
+              <strong>状态</strong>
               <p>{label}</p>
             </div>
           </div>
@@ -1167,11 +1164,11 @@ export function App() {
           <div className="execution-step plan-step" key={`${plan.tool_name ?? "plan"}-${index}`}>
             <ClipboardList size={15} aria-hidden="true" />
             <div>
-              <strong>Plan</strong>
-              <p>{plan.reason || `Use ${plan.tool_name}`}</p>
-              {plan.tool_name ? <code>{plan.tool_name}</code> : <code>no tool</code>}
+              <strong>计划</strong>
+              <p>{displayLabel(plan.reason || `使用 ${plan.tool_name}`)}</p>
+              {plan.tool_name ? <code>{plan.tool_name}</code> : <code>无需工具</code>}
               {plan.provider ? <span className="provider-pill">{providerLabel(plan.provider)}</span> : null}
-              {plan.server_name ? <span className="muted">Server {plan.server_name}</span> : null}
+              {plan.server_name ? <span className="muted">服务 {plan.server_name}</span> : null}
             </div>
           </div>
         ))}
@@ -1180,8 +1177,8 @@ export function App() {
           <div className="execution-step failed">
             <AlertCircle size={15} aria-hidden="true" />
             <div>
-              <strong>Error</strong>
-              <p>{trace.error}</p>
+              <strong>错误</strong>
+              <p>{displayLabel(trace.error)}</p>
             </div>
           </div>
         ) : null}
@@ -1208,20 +1205,20 @@ export function App() {
         <div>
           <div className="step-heading">
             <strong>{tool.tool_name}</strong>
-            <span>{tool.status === "running" ? "running" : `${tool.status} · ${formatDuration(tool.duration_ms)}`}</span>
+            <span>{needsConfirmation ? "待批准" : tool.status === "running" ? "执行中" : `${displayLabel(tool.status)} · ${formatDuration(tool.duration_ms)}`}</span>
           </div>
           <div className="provider-row">
             <span className="provider-pill">{providerLabel(tool.provider)}</span>
             {tool.server_name ? <span>{tool.server_name}</span> : null}
             {tool.provider_tool_id ? <code>{tool.provider_tool_id}</code> : null}
           </div>
-          {tool.reason ? <p>{tool.reason}</p> : null}
+          {tool.reason ? <p>{displayLabel(tool.reason)}</p> : null}
           <pre>{compactSummary(tool.arguments)}</pre>
-          {tool.output_summary ? <p>{compactToolSummary(tool.output_summary)}</p> : null}
-          {tool.error ? <p className="inline-error">{tool.error}</p> : null}
+          {tool.output_summary ? <p>{displayLabel(compactToolSummary(tool.output_summary))}</p> : null}
+          {tool.error && !needsConfirmation ? <p className="inline-error">{displayLabel(tool.error)}</p> : null}
           {needsConfirmation ? (
             <div className="confirmation-box">
-              <p>This tool requires confirmation before it can run.</p>
+              <p>请核对上方工具和参数，确认后才会执行。</p>
               <div className="confirmation-actions">
                 <button
                   className="secondary-action compact"
@@ -1230,13 +1227,13 @@ export function App() {
                   onClick={() => void handleConfirmTool(messageId, tool)}
                 >
                   <Check size={15} aria-hidden="true" />
-                  Confirm
+                  确认执行
                 </button>
                 <button className="danger-action compact" type="button"
                   disabled={isStreaming || !tool.approval_id}
                   onClick={() => void handleCancelTool(tool)}>
                   <X size={15} aria-hidden="true" />
-                  Cancel
+                  取消
                 </button>
               </div>
             </div>
@@ -1369,7 +1366,7 @@ export function App() {
     <WorkspaceContext.Provider value={workspace}>
     <main className={isInspectorOpen ? "app-shell inspector-visible" : "app-shell"}>
       <a className="skip-link" href="#chat-input">跳至输入框</a>
-      <aside ref={sidebarRef} className={isSidebarOpen ? "sidebar mobile-open" : "sidebar"} aria-label="Conversations"
+      <aside ref={sidebarRef} className={isSidebarOpen ? "sidebar mobile-open" : "sidebar"} aria-label="对话"
         role={compactLayout && isSidebarOpen ? "dialog" : undefined}
         aria-modal={compactLayout && isSidebarOpen ? true : undefined}
         inert={Boolean(conversationToDelete) || (compactLayout && !isSidebarOpen)}>
@@ -1379,7 +1376,7 @@ export function App() {
           <button
             className="icon-button sidebar-close"
             type="button"
-            aria-label="Close conversations"
+            aria-label="收起导航"
             title="关闭导航"
             onClick={() => setIsSidebarOpen(false)}
           >
@@ -1395,7 +1392,7 @@ export function App() {
             <span>最近对话</span>
             <button className="icon-button" aria-label="查找最近对话" onClick={() => desk.open({ type: "search" })}><Search size={15}/></button>
           </div>
-        <nav className="conversation-list" aria-label="Recent conversations">
+        <nav className="conversation-list" aria-label="最近对话">
           {filteredConversations.length === 0 ? (
             <p className="sidebar-empty">还没有对话记录</p>
           ) : filteredConversations.map((conversation) => (
@@ -1412,7 +1409,7 @@ export function App() {
               <button
                 className="conversation-delete"
                 type="button"
-                aria-label={`Delete ${conversation.title}`}
+                aria-label={`删除 ${conversation.title}`}
                 title="删除对话"
                 onClick={() => setConversationToDelete(conversation)}
                 disabled={isStreaming}
@@ -1437,13 +1434,13 @@ export function App() {
       </aside>
 
       {desk.page !== "chat" ? <WorkspacePage showMenu={() => setIsSidebarOpen(true)} compact={compactLayout && isSidebarOpen}/> :
-      <section className="workspace" aria-label="Chat workspace"
+      <section className="workspace" aria-label="聊天工作区"
         inert={Boolean(conversationToDelete)}>
         <header className="topbar" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
           <button
             className="icon-button mobile-menu-button"
             type="button"
-            aria-label="Open conversations"
+            aria-label="打开导航"
             title="打开导航"
             onClick={() => {
               setIsInspectorOpen(false);
@@ -1456,19 +1453,19 @@ export function App() {
             {isEditingTitle ? (
               <form className="title-editor" onSubmit={handleSaveTitle}>
                 <input
-                  aria-label="Conversation title"
+                  aria-label="对话标题"
                   value={titleDraft}
                   onChange={(event) => setTitleDraft(event.target.value)}
                   maxLength={200}
                   autoFocus
                 />
-                <button className="icon-button" aria-label="Save title" title="保存标题">
+                <button className="icon-button" aria-label="保存标题" title="保存标题">
                   <Check size={18} aria-hidden="true" />
                 </button>
                 <button
                   className="icon-button"
                   type="button"
-                  aria-label="Cancel title edit"
+                  aria-label="取消编辑"
                   title="取消编辑"
                   onClick={handleCancelTitleEdit}
                 >
@@ -1482,7 +1479,7 @@ export function App() {
                   <button
                     className="icon-button"
                     type="button"
-                    aria-label="Edit title"
+                    aria-label="编辑标题"
                     title="编辑标题"
                     onClick={() => {
                       setTitleDraft(activeConversation.title);
@@ -1502,7 +1499,7 @@ export function App() {
             <button
               className="icon-button mobile-inspector-button"
               type="button"
-              aria-label={isInspectorOpen ? "Close runtime details" : "Open runtime details"}
+              aria-label={isInspectorOpen ? "收起运行详情" : "打开运行详情"}
               title="查看运行详情、资料来源和工具"
               aria-expanded={isInspectorOpen}
               onClick={() => {
@@ -1521,7 +1518,7 @@ export function App() {
         </header>
 
         <div className="content-grid">
-          <section className={`chat-panel${messages.length ? "" : " is-new"}${messages.some(m => Array.isArray(m.metadata?.answers) && m.metadata.answers.length > 1) ? " comparing" : ""}`} aria-label="Messages" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
+          <section className={`chat-panel${messages.length ? "" : " is-new"}${messages.some(m => Array.isArray(m.metadata?.answers) && m.metadata.answers.length > 1) ? " comparing" : ""}`} aria-label="对话消息" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
             <div className="message-list" ref={messageListRef} onScroll={(event) => {
               const list = event.currentTarget;
               const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -1555,10 +1552,10 @@ export function App() {
               followLatest.current = true;
               if (messageListRef.current) messageListRef.current.scrollTop = messageListRef.current.scrollHeight;
               setShowJumpToLatest(false);
-            }}><ArrowDown size={16} /> Latest</button>}
+            }}><ArrowDown size={16} /> 回到底部</button>}
             {isStreaming && <div className="stream-status" role="status"><Loader2 className="spin" size={14} />{status}</div>}
             <form className="composer" onSubmit={handleSubmit}>
-              <label className="sr-only" htmlFor="chat-input">Message</label>
+              <label className="sr-only" htmlFor="chat-input">输入消息</label>
               <div className="composer-input-shell">
                 <textarea
                   ref={textareaRef}
@@ -1587,9 +1584,9 @@ export function App() {
                   attach={() => fileInputRef.current?.click()} schedule={() => setIsScheduleComposerOpen(current => !current)}
                   background={() => void handleCreateBackgroundTask()}/>
                 <div className="composer-actions">
-                  {isStreaming ? <button className="send-button stop-button" type="button" aria-label="Stop generating"
+                  {isStreaming ? <button className="send-button stop-button" type="button" aria-label="停止生成"
                     title="停止生成" onClick={() => streamScope.current.stop()}><Square size={17} fill="currentColor" /></button>
-                    : <button className="send-button" aria-label="Send" title="发送消息" disabled={isCreatingTask || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
+                    : <button className="send-button" aria-label="发送消息" title="发送消息" disabled={isCreatingTask || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
                       <ArrowUp size={21} aria-hidden="true" />
                     </button>}
                 </div>
@@ -1605,7 +1602,7 @@ export function App() {
             {!messages.length && <QuickStart/>}
           </section>
 
-          <aside ref={inspectorRef} className={isInspectorOpen ? "inspector mobile-open" : "inspector"} aria-label="Runtime inspector"
+          <aside ref={inspectorRef} className={isInspectorOpen ? "inspector mobile-open" : "inspector"} aria-label="运行详情"
             role={compactLayout && isInspectorOpen ? "dialog" : undefined}
             aria-modal={compactLayout && isInspectorOpen ? true : undefined}
             inert={!isInspectorOpen || Boolean(conversationToDelete)}>
@@ -1616,26 +1613,26 @@ export function App() {
               <button
                 className="icon-button inspector-close"
                 type="button"
-                aria-label="Close runtime details"
-                title="Close runtime details"
+                aria-label="收起运行详情"
+                title="收起运行详情"
                 onClick={() => setIsInspectorOpen(false)}
               >
                 <X size={18} aria-hidden="true" />
               </button>
             </div>
-            <div className="inspector-overview" aria-label="Runtime summary">
-              <div><span>State</span><strong>{isStreaming ? "Working" : "就绪"}</strong></div>
-              <div><span>Tasks</span><strong>{tasks.length}</strong></div>
-              <div><span>Tools</span><strong>{tools.length}</strong></div>
+            <div className="inspector-overview" aria-label="运行概况">
+              <div><span>状态</span><strong>{isStreaming ? "执行中" : "就绪"}</strong></div>
+              <div><span>任务</span><strong>{tasks.length}</strong></div>
+              <div><span>工具</span><strong>{tools.length}</strong></div>
             </div>
-            <div className="inspector-tabs" role="group" aria-label="Runtime views">
+            <div className="inspector-tabs" role="group" aria-label="运行视图">
               <button
                 className={inspectorTab === "activity" ? "active" : ""}
                 type="button"
                 aria-pressed={inspectorTab === "activity"}
                 onClick={() => setInspectorTab("activity")}
               >
-                <Activity size={16} aria-hidden="true" /> Activity
+                <Activity size={16} aria-hidden="true" /> 活动
               </button>
               <button
                 className={inspectorTab === "context" ? "active" : ""}
@@ -1643,7 +1640,7 @@ export function App() {
                 aria-pressed={inspectorTab === "context"}
                 onClick={() => setInspectorTab("context")}
               >
-                <BookOpen size={16} aria-hidden="true" /> Context
+                <BookOpen size={16} aria-hidden="true" /> 来源
               </button>
               <button
                 className={inspectorTab === "tools" ? "active" : ""}
@@ -1651,13 +1648,13 @@ export function App() {
                 aria-pressed={inspectorTab === "tools"}
                 onClick={() => setInspectorTab("tools")}
               >
-                <Wrench size={16} aria-hidden="true" /> Tools
+                <Wrench size={16} aria-hidden="true" /> 工具
               </button>
             </div>
             <section hidden={inspectorTab !== "activity"}>
               <div className="section-title">
                 <CalendarClock size={18} aria-hidden="true" />
-                <h3>Schedules</h3>
+                <h3>定时计划</h3>
               </div>
               <ScheduleList
                 schedules={schedules}
@@ -1671,7 +1668,7 @@ export function App() {
             <section hidden={inspectorTab !== "activity"}>
               <div className="section-title">
                 <ClipboardList size={18} aria-hidden="true" />
-                <h3>Tasks</h3>
+                <h3>任务</h3>
               </div>
               <TaskList
                 tasks={tasks}
@@ -1684,14 +1681,14 @@ export function App() {
             <section hidden={inspectorTab !== "context"}>
               <div className="section-title">
                 <FileUp size={18} aria-hidden="true" />
-                <h3>Documents</h3>
+                <h3>对话附件</h3>
               </div>
               <div className="stack-list">
                 {documents.length === 0 ? (
-                  <p className="muted">Upload TXT, Markdown, or text PDF files for this chat.</p>
+                  <p className="muted">这里显示仅附到本对话的文件。资料库文档在回答的引用中查看。</p>
                 ) : (
                   documents.map((document) => (
-                    <DocumentCard key={document.id} document={document} onUpdated={(updated) =>
+                    <DocumentCard key={document.id} document={document} embeddingHost={desk.local ? null : desk.catalog?.embedding_host} onUpdated={(updated) =>
                       setDocuments((current) => current.map((item) => item.id === updated.id ? updated : item))
                     } />
                   ))
@@ -1704,15 +1701,15 @@ export function App() {
                 <Settings2 size={18} aria-hidden="true" />
                 <h3>MCP</h3>
                 <button type="button" className="icon-button text-button mcp-refresh" onClick={() => void refreshMcp()} disabled={isLoadingMcp}>
-                  {isLoadingMcp ? "Checking…" : "Refresh MCP"}
+                  {isLoadingMcp ? "正在检查…" : "刷新 MCP"}
                 </button>
               </div>
               <div className="stack-list">
                 {mcpError ? <p className="inline-error">{mcpError}</p> : null}
                 {isLoadingMcp ? (
-                  <p className="muted">Loading MCP servers...</p>
+                  <p className="muted">正在加载 MCP 服务…</p>
                 ) : mcpServers.length === 0 ? (
-                  <p className="muted">No MCP servers configured.</p>
+                  <p className="muted">尚未配置 MCP 服务。</p>
                 ) : (
                   mcpServers.map((server) => {
                     const availableToolCount = tools.filter(
@@ -1728,13 +1725,13 @@ export function App() {
                       <div className="mini-card" key={server.name}>
                         <div className="history-card-title">
                           <strong>{server.name}</strong>
-                          <span className={`status-pill ${server.status}`}>{server.status}</span>
+                          <span className={`status-pill ${server.status}`}>{displayLabel(server.status)}</span>
                         </div>
                         <span>{server.transport}</span>
-                        {server.protocol_version ? <span>Protocol {server.protocol_version}</span> : null}
-                        {server.last_checked_at ? <span>Last checked {new Date(server.last_checked_at).toLocaleString()}</span> : null}
+                        {server.protocol_version ? <span>协议 {server.protocol_version}</span> : null}
+                        {server.last_checked_at ? <span>上次检查 {new Date(server.last_checked_at).toLocaleString()}</span> : null}
                         <p>
-                          {countLabel(availableToolCount, "available tool")} · {countLabel(resourceCount, "resource")} · {countLabel(promptCount, "prompt")}
+                          {availableToolCount} 个可用工具 · {resourceCount} 个资源 · {promptCount} 个提示词
                         </p>
                         {server.error ? <p className="inline-error">{server.error}</p> : null}
                       </div>
@@ -1761,7 +1758,7 @@ export function App() {
             <section hidden={inspectorTab !== "tools"}>
               <div className="section-title">
                 <Hammer size={18} aria-hidden="true" />
-                <h3>Tools</h3>
+                <h3>工具</h3>
               </div>
               <div className="stack-list">
                 {tools.map((tool) => (
@@ -1770,8 +1767,8 @@ export function App() {
                       <strong>{tool.name}</strong>
                       <span className="provider-pill">{providerLabel(tool.provider)}</span>
                     </div>
-                    <span>{tool.requires_confirmation ? `${tool.permission} · confirm` : tool.permission}</span>
-                    <p>{tool.description}</p>
+                    <span>{tool.requires_confirmation ? `${displayLabel(tool.permission)} · 需确认` : displayLabel(tool.permission)}</span>
+                    <p>{displayLabel(tool.description)}</p>
                   </div>
                 ))}
               </div>
@@ -1780,17 +1777,17 @@ export function App() {
             <section hidden={inspectorTab !== "tools"}>
               <div className="section-title">
                 <Settings2 size={18} aria-hidden="true" />
-                <h3>Tool history</h3>
+                <h3>工具历史</h3>
               </div>
               <div className="stack-list">
                 {toolHistory.length === 0 ? (
-                  <p className="muted">No tool calls in this conversation yet.</p>
+                  <p className="muted">本对话暂无工具调用。</p>
                 ) : (
                   toolHistory.map((tool, index) => (
                     <div className="mini-card tool-history-card" key={`${tool.id}-${index}`}>
                       <div className="history-card-title">
                         <strong>{tool.tool_name}</strong>
-                        <span className={`status-pill ${tool.status}`}>{tool.status}</span>
+                        <span className={`status-pill ${tool.status}`}>{displayLabel(tool.status)}</span>
                       </div>
                       <div className="provider-row">
                         <span className="provider-pill">{providerLabel(tool.provider)}</span>
@@ -1798,8 +1795,8 @@ export function App() {
                       </div>
                       <span>{formatDuration(tool.duration_ms)}</span>
                       <pre>{compactSummary(tool.arguments)}</pre>
-                      {tool.output_summary ? <p>{compactToolSummary(tool.output_summary)}</p> : null}
-                      {tool.error ? <p className="inline-error">{tool.error}</p> : null}
+                      {tool.output_summary ? <p>{displayLabel(compactToolSummary(tool.output_summary))}</p> : null}
+                      {tool.error ? <p className="inline-error">{displayLabel(tool.error)}</p> : null}
                     </div>
                   ))
                 )}
@@ -1809,23 +1806,23 @@ export function App() {
             <section hidden={inspectorTab !== "context"}>
               <div className="section-title">
                 <BookOpen size={18} aria-hidden="true" />
-                <h3>Citations</h3>
+                <h3>最近引用</h3>
               </div>
               <div className="stack-list">
                 {citations.length === 0 ? (
-                  <p className="muted">No knowledge chunks used yet.</p>
+                  <p className="muted">最近的回答未引用资料。</p>
                 ) : (
                   citations.map((citation) => (
                     <div className="mini-card" key={`${citation.document_id}-${citation.chunk_index}`}>
                       <strong>{citation.title}</strong>
-                      <span>Chunk {citation.chunk_index + 1} · {citation.retrieval_method === "hybrid_rrf" ? "Hybrid (RRF)" : citation.retrieval_method === "vector" ? "Semantic" : citation.retrieval_method === "keyword" ? "Keyword" : "Document context"}</span>
-                      {citation.metadata?.selection_method === "mmr" && <span>Diverse evidence · MMR</span>}
-                      {citation.metadata?.reranker && <span>Reranked · {citation.metadata.reranker}</span>}
-                      {citation.metadata?.rerank_status === "fallback" && <span>Reranker unavailable · local ranking</span>}
+                      <span>第 {citation.chunk_index + 1} 段 · {citation.retrieval_method === "hybrid_rrf" ? "混合检索 (RRF)" : citation.retrieval_method === "vector" ? "语义" : citation.retrieval_method === "keyword" ? "关键词" : "附件上下文"}</span>
+                      {citation.metadata?.selection_method === "mmr" && <span>多样性筛选 · MMR</span>}
+                      {citation.metadata?.reranker && <span>重排 · {citation.metadata.reranker}</span>}
+                      {citation.metadata?.rerank_status === "fallback" && <span>重排服务不可用，已在本机排序</span>}
                       {citation.metadata?.retrieval_context && <span>{citation.metadata.retrieval_context}</span>}
                       {citation.source_uri && <span>{citation.source_uri}</span>}
                       {citation.metadata?.start_char != null && citation.metadata.end_char != null && (
-                        <span>Text position {citation.metadata.start_char + 1}–{citation.metadata.end_char}</span>
+                        <span>原文位置 {citation.metadata.start_char + 1}–{citation.metadata.end_char}</span>
                       )}
                       <p>{citation.content}</p>
                     </div>
@@ -1837,19 +1834,19 @@ export function App() {
             <section hidden={inspectorTab !== "tools"}>
               <div className="section-title">
                 <Settings2 size={18} aria-hidden="true" />
-                <h3>Runtime</h3>
+                <h3>运行环境</h3>
               </div>
               <dl className="runtime-list">
                 <div>
-                  <dt>Agent graph</dt>
-                  <dd>retrieve, plan, generate</dd>
+                  <dt>执行图</dt>
+                  <dd>检索、规划、生成</dd>
                 </div>
                 <div>
-                  <dt>Tasks</dt>
-                  <dd>durable asyncio workers</dd>
+                  <dt>任务</dt>
+                  <dd>持久化后台队列</dd>
                 </div>
                 <div>
-                  <dt>Storage</dt>
+                  <dt>数据存储</dt>
                   <dd>PostgreSQL + pgvector</dd>
                 </div>
               </dl>
@@ -1861,7 +1858,7 @@ export function App() {
         <button
           className="mobile-scrim"
           type="button"
-          aria-label="Close mobile panel"
+          aria-label="收起面板"
           onClick={() => {
             setIsSidebarOpen(false);
             setIsInspectorOpen(false);
@@ -1876,15 +1873,15 @@ export function App() {
             aria-modal="true"
             aria-labelledby="delete-conversation-title"
           >
-            <h3 id="delete-conversation-title">Delete conversation?</h3>
-            <p>{conversationToDelete.title}</p>
+            <h3 id="delete-conversation-title">确定删除这条对话？</h3>
+            <p>将同时删除「{conversationToDelete.title}」的消息、附件和关联片段。已创建的独立副本会保留。</p>
             <div className="confirm-actions">
               <button className="icon-button text-button" onClick={() => setConversationToDelete(null)}>
-                Cancel
+                取消
               </button>
               <button className="danger-action" onClick={handleDeleteConversation}>
                 <Trash2 size={16} aria-hidden="true" />
-                Delete
+                确认删除
               </button>
             </div>
           </div>

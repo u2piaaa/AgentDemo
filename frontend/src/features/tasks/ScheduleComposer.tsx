@@ -46,7 +46,7 @@ export function ScheduleComposer({
   async function submitSchedule() {
     setValidationError("");
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) {
-      setValidationError("Maximum attempts must be between 1 and 10.");
+      setValidationError("最大尝试次数需介于 1 到 10 之间。");
       return;
     }
     const draft: ScheduleDraft = {
@@ -57,19 +57,19 @@ export function ScheduleComposer({
     if (kind === "once") {
       const parsed = new Date(runAt);
       if (!runAt || Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
-        setValidationError("Choose a future date and time.");
+        setValidationError("请选择未来的日期和时间。");
         return;
       }
       draft.run_at = parsed.toISOString();
     } else if (kind === "interval") {
       if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1) {
-        setValidationError("Interval must be at least 1 minute.");
+        setValidationError("执行间隔至少 1 分钟。");
         return;
       }
       draft.interval_minutes = intervalMinutes;
     } else {
       if (!/^\d{2}:\d{2}$/.test(dailyTime)) {
-        setValidationError("Choose a valid daily time.");
+        setValidationError("请选择有效的执行时间。");
         return;
       }
       draft.daily_time = dailyTime;
@@ -90,32 +90,32 @@ export function ScheduleComposer({
     >
       <legend>
         <CalendarClock size={17} aria-hidden="true" />
-        Schedule this prompt
+        定时执行这条任务
       </legend>
       <button
         className="schedule-close"
         type="button"
-        aria-label="Close schedule options"
-        title="Close schedule options"
+        aria-label="关闭计划设置"
+        title="关闭计划设置"
         onClick={onClose}
       >
         <X size={17} aria-hidden="true" />
       </button>
 
-      <label htmlFor="schedule-kind">Frequency</label>
+      <label htmlFor="schedule-kind">频率</label>
       <select
         id="schedule-kind"
         value={kind}
         onChange={(event) => setKind(event.target.value as ScheduleDraft["schedule_kind"])}
       >
-        <option value="once">One time</option>
-        <option value="interval">Fixed interval</option>
-        <option value="daily">Daily</option>
+        <option value="once">仅一次</option>
+        <option value="interval">固定间隔</option>
+        <option value="daily">每天</option>
       </select>
 
       {kind === "once" ? (
         <>
-          <label htmlFor="schedule-run-at">Run at</label>
+          <label htmlFor="schedule-run-at">执行时间</label>
           <input
             id="schedule-run-at"
             type="datetime-local"
@@ -126,7 +126,7 @@ export function ScheduleComposer({
       ) : null}
       {kind === "interval" ? (
         <>
-          <label htmlFor="schedule-interval">Every (minutes)</label>
+          <label htmlFor="schedule-interval">间隔分钟数</label>
           <input
             id="schedule-interval"
             type="number"
@@ -139,7 +139,7 @@ export function ScheduleComposer({
       ) : null}
       {kind === "daily" ? (
         <>
-          <label htmlFor="schedule-daily-time">Local time</label>
+          <label htmlFor="schedule-daily-time">当地时间</label>
           <input
             id="schedule-daily-time"
             type="time"
@@ -149,17 +149,17 @@ export function ScheduleComposer({
         </>
       ) : null}
 
-      <label htmlFor="schedule-timezone">Timezone</label>
+      <label htmlFor="schedule-timezone">时区</label>
       <input
         id="schedule-timezone"
         value={timezone}
         onChange={(event) => setTimezone(event.target.value)}
         aria-describedby="schedule-timezone-help"
       />
-      <small id="schedule-timezone-help">Use an IANA timezone, such as Asia/Hong_Kong.</small>
-      {kind === "daily" ? <small>Daylight saving: skip missing times; run once at the first repeated time.</small> : null}
+      <small id="schedule-timezone-help">请填 IANA 时区名称，如 Asia/Hong_Kong。</small>
+      {kind === "daily" ? <small>夏令时会跳过不存在的时刻。时间重复时仅运行第一次。</small> : null}
 
-      <label htmlFor="schedule-attempts">Maximum attempts</label>
+      <label htmlFor="schedule-attempts">最多尝试次数</label>
       <input
         id="schedule-attempts"
         type="number"
@@ -169,7 +169,7 @@ export function ScheduleComposer({
         onChange={(event) => setMaxAttempts(Number(event.target.value))}
       />
 
-      <small>Runs never overlap. After an interruption, only the latest occurrence within 5 minutes is queued. Each run has a 15-minute deadline and a 3-minute attempt limit.</small>
+      <small>前一次任务结束后才能再次执行。服务恢复时只补跑 5 分钟内最近的一次。每次任务限时 15 分钟，单次尝试限时 3 分钟。</small>
       {validationError ? <p className="inline-error" role="alert">{validationError}</p> : null}
       {error ? <p className="inline-error" role="alert">{error}</p> : null}
       <button
@@ -183,7 +183,7 @@ export function ScheduleComposer({
         ) : (
           <CalendarClock size={17} aria-hidden="true" />
         )}
-        {isCreating ? "Scheduling" : "Create schedule"}
+        {isCreating ? "正在创建" : "创建计划"}
       </button>
     </fieldset>
   );

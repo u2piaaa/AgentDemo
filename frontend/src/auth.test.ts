@@ -41,7 +41,7 @@ describe("session lifecycle", () => {
     setAuthToken("expired-token");
     const request = vi.fn().mockResolvedValue(new Response('{"detail":"Authentication required"}', { status: 401 }));
     vi.stubGlobal("fetch", request);
-    await expect(getCurrentUser()).rejects.toThrow("Session expired");
+    await expect(getCurrentUser()).rejects.toThrow("登录已过期");
     expect(request.mock.calls[0][1].signal.aborted).toBe(true);
     expect(dispatchEvent.mock.calls[0][0].type).toBe("agent-session-expired");
   });

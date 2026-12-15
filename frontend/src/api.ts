@@ -19,13 +19,15 @@ import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from ".
 
 import type { Options, WorkspaceTrace, Answer } from "./features/workspace/types";
 
+import { displayLabel } from "./features/runtime/display";
+
 const jsonHeaders = { "Content-Type": "application/json" };
 let authToken = readBrowserStorage("agent_auth_token");
 let accessToken = readBrowserStorage("agent_access_token");
 let sessionRequests = new AbortController();
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string) { super(displayLabel(message)); }
 }
 
 async function request(url: string, init: RequestInit = {}): Promise<Response> {
@@ -42,7 +44,7 @@ async function request(url: string, init: RequestInit = {}): Promise<Response> {
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event(accessRequired ? "agent-access-required" : "agent-session-expired"));
     }
-    throw new ApiError(401, accessRequired ? "Project access token required" : "Session expired. Please sign in again.");
+    throw new ApiError(401, accessRequired ? "需要项目访问令牌" : "登录已过期，请重新登录。");
   }
   return response;
 }
@@ -88,7 +90,7 @@ export function clearAccessToken() {
 
 export async function getAuthStatus(): Promise<{ required: boolean }> {
   const response = await request("/api/auth/status");
-  if (!response.ok) throw new Error("Failed to load auth status");
+  if (!response.ok) throw new Error("无法加载登录状态");
   return response.json();
 }
 
@@ -97,7 +99,7 @@ export async function checkAccessToken(token = accessToken): Promise<boolean> {
     method: "POST",
     headers: accessHeaders(token)
   });
-  if (!response.ok) throw new ApiError(response.status, "Could not check project access");
+  if (!response.ok) throw new ApiError(response.status, "无法检查项目访问权限");
   const payload = await response.json();
   return Boolean(payload.ok);
 }
@@ -108,7 +110,7 @@ export async function register(username: string, password: string): Promise<Auth
     headers: { ...jsonHeaders, ...accessHeaders() },
     body: JSON.stringify({ username, password })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Registration failed"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "注册失败"));
   return response.json();
 }
 
@@ -118,25 +120,25 @@ export async function login(username: string, password: string): Promise<AuthRes
     headers: { ...jsonHeaders, ...accessHeaders() },
     body: JSON.stringify({ username, password })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Login failed"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "登录失败"));
   return response.json();
 }
 
 export async function logout(): Promise<void> {
   const response = await request("/api/auth/logout", { method: "POST", headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Could not revoke session. Retry logout."));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "未能注销当前会话，请重试。"));
   clearAuthToken();
 }
 
 export async function getCurrentUser(): Promise<User> {
   const response = await request("/api/auth/me", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Authentication required"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "请先登录"));
   return response.json();
 }
 
 export async function getConversations(): Promise<Conversation[]> {
   const response = await request("/api/conversations", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load conversations"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "对话列表加载失败"));
   return response.json();
 }
 
@@ -144,44 +146,44 @@ export async function getMessages(conversationId: string): Promise<Message[]> {
   const response = await request(`/api/conversations/${conversationId}/messages`, {
     headers: authHeaders()
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load messages"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "消息加载失败"));
   return response.json();
 }
 
 export async function getTools(): Promise<ToolManifest[]> {
   const response = await request("/api/tools", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load tools"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "工具加载失败"));
   return response.json();
 }
 
 export async function getMcpServers(): Promise<McpServer[]> {
   const response = await request("/api/mcp/servers", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load MCP servers"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法载入 MCP 服务"));
   return response.json();
 }
 
 export async function refreshMcpServers(): Promise<McpServer[]> {
   const response = await request("/api/mcp/refresh", { method: "POST", headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to refresh MCP servers"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法刷新 MCP 服务"));
   return response.json();
 }
 
 export async function getMcpResources(): Promise<McpResource[]> {
   const response = await request("/api/mcp/resources", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load MCP resources"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法载入 MCP 资源"));
   return response.json();
 }
 
 export async function getMcpPrompts(): Promise<McpPrompt[]> {
   const response = await request("/api/mcp/prompts", { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load MCP prompts"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法载入 MCP 提示词"));
   return response.json();
 }
 
 export async function getDocuments(conversationId: string | null): Promise<KnowledgeDocument[]> {
   const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
   const response = await request(`/api/knowledge/documents${query}`, { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load documents"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "附件加载失败"));
   return response.json();
 }
 
@@ -191,7 +193,7 @@ export async function createConversation(title = "New conversation", workspace?:
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ title, workspace })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to create conversation"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "创建对话失败"));
   return response.json();
 }
 
@@ -204,7 +206,7 @@ export async function updateConversationTitle(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ title })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to update conversation title"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "修改标题失败"));
   return response.json();
 }
 
@@ -213,7 +215,7 @@ export async function deleteConversation(conversationId: string): Promise<void> 
     method: "DELETE",
     headers: authHeaders()
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to delete conversation"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "删除对话失败"));
 }
 
 export async function uploadDocument(
@@ -232,23 +234,23 @@ export async function uploadDocument(
     headers: authHeaders(),
     body: form
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to upload document"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "上传附件失败"));
   return response.json();
 }
 
 export async function getTasks(conversationId: string | null): Promise<Task[]> {
   const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
   const response = await request(`/api/tasks${query}`, { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load tasks"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法加载任务"));
   return response.json();
 }
 
-export async function reindexDocument(documentId: string): Promise<KnowledgeDocument> {
-  const response = await request(`/api/knowledge/documents/${encodeURIComponent(documentId)}/reindex`, {
+export async function reindexDocument(documentId: string, embed = false): Promise<KnowledgeDocument> {
+  const response = await request(`/api/knowledge/documents/${encodeURIComponent(documentId)}/reindex?embed=${embed}`, {
     method: "POST",
     headers: authHeaders()
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to reindex document"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "重建索引失败"));
   return response.json();
 }
 
@@ -261,7 +263,7 @@ export async function createAgentTask(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ prompt, conversation_id: conversationId })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to create background task"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "创建后台任务失败"));
   return response.json();
 }
 
@@ -270,7 +272,7 @@ export async function cancelTask(taskId: string): Promise<Task> {
     method: "POST",
     headers: authHeaders()
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to cancel task"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "取消任务失败"));
   return response.json();
 }
 
@@ -279,7 +281,7 @@ export async function getTaskSchedules(
 ): Promise<TaskSchedule[]> {
   const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
   const response = await request(`/api/task-schedules${query}`, { headers: authHeaders() });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to load schedules"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "无法加载计划"));
   return response.json();
 }
 
@@ -291,7 +293,7 @@ export async function createTaskSchedule(
     headers: jsonAuthHeaders(),
     body: JSON.stringify(payload)
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to create schedule"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "创建计划失败"));
   return response.json();
 }
 
@@ -304,7 +306,7 @@ export async function setTaskScheduleEnabled(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ enabled })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to update schedule"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "更新计划失败"));
   return response.json();
 }
 
@@ -313,7 +315,7 @@ export async function runTaskScheduleNow(scheduleId: string): Promise<Task> {
     method: "POST",
     headers: authHeaders()
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to run schedule"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "运行计划失败"));
   return response.json();
 }
 
@@ -330,8 +332,8 @@ export async function streamChat(
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ message, conversation_id: conversationId, workspace })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to start chat stream"));
-  if (!response.body) throw new Error("Failed to start chat stream: empty response body");
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "暂时无法开始对话"));
+  if (!response.body) throw new Error("回复为空，请检查服务连接");
 
   await readEventStream(response.body, onEvent);
 }
@@ -361,8 +363,8 @@ export async function streamConfirmedTool(
       reason: payload.reason ?? "Confirmed by the user."
     })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to continue tool call"));
-  if (!response.body) throw new Error("Failed to continue tool call: empty response body");
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "继续执行工具失败"));
+  if (!response.body) throw new Error("工具响应为空，请检查执行记录");
 
   await readEventStream(response.body, onEvent);
 }
@@ -373,7 +375,7 @@ export async function cancelToolApproval(conversationId: string, approvalId: str
     headers: jsonAuthHeaders(),
     body: JSON.stringify({ conversation_id: conversationId, approval_id: approvalId })
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to cancel tool approval"));
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "取消工具审批失败"));
 }
 
 async function readEventStream(
@@ -402,7 +404,7 @@ async function readEventStream(
   } finally {
     reader.releaseLock();
   }
-  if (!terminalEvent) throw new Error("Connection ended before completion. Check this conversation before retrying.");
+  if (!terminalEvent) throw new Error("回复完成前连接已中断，请先检查已保存的消息再重试。");
 }
 
 export function parseSseChunk(chunk: string): StreamEvent[] {
@@ -431,6 +433,7 @@ export function parseSseChunk(chunk: string): StreamEvent[] {
 
 async function readError(response: Response, fallback: string): Promise<string> {
   try {
+    if (response.status === 429) return "请求过于频繁，请稍后重试。";
     const payload = await response.clone().json();
     if (typeof payload.detail === "string") return payload.detail;
     if (Array.isArray(payload.detail)) {
@@ -443,7 +446,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
           return "";
         })
         .filter(Boolean)
-        .join("; ");
+        .join("。");
       return detail || fallback;
     }
     if (typeof payload.message === "string") return payload.message;
@@ -494,7 +497,7 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
       {
         event: "error",
         data: {
-          message: typeof data.message === "string" ? data.message : "Agent runtime error",
+          message: typeof data.message === "string" ? data.message : "运行过程中发生错误",
           trace_id: stringOrUndefined(data.trace_id)
         }
       }

@@ -36,7 +36,7 @@ describe("durable approval requests", () => {
   it("reports a truncated stream rather than treating it as a finished answer", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('event: token\ndata: {"text":"partial"}\n\n')));
     const received = vi.fn();
-    await expect(streamChat("hello", "c1", received)).rejects.toThrow("Connection ended before completion");
+    await expect(streamChat("hello", "c1", received)).rejects.toThrow("回复完成前连接已中断");
     expect(received).toHaveBeenCalledWith({ event: "token", data: { text: "partial" } });
   });
 

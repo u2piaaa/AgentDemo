@@ -185,6 +185,9 @@ async def test_local_attachment_keeps_text_off_the_embedding_service(ws, monkeyp
     assert uploaded.status_code == 200, uploaded.text
     assert uploaded.json()["retrieval_mode"] == "keyword"
     assert not requests
+    endpoint = "http://fixture/api/knowledge/documents/" + uploaded.json()["id"] + "/reindex"
+    assert (await c.post(endpoint, params={"embed": False})).status_code == 200
+    assert not requests
     assert (await c.post(url, files={"file": ("bad.pdf", b"invalid")}, data=data)).status_code == 422
     assert (await c.post(url, files=file, data={**data, "embed": "true"})).status_code == 200
     assert any("private text" in text for text in requests)

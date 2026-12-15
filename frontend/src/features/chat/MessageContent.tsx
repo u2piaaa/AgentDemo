@@ -12,20 +12,20 @@ export function safeMessageUrl(value: string): string | undefined {
   }
 }
 
-export function CopyButton({ text, label = "Copy answer" }: { text: string; label?: string }) {
+export function CopyButton({ text, label = "复制回答" }: { text: string; label?: string }) {
   const [notice, setNotice] = useState("");
   async function copy() {
     try {
       await navigator.clipboard.writeText(text);
-      setNotice("Copied");
+      setNotice("已复制");
     } catch {
-      setNotice("Copy unavailable. Select the text to copy.");
+      setNotice("无法自动复制，请手动选择文字。");
     }
   }
   return <span className="copy-control">
     <button className="icon-button copy-button" type="button" aria-label={label}
       title={label} onClick={() => void copy()}>
-      {notice === "Copied" ? <Check size={16} /> : <Copy size={16} />}
+      {notice === "已复制" ? <Check size={16} /> : <Copy size={16} />}
     </button>
     <span className="copy-notice" role="status">{notice}</span>
   </span>;
@@ -40,10 +40,10 @@ export const MessageContent = memo(function MessageContent({ text }: { text: str
           ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
           : <span>{children}</span>,
         // Remote images can carry tracking URLs. Show their descriptions without fetching them.
-        img: ({ alt }) => <span className="image-description">{alt ? `[Image: ${alt}]` : "[Image]"}</span>,
+        img: ({ alt }) => <span className="image-description">{alt ? `[图片 · ${alt}]` : "[图片]"}</span>,
         pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
         table: ({ children }) => <div className="markdown-table" tabIndex={0} role="region"
-          aria-label="Answer table"><table>{children}</table></div>,
+          aria-label="回答中的表格"><table>{children}</table></div>,
       }}>
       {renderedText}
     </ReactMarkdown>
@@ -54,8 +54,8 @@ function CodeBlock({ children }: { children: ReactNode }) {
   const code = isValidElement<{ children?: ReactNode; className?: string }>(children) ? children : null;
   const text = typeof code?.props.children === "string" ? code.props.children : "";
   return <div className="code-block">
-    <div className="code-toolbar"><span>{code?.props.className?.replace("language-", "") || "Code"}</span>
-      <CopyButton text={text} label="Copy code" /></div>
+    <div className="code-toolbar"><span>{code?.props.className?.replace("language-", "") || "代码"}</span>
+      <CopyButton text={text} label="复制代码" /></div>
     <pre tabIndex={0}>{children}</pre>
   </div>;
 }

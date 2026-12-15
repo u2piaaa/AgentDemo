@@ -21,22 +21,22 @@ describe("answer rendering", () => {
     expect(links).toHaveLength(1);
     expect(links[0].href).toBe("https://example.com/source");
     expect(links[0].rel).toContain("noopener");
-    expect(screen.getByText("[Image: pixel]")).toBeTruthy();
+    expect(screen.getByText("[图片 · pixel]")).toBeTruthy();
   });
 
   it("copies the original code, not its rendered toolbar", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     render(<MessageContent text={'```js\nconsole.log("hello");\n```'} />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    fireEvent.click(screen.getByRole("button", { name: "复制代码" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('console.log("hello");\n'));
-    expect(screen.getByRole("status").textContent).toBe("Copied");
+    expect(screen.getByRole("status").textContent).toBe("已复制");
   });
 
   it("provides a useful recovery message when clipboard permission is denied", async () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
     render(<CopyButton text="answer" />);
-    fireEvent.click(screen.getByRole("button", { name: "Copy answer" }));
-    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Select the text"));
+    fireEvent.click(screen.getByRole("button", { name: "复制回答" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("请手动选择文字"));
   });
 });

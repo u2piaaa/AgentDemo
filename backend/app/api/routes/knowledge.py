@@ -51,10 +51,12 @@ async def create_document(
 
 @router.post("/documents/{document_id}/reindex", response_model=KnowledgeDocumentRead)
 async def reindex_document(
-    document_id: UUID, current_user: CurrentUser, session: AsyncSession = Depends(get_session)
+    document_id: UUID, current_user: CurrentUser, session: AsyncSession = Depends(get_session),
+    embed: bool = True,
 ) -> KnowledgeDocumentRead:
     try:
-        document = await RagService(session, user_id=current_user.id).reindex_document(document_id)
+        service = RagService(session, user_id=current_user.id, offline=not embed)
+        document = await service.reindex_document(document_id)
     except ValueError as exc:
         await session.rollback()
         raise HTTPException(status_code=503, detail=str(exc)) from exc

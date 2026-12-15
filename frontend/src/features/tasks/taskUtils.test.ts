@@ -50,10 +50,10 @@ describe("task helpers", () => {
   });
 
   it("describes background task terminal states", () => {
-    expect(taskStatusLabel("succeeded")).toBe("Background task completed");
-    expect(taskStatusLabel("failed")).toBe("Background task failed");
-    expect(taskStatusLabel("cancelled")).toBe("Background task cancelled");
-    expect(taskStatusLabel("stale")).toBe("Background task interrupted");
+    expect(taskStatusLabel("succeeded")).toBe("后台任务已完成");
+    expect(taskStatusLabel("failed")).toBe("后台任务失败");
+    expect(taskStatusLabel("cancelled")).toBe("后台任务已取消");
+    expect(taskStatusLabel("stale")).toBe("后台任务已中断");
   });
 
   it("filters malformed events and exposes a non-empty answer", () => {

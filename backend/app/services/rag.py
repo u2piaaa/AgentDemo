@@ -205,18 +205,23 @@ class RagService:
                 for context, chunk in zip(contexts, chunks, strict=True)
             ]
         )
-        if not embeddings and any(chunk.embedding is not None for chunk in chunks):
+        if not self.offline and not embeddings and any(chunk.embedding is not None for chunk in chunks):
             # Do not destroy a usable vector index during a provider outage.
             raise ValueError("Embedding service unavailable; existing index preserved")
         for index, chunk in enumerate(chunks):
             chunk.metadata_ = {**(chunk.metadata_ or {}), "retrieval_context": contexts[index]}
-            chunk.embedding = embeddings[index] if embeddings else None
+            if not self.offline:
+                chunk.embedding = embeddings[index] if embeddings else None
+        embedded = sum(chunk.embedding is not None for chunk in chunks)
         document.metadata_ = {
             **(document.metadata_ or {}),
             "chunk_count": len(chunks),
-            "embedded_chunks": len(embeddings),
-            "retrieval_mode": "hybrid" if embeddings else "keyword",
-            "embedding_model": self.model_gateway.settings.openai_embedding_model,
+            "embedded_chunks": embedded,
+            "retrieval_mode": "hybrid" if embedded else "keyword",
+            "embedding_model": (
+                (document.metadata_ or {}).get("embedding_model")
+                if self.offline else self.model_gateway.settings.openai_embedding_model
+            ),
             "contextualization": "extractive-headings-v1",
         }
         await self.session.commit()

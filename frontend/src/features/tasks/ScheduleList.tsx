@@ -14,16 +14,16 @@ type ScheduleListProps = {
 export function scheduleDescription(schedule: TaskSchedule): string {
   if (schedule.schedule_kind === "interval") {
     const minutes = Math.max(Math.round((schedule.interval_seconds ?? 60) / 60), 1);
-    return `Every ${minutes} minute${minutes === 1 ? "" : "s"}`;
+    return `每 ${minutes} 分钟`;
   }
   if (schedule.schedule_kind === "daily") {
-    return `Daily at ${schedule.daily_time ?? "--:--"} · ${schedule.timezone}`;
+    return `每天 ${schedule.daily_time ?? "--:--"} · ${schedule.timezone}`;
   }
-  return "One-time run";
+  return "单次执行";
 }
 
 export function formatScheduleTime(value: string | null): string {
-  if (!value) return "No next run";
+  if (!value) return "没有后续计划";
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short"
@@ -32,12 +32,12 @@ export function formatScheduleTime(value: string | null): string {
 
 export function dispatchDescription(status: string | null | undefined): string {
   const labels: Record<string, string> = {
-    queued: "Last dispatch: queued",
-    missed: "Skipped: outside the allowed catch-up window",
-    overlap_skipped: "Skipped: previous run still queued or running",
-    invalid: "Paused: schedule needs correction"
+    queued: "最近一次已排队",
+    missed: "已超过补跑时间，本次跳过",
+    overlap_skipped: "上次任务仍在排队或执行，本次跳过",
+    invalid: "计划需要修正，已暂停"
   };
-  return status ? labels[status] ?? status : "Waiting for first run";
+  return status ? labels[status] ?? status : "等待首次执行";
 }
 
 export function ScheduleList({
@@ -54,11 +54,11 @@ export function ScheduleList({
       {isLoading ? (
         <p className="muted task-loading">
           <Loader2 className="spin" size={15} aria-hidden="true" />
-          Loading schedules...
+          正在加载计划…
         </p>
       ) : null}
       {!isLoading && schedules.length === 0 ? (
-        <p className="muted">No recurring or scheduled runs for this conversation.</p>
+        <p className="muted">此对话暂无定时计划。</p>
       ) : (
         schedules.map((schedule) => {
           const isUpdating = updatingIds.has(schedule.id);
@@ -67,15 +67,15 @@ export function ScheduleList({
               <div className="task-card-header">
                 <strong title={schedule.name}>{schedule.name}</strong>
                 <span className={`status-pill ${schedule.enabled ? "running" : "cancelled"}`}>
-                  {schedule.enabled ? "active" : "paused"}
+                  {schedule.enabled ? "已启用" : "已暂停"}
                 </span>
               </div>
               <p>{scheduleDescription(schedule)}</p>
               <span className="schedule-next">
-                Next: {formatScheduleTime(schedule.next_run_at)}
+                下次执行 · {formatScheduleTime(schedule.next_run_at)}
               </span>
               <p className="muted">{dispatchDescription(schedule.last_dispatch_status)}</p>
-              <span className="schedule-next">No overlapping runs · Catch-up window: {schedule.misfire_grace_seconds ?? 300}s</span>
+              <span className="schedule-next">不重复运行 · 补跑时限 {schedule.misfire_grace_seconds ?? 300}s</span>
               {schedule.last_dispatch_error ? <p className="inline-error">{schedule.last_dispatch_error}</p> : null}
               <div className="schedule-actions">
                 <button
@@ -89,7 +89,7 @@ export function ScheduleList({
                   ) : (
                     <RotateCw size={15} aria-hidden="true" />
                   )}
-                  Run now
+                  立即执行
                 </button>
                 <button
                   className="background-task-button compact"
@@ -103,7 +103,7 @@ export function ScheduleList({
                   ) : (
                     <Play size={15} aria-hidden="true" />
                   )}
-                  {schedule.enabled ? "Pause" : "Resume"}
+                  {schedule.enabled ? "暂停" : "恢复"}
                 </button>
               </div>
             </article>

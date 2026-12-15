@@ -27,7 +27,7 @@ function makeSchedule(overrides: Partial<TaskSchedule> = {}): TaskSchedule {
 
 describe("schedule helpers", () => {
   it("describes interval schedules in minutes", () => {
-    expect(scheduleDescription(makeSchedule())).toBe("Every 60 minutes");
+    expect(scheduleDescription(makeSchedule())).toBe("每 60 分钟");
   });
 
   it("includes timezone for daily schedules", () => {
@@ -39,6 +39,6 @@ describe("schedule helpers", () => {
           timezone: "Asia/Hong_Kong"
         })
       )
-    ).toBe("Daily at 09:30 · Asia/Hong_Kong");
+    ).toBe("每天 09:30 · Asia/Hong_Kong");
   });
 });

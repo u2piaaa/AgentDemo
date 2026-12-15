@@ -2,10 +2,10 @@ import type { Task } from "../../types";
 
 const TERMINAL_TASK_STATUSES = new Set(["succeeded", "failed", "cancelled", "stale"]);
 const TASK_STATUS_LABELS: Record<string, string> = {
-  succeeded: "Background task completed",
-  failed: "Background task failed",
-  cancelled: "Background task cancelled",
-  stale: "Background task interrupted"
+  succeeded: "后台任务已完成",
+  failed: "后台任务失败",
+  cancelled: "后台任务已取消",
+  stale: "后台任务已中断"
 };
 
 export function isTaskTerminal(status: string): boolean {
@@ -13,7 +13,7 @@ export function isTaskTerminal(status: string): boolean {
 }
 
 export function taskStatusLabel(status: string): string {
-  return TASK_STATUS_LABELS[status] ?? `Background task ${status}`;
+  return TASK_STATUS_LABELS[status] ?? `后台任务 · ${status}`;
 }
 
 export function taskEvents(task: Task): Record<string, unknown>[] {
