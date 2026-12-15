@@ -55,7 +55,8 @@ async def history(
     user: CurrentUser,
     db: DB,
     q: str = Query("", max_length=160),
-    platform: Literal["ChatGPT", "Claude", "JSON", "AgentDemo"] | None = None,
+    platform: Literal["ChatGPT", "Claude", "JSON", "AgentDemo", "Codex", "Claude Code"]
+    | None = None,
     thread_id: UUID | None = None,
     imported: bool = False,
     offset: int = Query(0, ge=0),

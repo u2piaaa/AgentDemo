@@ -167,3 +167,8 @@
 .tracker-row .icon-button { flex:none; }
 .tracker-list + .pagination { margin-top:0; }
 .dialog-actions .text-link.destructive { margin-right:auto; min-height:40px; color:var(--danger); }
+
+
+.review-log { display:grid;gap:14px;min-width:0; }
+.review-log textarea { width:100%;min-height:70px;display:block; }
+.review-log + .pagination { margin:0; }

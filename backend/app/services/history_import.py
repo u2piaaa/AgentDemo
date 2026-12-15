@@ -127,6 +127,17 @@ def parse_threads(filename: str, data: bytes) -> list[Thread]:
                 platform, rows = "ChatGPT", active_path(thread)
             elif "chat_messages" in thread:
                 platform, rows = "Claude", thread["chat_messages"]
+            elif thread.get("format") == "agentdemo.visible.v1":
+                platform, rows = thread["platform"], thread["messages"]
+                if platform not in ("Codex", "Claude Code") or not isinstance(rows, list):
+                    raise ValueError
+                if any(
+                    set(row) != {"role", "content"}
+                    or not isinstance(row["content"], str)
+                    or row["role"] not in ("user", "assistant")
+                    for row in rows
+                ):
+                    raise ValueError
             else:
                 platform, rows = "JSON", thread.get("messages", [])
             total += len(rows)

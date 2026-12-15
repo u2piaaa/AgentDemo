@@ -96,7 +96,7 @@ export function History() {
           }}
         >
           <option value="">全部平台</option>
-          {["AgentDemo", "ChatGPT", "Claude", "JSON"].map((p) => (
+          {["AgentDemo", "ChatGPT", "Claude", "Claude Code", "Codex", "JSON"].map((p) => (
             <option key={p}>{p}</option>
           ))}
         </select>

@@ -304,3 +304,30 @@ async def test_history_windows_seek_matches_and_keep_older_approvals_without_pri
     assert (await c.get(url, params={"limit": 101})).status_code == 422
     ws.uid = ws.other
     assert (await c.get(url)).status_code == 404
+
+
+@pytest.mark.integration
+async def test_compact_log_import_revalidates_visible_messages_and_platforms(ws):
+    thread = {
+        "format": "agentdemo.visible.v1",
+        "platform": "Codex",
+        "messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"}],
+    }
+
+    async def post():
+        return await ws.client.post(
+            "history/import", files={"file": ("visible.json", json.dumps(thread).encode())}
+        )
+
+    for name in ("Codex", "Claude Code"):
+        thread["platform"] = name
+        assert (await post()).status_code == 200
+        result = (await ws.client.get("history", params={"platform": name})).json()
+        assert result["total"] == 1 and result["items"][0]["platform"] == name
+    thread["platform"] = "AgentDemo"
+    assert (await post()).status_code == 422
+    thread["platform"] = "Codex"
+    thread["messages"][1]["role"] = "tool"
+    assert (await post()).status_code == 422
+    thread["messages"][1] = {"role": "user", "content": "x", "payload": "private"}
+    assert (await post()).status_code == 422

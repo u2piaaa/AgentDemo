@@ -4,6 +4,8 @@ import { workspaceApi } from "../../api";
 import { Modal, Pages, SearchBox, Status } from "./Shared";
 import { dateLabel } from "./types";
 import { useAction, useWorkspace } from "./Workspace";
+import { TranscriptReview, parseTranscriptFile } from "./TranscriptReview";
+import type { Transcript } from "./transcript";
 
 type PreviewRow = {
   index: number;
@@ -20,6 +22,7 @@ export function ImportHistory() {
   const { open, refresh, navigate, notify, focusHistory } = useWorkspace();
   const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
+  const [transcript, review] = useState<Transcript>();
   const [plan, setPlan] = useState<ImportPlan>();
   const [selection, setSelection] = useState(new Set<number>());
   const [query, setQuery] = useState("");
@@ -34,7 +37,7 @@ export function ImportHistory() {
   const selectedMessages = rows.reduce((total, r) => (selection.has(r.index) ? total + r.count : total), 0);
 
   function choose(next?: File) {
-    setFile(next);
+    setFile(undefined);
     setPlan(undefined);
     setQuery("");
     setOffset(0);
@@ -46,11 +49,17 @@ export function ImportHistory() {
       return;
     }
     void action.run(async () => {
+      if (next.name.toLowerCase().endsWith(".jsonl")) {
+        review(await parseTranscriptFile(next));
+        return;
+      }
       const body = new FormData();
       body.append("file", next);
       const preview = await workspaceApi<ImportPlan>("history/preview", "POST", body);
       const choices = preview.items.filter((r) => !r.duplicate);
       if (choices.length === 1) setSelection(new Set([choices[0].index]));
+      setFile(next);
+      review(undefined);
       setPlan(preview);
     });
   }
@@ -68,10 +77,32 @@ export function ImportHistory() {
       notify(`已导入 ${result.created.length} 条对话，共 ${selectedMessages} 条消息`);
     });
   }
+  if (transcript)
+    return (
+      <Modal title="检查导入文字" wide busy={action.busy} close={() => open(null)}>
+        <div className="work-form">
+          <Status error={action.error} />
+          <TranscriptReview
+            data={transcript}
+            busy={action.busy}
+            proceed={choose}
+            cancel={() => {
+              review(undefined);
+              choose();
+            }}
+          />
+        </div>
+      </Modal>
+    );
   return (
     <Modal title="导入对话历史" wide={!!plan} busy={action.busy} close={() => open(null)}>
       <div className="work-form">
-        {!plan && <p>选择 ChatGPT、Claude 或本应用导出的对话。文件交给本地后端预览，确认后才写入归档。</p>}
+        {!plan && (
+          <p>
+            选择 ChatGPT、Claude 或本应用导出的对话。也支持检查 Codex、Claude Code 的单会话
+            JSONL。确认后才写入归档。
+          </p>
+        )}
         <div className={plan ? "archive-change" : "import-file"}>
           <button
             type="button"
@@ -79,13 +110,13 @@ export function ImportHistory() {
             disabled={action.busy}
             onClick={() => picker.current?.click()}
           >
-            {plan ? "重新选择文件" : "选择 ZIP 或 JSON"}
+            {plan ? "重新选择文件" : "选择 ZIP、JSON 或 JSONL"}
           </button>
           <input
             ref={picker}
             hidden
             type="file"
-            accept=".json,.zip"
+            accept=".json,.zip,.jsonl"
             disabled={action.busy}
             onChange={(e) => {
               const selected = e.target.files?.[0];
@@ -96,7 +127,7 @@ export function ImportHistory() {
         </div>
         {!plan && (
           <p className="muted">
-            ZIP 根目录需包含
+            JSONL 先在浏览器检查文字，ZIP 和 JSON 直接交给本地后端预览。ZIP 根目录需包含
             conversations.json。只导入当前分支中用户和助手的可见文本，跳过系统消息与附件。每批最大 64
             MiB，最多 5000 条对话、5 万条消息。
           </p>
