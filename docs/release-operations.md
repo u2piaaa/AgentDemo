@@ -21,26 +21,35 @@ ports and a separate database. Git state and a live process are separate facts.
 
 ## Install and migrate
 
-From the stable checkout, with Python 3.11+ and Node 24 LTS available:
+Use Python 3.12 and Node 24 LTS. Run the full gate first in the test checkout
+with an isolated database. Do not set test database variables in the stable
+terminal. Verify the target and ensure the backup restores into a separate
+database before modifying stable data. Keep the baseline counts locally.
 
 ```powershell
-cd backend
-uv sync --locked --extra dev
-uv run --locked --extra dev alembic current
-uv run --locked --extra dev alembic upgrade head
-uv pip check
-cd ../frontend
+# Stable checkout root
+uv sync --project mcp/fetch --locked --python 3.12
+cd frontend
 npm ci
 npm test
 npm run build
 npm audit --audit-level=high
+cd ../backend
+uv sync --locked --extra dev --python 3.12
+uv pip check
+uv run --locked --extra dev alembic current
+uv run --locked --extra dev alembic upgrade head
+uv run --locked --extra dev alembic check
+uv run --locked --extra dev alembic current
+cd ..
 ```
 
-The October upgrade requires schema `0010_auth_sessions`. Migration 0009 adds
-worker fencing and marks legacy uncertain execution as replay-blocked. Migration
-0010 preserves existing password hashes and assigns old sessions their original
-creation time plus seven days; it does not renew expired tokens. Old browser
-sessions may therefore require a normal login.
+The required migration is `0014_episode_ranges`. From `0010_auth_sessions`
+this adds the library and spaces, schedule settings, preferences and excerpt
+ranges. Check every prior table's count before starting the scheduler. Keep
+the dump, checksum, restore listing, original settings and verification counts
+off Git. See the [schema notes](memory-workspace/architecture.md) for revision
+semantics. Existing sessions still expire under the previous policy.
 
 Keep existing model, embedding and search credentials in the ignored local
 environment. The default reranker is local MMR; optional API reranking requires
@@ -57,19 +66,25 @@ save the token. Missing credentials should remain visible as a server error.
 
 ## Start and verify
 
-Run each process in its own terminal, from the indicated directory:
+Start the built workspace from the root in one PowerShell terminal.
 
 ```powershell
-# backend
-uv run --locked --extra dev uvicorn app.main:app --host 127.0.0.1 --port 8000
-# frontend (Node 24)
-npm run dev -- --host 127.0.0.1 --port 5173
+.\Start-AgentDemo.ps1 -Check
+.\Start-AgentDemo.ps1
 ```
 
-This is a loopback local service, not public production hosting. Verify all of:
+If necessary add `-StartDatabase` to start this checkout's initialized local
+PostgreSQL installation. Add `-UseGitHubCli` only for an intended GitHub MCP
+configuration with a signed-in CLI. The script never changes the schema or
+downloads a model. Only one process owns the loopback UI and API listeners
+on 5173 and 8000. A running process will cause a second preflight to reject
+the occupied port. Ctrl+C stops the app. The database runs independently.
+For development only, use the [two-terminal setup](../README.md#development).
+
+After startup verify all of the following.
 
 - `/api/health/ready` reports database and schema ready, including through the
-  frontend proxy. Readiness alone does not verify authentication or a model.
+  frontend address. Readiness alone does not verify authentication or a model.
 - Real registration/login and conversation writes work. Use a separate synthetic
   acceptance account, and never inspect another account's message contents.
 - The real browser renders a streamed answer and preserves it after reload.
@@ -83,7 +98,7 @@ This is a loopback local service, not public production hosting. Verify all of:
 
 Use [Final regression checklist](final-regression-checklist.md) for full acceptance.
 CI runs Python 3.11/3.12/3.14, real PostgreSQL integration tests, dependency audits,
-the 80% backend coverage gate and Node 24 frontend checks.
+the 80% backend coverage gate, Node 24 frontend checks and a built Chrome test.
 
 ## Recovery
 
@@ -92,4 +107,6 @@ stopped while diagnosing. Prefer a forward fix; do not blindly downgrade the
 schema or restore over a database that has accepted new user writes. Rehearse
 restore into a separate database first, then pair the intended schema snapshot
 with its compatible code revision. Configuration rollback must preserve current
-credentials and explicit origin policies.
+credentials and explicit origin policies. Do not downgrade the excerpt index in
+place after creating overlapping excerpts. Restore the paired code and database
+to an isolated instance first, compare counts and preserve new user changes.

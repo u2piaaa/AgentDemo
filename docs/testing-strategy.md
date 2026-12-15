@@ -13,7 +13,7 @@ cd D:\workplace\AgentDemo\backend
 uv sync --locked --extra dev --python 3.12
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80
-.\.venv\Scripts\python.exe -m ruff check app tests
+.\.venv\Scripts\python.exe -m ruff check app tests scripts
 .\.venv\Scripts\python.exe -m app.evals
 .\.venv\Scripts\python.exe -m pip_audit --local --skip-editable
 ```
@@ -81,9 +81,31 @@ cd D:\workplace\AgentDemo\frontend
 npm run dev
 ```
 
-Open `http://localhost:5173` while the backend is running on port 8000.
+Open `http://127.0.0.1:5173` while the backend is running on port 8000.
 Confirm the owning processes and worktrees, since a branch update does not
 replace an already-running server. See [Release operations](release-operations.md).
+
+## Built workspace in Chrome
+
+Run `npm ci` and `npm run build` from `frontend` first. The Python 3.12 CI job
+and local Windows checks use the same harness. Set `TEST_DATABASE_URL` to a
+dedicated PostgreSQL test database on loopback. Its name must contain `test`,
+its URL must have no query overrides, and its login must be able to create
+a database and enable pgvector in it. Use a disposable development cluster,
+never the regular app login for this purpose. Install Chrome and Node 24.
+
+```powershell
+cd backend
+uv run --locked --extra dev python scripts/check_workspace.py
+```
+
+The driver creates and migrates a fresh randomly named database, serves the
+built UI and API together, then drops only that database. A local model fixture
+and a stdio MCP fixture keep the input/output deterministic. Chrome verifies
+the actual request sequence, cross-space exclusion, citations, comparison and
+branching, archives, JSONL review, reload and mobile tool approval. See
+[workspace verification](memory-workspace/verification.md) for the additional
+restart, directory, transfer and local inference checks.
 
 ## Fake Model Strategy
 
@@ -193,7 +215,7 @@ command names against `backend/pyproject.toml`, `backend/.env.example`, and
 ## Release Gate
 
 The commands in this document form the release gate: Ruff, the complete backend
-suite with at least 70% coverage, the 100% offline agent-evaluation gate,
+suite with at least 80% coverage, the 100% offline agent-evaluation gate,
 frontend unit tests, production build, and a high-severity dependency audit must
 all pass before merging `test` into `run`. Repository visibility is an external
 release check and should remain public.

@@ -1,7 +1,13 @@
 # RAG and memory pipeline
 
-The October 2026 upgrade keeps PostgreSQL/pgvector and local-first operation.
-No schema migration or new vector database is required.
+The current workspace requires schema `0014_episode_ranges`. PostgreSQL and
+pgvector remain the sole application data store. Legacy requests exclude private
+library items. For workspace requests the owner, scope and edition restrict
+both SQL channels before ranking. Explicit selections receive a per-item pass
+with a labelled opening excerpt when no term matches. Automatic fallbacks never
+widen the selection. Keyword-only retrieval skips external embedding and
+reranking. Read the [workspace contract](memory-workspace/architecture.md) for
+details of each scope, the opt-in summary controls and excerpt lifetime.
 
 ## Active retrieval stages
 
@@ -11,8 +17,8 @@ No schema migration or new vector database is required.
 2. An extractive Contextual Retrieval variant adds the document title and Markdown
    section lineage to embedding and lexical inputs. It does **not** generate a
    per-chunk model summary. Original chunk bodies remain unchanged for citations.
-3. Semantic candidates and bounded multilingual substring terms are independently
-   scoped to the user and conversation/global documents. SQL performs lexical
+3. When enabled, semantic candidates and bounded multilingual substring terms
+   are independently scoped to the account and selection. SQL performs lexical
    filtering/ranking before LIMIT, including Chinese n-grams and exact identifiers.
 4. Reciprocal rank fusion combines both channels; equal source scores share ranks.
    Relevance precedes the conversation scope tiebreaker. This is lexical ranking,

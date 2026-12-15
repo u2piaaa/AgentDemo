@@ -1,27 +1,32 @@
-# AgentDemo Personal Agent
+# AgentDemo · 个人记忆工作区
 
-Local-first personal AI agent scaffold with a FastAPI backend, React + Vite
-frontend, PostgreSQL + pgvector storage, local manifest-based plugins, RAG, and
-durable foreground and background agent execution.
+把项目资料、聊天记录和模型回答放在一起。按空间或指定文件提问，回到引用原文核对，从选中的回答继续。没有模型密钥也能导入资料、查找原文、管理版本和接续旧对话。默认服务仅在本机开放。
 
-The current runtime is an executable agent loop rather than a plain chat proxy:
-it persists conversation state, retrieves relevant knowledge, plans tool calls,
-runs local plugins through an auditable executor, streams events over SSE, and
-saves the final assistant message with trace metadata.
+[中文使用指南](docs/memory-workspace/guide.md) · [安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
 
-The [conversation workspace](docs/frontend-workspace.md) uses a Claude-inspired
-warm visual style, safe Markdown answers, cancellable streams and responsive
-runtime drawers. The [upgrade ledger](docs/upgrade-2026-10.md) records each
-module's implementation and acceptance evidence.
+AgentDemo is a local-first workspace built with FastAPI, React, PostgreSQL,
+pgvector and LangGraph. The library holds versioned documents, notes and
+attributed conversation excerpts. Add folders or selected chat exports, compare
+up to three configured models, inspect sources, and continue a chosen answer.
+Tool execution and background work remain auditable. The product has no paid
+tiers, credits, subscriptions or account entitlements.
 
-For a complete Chinese walkthrough, open the standalone
-[illustrated project guide](docs/AgentDemo-项目介绍.html) in a browser. It includes
-12 architecture and flow diagrams, request-path examples, source links, and
-interview practice covering the whole application. It works offline and supports
-printing to PDF; source links require internet access.
+Data is persisted on the configured database host. Explicitly configured remote
+models, embeddings, rerankers and tools may receive parts of your input. Review
+the destination and memory scope before sending. Choose **本地摘录** to search
+text without calling a model. **无记忆** omits prior context from the model input.
+The current exchange is still saved locally.
+
+The earlier [illustrated project guide](docs/AgentDemo-项目介绍.html) explains
+the underlying agent, and the [October ledger](docs/upgrade-2026-10.md) covers
+the earlier upgrades. Use the guides above for the current interface.
 
 ## Repository Layout
 
+- `Start-AgentDemo.ps1` and `backend/app/local_server.py` run the built local workspace.
+- `backend/app/services/workspace_turn.py` resolves memory and model selections.
+- `backend/app/services/library.py` handles membership and document versions.
+- `frontend/src/features/workspace` contains the Chinese workspace views.
 - `backend/app/main.py`: FastAPI application startup, route mounting, scheduler
   startup, and plugin registry loading.
 - `backend/app/agent/runtime.py`: executable LangGraph streaming runtime.
@@ -197,12 +202,12 @@ The stream returns named Server-Sent Events. Each event has JSON in `data`.
 
 | Event | Purpose |
 | --- | --- |
-| `status` | Runtime phase updates such as `ensure_conversation`, `load_history`, `retrieving_context`, `planning`, `generating`, and message persistence. |
+| `status` | Runtime phase updates such as `ensure_conversation`, `load_history`, `retrieving_context`, `planning`, `generating`, and message persistence. Optional `comparison` provides per-model progress, preview deltas and completion. |
 | `plan` | Tool planning decision with `no_tool`, optional `tool_name`, `arguments`, `reason`, and `requires_confirmation`. |
 | `tool_call` | Planned tool invocation, arguments, reason, and trace id. |
 | `tool_result` | Tool status, output, output summary, error, duration, and trace id. |
 | `token` | One streamed model text fragment. |
-| `done` | Final metadata including `conversation_id`, `citations`, `tool_calls`, `trace_id`, and `model_route`. |
+| `done` | Final metadata including `conversation_id`, `citations`, `tool_calls`, `trace_id`, and `model_route`. Workspace requests may also return `workspace` and `answers`. |
 | `error` | Runtime failure details and trace id when available. |
 
 The frontend parses these events in `frontend/src/api.ts` and renders the active
@@ -275,16 +280,20 @@ implemented capability map and next-stage priorities.
 
 ## RAG And Memory
 
-Knowledge ingestion is mounted at `/api/knowledge`.
+The current [workspace API](docs/memory-workspace/architecture.md) handles spaces,
+versioned library items, excerpt ranges, archives, presets and preferences.
+`POST /api/conversations/chat/stream` accepts optional `workspace` settings.
+Legacy requests keep their original file visibility. Direct attachment and
+legacy knowledge ingestion remain at `/api/knowledge`.
 
 - `POST /api/knowledge/documents` indexes provided text.
-- `POST /api/knowledge/documents/upload` accepts TXT, Markdown, and text-based
-  PDF uploads.
+- `POST /api/knowledge/documents/upload` accepts UTF-8 plain text, Markdown,
+  DOCX, text-based PDF and other supported text files.
 - Paragraph-aware chunks preserve code indentation and normalized text offsets.
   Title and section context enrich embedding and lexical inputs while quoted
   evidence stays verbatim. Existing documents can be upgraded with the **Reindex
   document** control or `POST /api/knowledge/documents/{id}/reindex`.
-- Semantic and multilingual lexical candidates are always combined with reciprocal
+- When semantic retrieval is enabled, semantic and lexical results use reciprocal
   rank fusion (RRF). SQL filters and ranks lexical matches before limiting them.
   Equal similarity scores share a rank; scope breaks relevance ties.
 - Local MMR selection reduces redundant evidence. Optional Jina-compatible
@@ -300,7 +309,7 @@ Conversation memory has two layers:
 - Short-term memory is the recent conversation history loaded by
   `AgentRuntime._load_recent_history`.
 - Long-term memory summaries have API support under `/api/memory/summaries` for
-  listing, reading, disabling, and deleting summaries owned through their
+  listing, reading, correcting, disabling, and deleting summaries owned through their
   conversation.
 - Incremental compaction processes only older, unprocessed messages, up to 50
   messages / 16,000 input characters in 15 seconds by default. A durable cursor
@@ -312,103 +321,97 @@ Conversation memory has two layers:
 
 ## Local Setup
 
-Prerequisites:
+On Windows use PowerShell, [uv](https://docs.astral.sh/uv/getting-started/installation/),
+Python 3.12, Node 24 LTS, and PostgreSQL 16 with pgvector. CI also checks the
+backend on Python 3.11 and 3.14. The separate Fetch environment requires at
+least Python 3.11.5. Run commands from the checkout root unless noted.
 
-- Python 3.11+
-- [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.11.5+ (CI uses 0.13.1)
-- Node.js 24 LTS recommended (minimum 22.12; required by Vite 8)
-- PostgreSQL 16 with pgvector available
+**Updating an existing installation** requires a verified database and
+configuration backup before migration. Follow [release operations](docs/release-operations.md).
+Never reinitialize the existing cluster or overwrite an existing `.env`.
 
-Install backend dependencies:
+### First installation
+
+1. Use a local PostgreSQL database named `agent_demo` with a dedicated login.
+   Have a database administrator enable `CREATE EXTENSION IF NOT EXISTS vector`
+   inside that database. Keep the connection limited to the local host.
+2. For a self-contained Windows installation, place PostgreSQL binaries under
+   `.local\postgres\pgsql` with pgvector installed. Only when creating a **new**
+   empty cluster, run the following. Choose a strong password at the prompt.
+   Skip this block when using an existing database service.
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+$bin = '.\.local\postgres\pgsql\bin'
+& "$bin\initdb.exe" -D .local\postgres\data -U cluster_admin -A scram-sha-256 -W --encoding=UTF8 --locale=C
+& "$bin\pg_ctl.exe" -D .local\postgres\data -l .local\postgres\postgres.log -w start
+& "$bin\createuser.exe" -h 127.0.0.1 -U cluster_admin -P agent
+& "$bin\createdb.exe" -h 127.0.0.1 -U cluster_admin --owner=agent agent_demo
+& "$bin\psql.exe" -h 127.0.0.1 -U cluster_admin -d agent_demo -c "CREATE EXTENSION IF NOT EXISTS vector"
+```
+
+3. Install locked dependencies and create the local settings file once.
+
+```powershell
+cd backend
 uv sync --locked --extra dev --python 3.12
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
+cd ..
 ```
 
-`backend/uv.lock` is the reproducible backend dependency baseline. Use
-`uv sync --locked --extra dev` in every worktree; each receives its own ignored
-`.venv`. The `--locked` flag rejects stale dependency metadata. Upgrade packages
-deliberately with `uv lock --upgrade-package <name>`, then run the quality gates
-before committing the lockfile. External MCP servers should use their own
-environment rather than installing untracked packages into the app environment.
+4. Edit `backend/.env`. Set `DATABASE_URL` to a PostgreSQL asyncpg URL for
+   the dedicated application login. Percent-encode reserved characters in
+   credentials. Leave model keys empty for local text retrieval. If using the
+   bundled Fetch MCP environment, install `uv sync --project mcp/fetch --locked --python 3.12`
+   and follow [MCP connections](#mcp-connections).
 
-This repository can run PostgreSQL from a local binary package without Docker:
-
-```powershell
-cd D:\workplace\AgentDemo
-New-Item -ItemType Directory -Force .local\postgres | Out-Null
-Expand-Archive -LiteralPath downloads\postgresql-16.14-1-windows-x64-binaries.zip -DestinationPath .local\postgres -Force
-.\.local\postgres\pgsql\bin\initdb.exe -D .local\postgres\data -U agent -A trust --encoding=UTF8 --locale=C
-.\.local\postgres\pgsql\bin\pg_ctl.exe -D .local\postgres\data -l .local\postgres\postgres.log start
-.\.local\postgres\pgsql\bin\createdb.exe -U agent agent_demo
-```
-
-If pgvector is not bundled with the PostgreSQL zip, install a PostgreSQL 16
-Windows pgvector package by copying its `lib`, `share\extension`, and
-`include\server\extension\vector` contents into `.local\postgres\pgsql`, then:
+5. Migrate, build and start from the checkout root.
 
 ```powershell
-.\.local\postgres\pgsql\bin\psql.exe -U agent -d agent_demo -c "CREATE EXTENSION IF NOT EXISTS vector;"
-```
-
-Run migrations and start the backend:
-
-```powershell
-cd D:\workplace\AgentDemo\backend
-.\.venv\Scripts\alembic.exe upgrade head
-.\.venv\Scripts\uvicorn.exe app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-The backend exposes two unauthenticated operational probes:
-
-- `GET /api/health` is a lightweight process liveness check.
-- `GET /api/health/ready` verifies the database connection and required migration
-  revision within a bounded deadline, returning HTTP 503 when unavailable or outdated.
-
-Authentication uses Argon2id with automatic legacy-password migration, expiring
-server-revocable sessions and shared login admission limits. The browser preserves
-login during temporary outages and retries restoration without discarding its token.
-See [Authentication and API operations](docs/authentication.md) for defaults,
-deployment configuration and migration behavior.
-
-Install and start the frontend:
-
-```powershell
-cd D:\workplace\AgentDemo\frontend
+cd backend
+uv run --locked --extra dev alembic upgrade head
+cd ../frontend
 npm ci
-npm run dev
+npm run build
+cd ..
+.\Start-AgentDemo.ps1 -Check
+.\Start-AgentDemo.ps1
 ```
 
-For an isolated worktree or a backend on a non-default port, set the Vite proxy
-target in an ignored `frontend/.env.local` file before starting the frontend:
+### Daily use
 
-```text
-VITE_API_TARGET=http://127.0.0.1:8001
-```
+Open [the local workspace](http://127.0.0.1:5173/) and register a local account.
+The launcher runs one process with two loopback listeners and one scheduler.
+Use Ctrl+C to stop the application. Optional `-StartDatabase` starts an existing
+cluster in this checkout. `-UseGitHubCli` makes the signed-in CLI credential
+available to the current backend process for an explicitly configured GitHub MCP.
+On other platforms, run `uv run --locked --extra dev python -m app.local_server`
+from `backend` with the built frontend and database ready.
 
-The default remains `http://localhost:8000` when `VITE_API_TARGET` is unset.
+`GET /api/health` checks the process. `GET /api/health/ready` verifies database
+access and the expected schema. Neither probe tests a user login or model call.
+See [authentication](docs/authentication.md) for Argon2id, sessions and access
+tokens.
 
-Open `http://localhost:5173` on this machine, or
-`http://<this-machine-ip>:5173` from another device on the same network. The
-Vite dev server proxies `/api` to the local backend.
+### Development
 
-For temporary public internet access without router port forwarding, run a tunnel
-to the frontend:
-
-```powershell
-.\.local\cloudflared\cloudflared.exe tunnel --url http://localhost:5173
-```
-
-Open the generated `https://*.trycloudflare.com` URL and enter the
-`AGENT_ACCESS_TOKEN` configured in `backend\.env`. In the local bootstrap used by
-this project, the generated access token may also be stored in
-`.local\agent-access-token.txt`.
+For hot reload, stop the built workspace first. Use two terminals, running
+`uv run --locked --extra dev uvicorn app.main:app --reload --host 127.0.0.1 --port 8000`
+from `backend` and `npm run dev` from `frontend`. The Vite API proxy defaults to
+`http://127.0.0.1:8000`. Set `VITE_API_TARGET` in the ignored `frontend/.env.local`
+for an isolated backend. Use separate ports and a separate database per test
+worktree. Bind the development service to loopback. Do not expose it publicly.
 
 ## Model Configuration
 
-The runtime uses OpenAI-compatible HTTP APIs:
+`GET /api/workspace/models` lists configured choices without exposing API keys.
+`LLM_EXTRA_MODELS` is a JSON array of additional model names on the primary
+endpoint. For a separate OpenAI-compatible server already running on this
+machine, set e.g. `LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1` and
+`LOCAL_LLM_MODELS=["qwen-local"]` in `backend/.env`. Use the server's actual
+model alias. This independent loopback route uses no hosted credential.
+No inference binary or model weights are bundled. Restart after editing settings.
+
+The other OpenAI-compatible HTTP settings are
 
 - Embeddings: `OPENAI_BASE_URL`, `OPENAI_API_KEY`,
   `OPENAI_EMBEDDING_MODEL`
@@ -478,7 +481,7 @@ Backend:
 cd D:\workplace\AgentDemo\backend
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-fail-under=80
-.\.venv\Scripts\python.exe -m ruff check app tests
+.\.venv\Scripts\python.exe -m ruff check app tests scripts
 .\.venv\Scripts\python.exe -m app.evals
 .\.venv\Scripts\python.exe -m pip_audit --local --skip-editable
 ```
@@ -498,6 +501,11 @@ npm run build
 npm audit --audit-level=high
 ```
 
+After building, set `TEST_DATABASE_URL` to a dedicated loopback test database
+with permission to create a disposable test database, then run
+`uv run --locked --extra dev python scripts/check_workspace.py` from `backend`.
+This requires Chrome and Node 24. See [verification](docs/memory-workspace/verification.md).
+
 Lightweight documentation check:
 
 ```powershell
@@ -509,8 +517,8 @@ See [Testing Strategy](docs/testing-strategy.md) and
 [Final Regression Checklist](docs/final-regression-checklist.md) for the full QA
 handoff checklist.
 
-The [October 2026 module upgrade ledger](docs/upgrade-2026-10.md) records the
-current modernization sequence, acceptance checks, and release evidence.
+The [implementation log](docs/memory-workspace/progress.md) records the current
+sequence of changes, intermediate findings and verification.
 
 ## Known Limitations
 

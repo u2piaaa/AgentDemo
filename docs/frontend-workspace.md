@@ -1,20 +1,30 @@
-# Conversation workspace
+# Personal memory workspace
 
-The October 2026 workspace uses warm neutral surfaces, a terracotta accent,
-serif answer typography and a quiet reading column inspired by Claude. It keeps
-AgentDemo's own identity and its local-first agent features.
+The current Chinese interface combines conversations, memory spaces, the
+document library, imported history, profile controls and reusable prompts.
+Read the [walkthrough](memory-workspace/guide.md) and [data flow](memory-workspace/architecture.md).
+The earlier October interface is retained in Git history.
 
 ## Workspace behavior
 
-- Conversations and search stay in the left sidebar. The reading column is
-  limited to 760px; runtime information opens on demand through **Details**.
-- **Activity**, **Context** and **Tools** retain schedules, background tasks,
-  citations, documents/reindexing, MCP capability information and tool history.
+- The sidebar switches sections. The composer shows scope, model and exposure
+  settings before sending. The first request binds the scope to the conversation.
+  Switching scope creates a fresh conversation.
+- The library and archive are independent. A document has versions, and an
+  excerpt can point to several messages. Continuing a read-only archive or
+  another model's answer creates an independent thread.
+- **运行详情** opens **活动**, **来源** or **工具**. Inspect schedules, tasks,
+  citations, attachments, MCP capability information and tool history here.
+- Parallel responses stream into separate drafts. The primary completed
+  answer follows selection order. Each lane shows errors independently.
+  A citation can locate its passage in an earlier document version. Missing
+  reference numbers are visibly marked.
+
 - Markdown answers support headings, lists, tables, fenced code and copy actions.
   Raw HTML is ignored. Links allow only absolute HTTP(S) URLs and open with
   `noopener noreferrer`. Remote image descriptions are displayed without loading
   third-party image URLs. Tool protocol sanitization remains a backend boundary.
-- **Stop generating** aborts the active browser request. A partial answer stays
+- **停止生成** aborts the active browser request. A partial answer stays
   visible until the user changes or reloads the conversation; only completed
   answers are persisted by the backend. This does not undo a tool side effect.
   Interrupted approvals remain consumed, so they cannot be replayed accidentally.
@@ -22,18 +32,18 @@ AgentDemo's own identity and its local-first agent features.
   completion events and refresh results from that stream. Unexpected SSE EOF is
   reported as an incomplete connection; the client never automatically resends it.
 - New content follows the bottom while the reader is there. Scrolling back keeps
-  the reading position and shows **Latest**. Enter submits, Shift+Enter adds a
+  the reading position and shows **回到底部**. Enter submits, Shift+Enter adds a
   line, and IME composition does not submit.
 
 ## Responsive and accessible controls
 
-Below 1100px the sidebar and Details become drawers with an inert background,
+On narrow screens the sidebar and runtime inspector become drawers with an inert background,
 focus containment, Escape dismissal and focus restoration. Buttons have visible
 keyboard focus. The composer supports safe-area insets and a scrollable schedule
 form on short screens. Tables and code scroll independently. Both themes use
 semantic colors, and reduced-motion preferences suppress transitions/animations.
 
-Verified viewports include 1440x900, 375x812, 320x640 and 812x375. These checks
+Regression checks include desktop, 375×812 and 320×568 viewports. These checks
 cover the composer, approval buttons, task panel, context and schedule form.
 Browser viewport simulation does not substitute for every physical mobile
 keyboard or assistive-technology combination.
@@ -58,7 +68,8 @@ Tests cover SSE framing/terminal markers, transport aborts, stale stream events,
 retained partial answers, manual reading position, modal behavior, Markdown
 safety and clipboard failure recovery. Existing runtime trace and schedule tests
 continue to run. Browser acceptance uses a clearly labelled local model/MCP
-fixture, so it verifies UI and persistence rather than paid-provider answer quality.
+fixture for deterministic UI checks. Separate local-model results and residual limits
+are recorded in [verification](memory-workspace/verification.md).
 
 During acceptance, memory compaction exposed an expired SQLAlchemy approval
 object after a transaction rollback. Approval finalization now explicitly reloads

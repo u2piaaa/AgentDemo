@@ -34,7 +34,7 @@ Run backend tests:
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80
-.\.venv\Scripts\python.exe -m ruff check app tests
+.\.venv\Scripts\python.exe -m ruff check app tests scripts
 .\.venv\Scripts\python.exe -m app.evals
 ```
 
@@ -108,7 +108,7 @@ contain empty placeholders only.
 
 With backend and frontend running:
 
-1. Open `http://localhost:5173`.
+1. Open `http://127.0.0.1:5173`.
 2. Register or log in with a local account and access token as configured.
 3. Start a new chat and verify streaming tokens appear.
 4. Ask a normal question and verify no tool is required.
@@ -149,12 +149,32 @@ With backend and frontend running:
     without breaking chat.
 20. Stop generation, switch conversations during streaming and verify late output
     cannot overwrite the selected conversation. Scroll up during a long answer
-    and check **Latest**; refresh a pending confirmation before resolving it.
-21. Check both themes and desktop, phone and landscape layouts. Open Details and
+    and check **回到底部**; refresh a pending confirmation before resolving it.
+21. Check both themes and desktop, phone and landscape layouts. Open **运行详情** and
     the sidebar with a keyboard, cycle focus, dismiss with Escape and verify the
     composer and schedule controls remain reachable.
 22. Verify real register/login/logout writes and session-expiry recovery, readiness
     with the required schema, and preservation of sign-in during a temporary outage.
+
+## Personal memory workspace
+
+- [ ] Verify `0014_episode_ranges` with `alembic current` and `alembic check`.
+      Restore the backup into a separate database and compare original counts.
+- [ ] Run the [built Chrome check](testing-strategy.md#built-workspace-in-chrome)
+      with a dedicated test login. Inspect the actual payloads using only
+      synthetic input and local model fixtures.
+- [ ] Check one space, multiple spaces, explicitly selected items and no memory.
+      Test manual exclusions, duplicate imports, initial/current editions and a
+      stale edit. Check that citations reopen the correct edition.
+- [ ] Confirm that a pending tool request survives backend restart. Resolve it
+      once, inspect the audit record and final answer, then cancel a different
+      request and reload. Repeat in dark mode on a narrow viewport.
+- [ ] Review a transcript locally, preview and import selected archives,
+      continue from a non-primary answer and verify the original is unchanged.
+- [ ] Edit a preference and a summary, remove an attachment, and exercise
+      JSON export, preview, import and duplicate detection in another account.
+- [ ] Check the explicit limits and evidence in [the workspace acceptance
+      record](memory-workspace/verification.md) before releasing.
 
 ## Release Notes To Record
 
