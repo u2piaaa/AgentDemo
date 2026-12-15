@@ -15,3 +15,10 @@ dist/
 *.log
 .local/
 downloads/
+
+# Windows builds, SDK scratch files and local product packaging
+desktop/**/bin/
+desktop/**/obj/
+desktop/**/.vs/
+desktop/**/*.user
+desktop/**/*.suo
