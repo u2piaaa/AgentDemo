@@ -166,3 +166,34 @@ async def test_branch_keeps_chosen_model_and_evidence_but_drops_approval_and_aut
         assert copy.content == "alternative" and "approval" not in copy.metadata_
         assert copy.metadata_["citations"] == message.metadata_["citations"]
         assert "workspace" not in copy.metadata_ and "answers" not in copy.metadata_
+
+
+@pytest.mark.integration
+async def test_read_only_archives_and_scoped_chats_cannot_accept_hidden_attachments(ws):
+    c = ws.client
+    archive = (await c.post("history/import", files=package())).json()["created"][0]
+    chat = (
+        await c.post(
+            "http://fixture/api/conversations", json={"workspace": {"scope": {"mode": "none"}}}
+        )
+    ).json()["id"]
+    url = "http://fixture/api/knowledge/"
+    for cid in (archive, chat):
+        data = {"conversation_id": cid}
+        assert (
+            await c.post(url + "documents", json={**data, "title": "x", "content": "abc"})
+        ).status_code == 409
+        assert (
+            await c.post(url + "documents/upload", files={"file": ("x.txt", b"abc")}, data=data)
+        ).status_code == 409
+        assert (
+            await c.post(
+                url + "mcp-resource", json={**data, "server_name": "test", "uri": "demo://x"}
+            )
+        ).status_code == 409
+        assert (await c.get(url + "documents", params=data)).json() == []
+        ws.uid = ws.other
+        assert (
+            await c.post(url + "documents", json={**data, "title": "x", "content": "abc"})
+        ).status_code == 404
+        ws.uid = ws.owner

@@ -31,7 +31,7 @@ async def list_documents(
     if conversation_id is None:
         return []
     else:
-        await require_owned_conversation(session, conversation_id, current_user.id)
+        await require_owned_conversation(session, conversation_id, current_user.id, writable=False)
         statement = statement.where(KnowledgeDocument.conversation_id == conversation_id)
     result = await session.execute(statement)
     return list(result.scalars().all())
@@ -51,7 +51,9 @@ async def create_document(
 
 @router.post("/documents/{document_id}/reindex", response_model=KnowledgeDocumentRead)
 async def reindex_document(
-    document_id: UUID, current_user: CurrentUser, session: AsyncSession = Depends(get_session),
+    document_id: UUID,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
     embed: bool = True,
 ) -> KnowledgeDocumentRead:
     try:
@@ -116,12 +118,21 @@ async def require_owned_conversation(
     session: AsyncSession,
     conversation_id: UUID,
     user_id: UUID,
+    *,
+    writable: bool = True,
 ) -> None:
     result = await session.execute(
-        select(Conversation.id).where(
+        select(Conversation).where(
             Conversation.id == conversation_id,
             Conversation.user_id == user_id,
         )
     )
-    if result.scalar_one_or_none() is None:
+    conversation = result.scalar_one_or_none()
+    if conversation is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
+    if writable:
+        if (conversation.metadata_ or {}).get("import_digest"):
+            raise HTTPException(409, "归档内容只读，请先开启独立对话")
+        scope = conversation.memory_scope or {}
+        if scope.get("mode", "universal") not in {"universal", "conversation"}:
+            raise HTTPException(409, "当前范围不读取对话附件，请切换范围并开启新对话")

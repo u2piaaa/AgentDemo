@@ -454,3 +454,28 @@ async def test_new_chat_defaults_are_validated_but_never_expand_the_api_scope(ws
     assert (await c.put("preferences", json={"revision": 1, "defaults": None})).json()[
         "defaults"
     ] is None
+
+
+async def test_provider_failure_keeps_details_out_of_sse_and_logs(ws, gateway, caplog):
+    c = ws.client
+    ids = (await c.get("models")).json()["models"]
+    down = next(item["id"] for item in ids if item["name"] == "down")
+    response = await c.post(
+        CHAT + "stream", json={"message": "example", "workspace": {"model_ids": [down]}}
+    )
+    assert "event: error" in response.text
+    assert "secret upstream diagnostics" not in response.text + caplog.text
+    assert "event: done" not in response.text
+    assert "event: token" not in response.text
+
+
+def test_provider_error_mapping_is_safe():
+    import httpx
+    from app.agent.runtime import AgentRuntime
+
+    request = httpx.Request("POST", "https://example.org/v1?token=secret")
+    for code in [401, 403, 429, 503]:
+        error = httpx.HTTPStatusError("secret", request=request, response=httpx.Response(code))
+        assert "secret" not in AgentRuntime._exception_message(error)
+        assert "模型服务" in AgentRuntime._exception_message(error)
+    assert "secret" not in AgentRuntime._exception_message(httpx.ConnectError("secret"))

@@ -26,6 +26,7 @@ const labels: Record<string, string> = {
   "Invalid username or password": "用户名或密码错误，请重试。",
   "Credentials changed; please sign in again": "账户凭据有变更，请重新登录。",
   "Authentication required": "请先登录。",
+  "TimeoutError": "请求超时，请先检查已保存的记录。",
   "Failed to fetch": "连接失败，请检查本地服务是否已启动。",
   "Current message exceeds the runtime context budget": "消息超过当前上下文长度，请缩短内容或导入资料。",
   "Agent run exceeded its total time budget": "本次运行超时，请检查已保存的回复后再试。",

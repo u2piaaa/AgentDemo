@@ -8,6 +8,7 @@ import re
 from urllib.parse import unquote, urlparse
 from uuid import UUID, uuid4
 
+import httpx
 from anyio import move_on_after
 from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
@@ -37,7 +38,7 @@ from app.schemas import (
 )
 from app.services.memory import MemoryService
 from app.services.library import remember_exchange
-from app.services.model_gateway import ModelGateway
+from app.services.model_gateway import ModelGateway, ModelResponseError
 from app.services.plugin_registry import TOOL_PROVIDER_MCP_SERVER, PluginRegistry
 from app.services.rag import Citation, RagService
 from app.services.tool_executor import ToolExecutor
@@ -235,7 +236,7 @@ class AgentRuntime(AgentResponsePolicy):
                 async for event in events:
                     yield event
         except Exception as exc:
-            logger.exception("Agent runtime stream failed", extra={"trace_id": trace_id})
+            logger.error("Agent stream failed (%s), trace %s", type(exc).__name__, trace_id)
             yield self._event(
                 "error", {"message": self._exception_message(exc), "trace_id": trace_id}
             )
@@ -295,9 +296,7 @@ class AgentRuntime(AgentResponsePolicy):
                         completed = True
                     yield event
         except Exception as exc:
-            logger.exception(
-                "Confirmed agent runtime stream failed", extra={"trace_id": trace_id}
-            )
+            logger.error("Confirmed agent stream failed (%s), trace %s", type(exc).__name__, trace_id)
             yield self._event(
                 "error", {"message": self._exception_message(exc), "trace_id": trace_id}
             )
@@ -328,8 +327,29 @@ class AgentRuntime(AgentResponsePolicy):
 
     @staticmethod
     def _exception_message(exc: Exception) -> str:
+        # Never surface request URLs, credentials, SQL parameters or model payloads.
+        if isinstance(exc, httpx.HTTPStatusError):
+            code = exc.response.status_code
+            if code in {401, 403}:
+                return "模型服务拒绝访问，请检查后端配置或改用本地摘录。"
+            if code == 429:
+                return "模型服务繁忙，请稍后再试或切换模型。"
+            return f"模型服务暂时不可用（HTTP {code}），请检查配置或切换模型。"
+        if isinstance(exc, (httpx.TransportError, ConnectionError)):
+            return "无法连接模型服务，请检查连接或切换为本地摘录。"
+        if isinstance(exc, ModelResponseError):
+            return "模型响应不完整，请缩短提问或切换模型。"
         detail = str(exc).strip()
-        return detail or exc.__class__.__name__
+        if detail in {
+            "Agent run exceeded its total time budget",
+            "Model request exceeded its total time budget",
+            "Current message exceeds the runtime context budget",
+            "所选模型都未能完成回答，请检查服务配置或切换为本地摘录。",
+        }:
+            return detail
+        if isinstance(exc, TimeoutError):
+            return "TimeoutError"
+        return "本次回答未完成，请先检查对话和工具记录，再决定是否重新提交。"
 
     def _graph_config(self, state: AgentGraphState) -> dict:
         conversation_id = state.get("conversation_id")
@@ -418,8 +438,9 @@ class AgentRuntime(AgentResponsePolicy):
             response_parts.append(token)
         raw_answer = "".join(response_parts)
         state.final_answer = self._sanitize_model_answer(raw_answer, state)
-        if state.final_answer:
-            yield state.final_answer
+        if not state.final_answer.strip():
+            raise ModelResponseError("Empty answer")
+        yield state.final_answer
 
     def _answer_context(self, state: AgentExecutionState) -> list[str]:
         if self.turn and self.turn.stateless:
