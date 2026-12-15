@@ -290,6 +290,7 @@ export function NewChatDefaults() {
       opts.include_global && "通用特征",
       !toolsEnabled(opts) && "工具关闭",
       opts.summaries_enabled === false && "会话摘要关闭",
+      opts.recall_earlier && opts.scope.mode === "conversation" && "回查早期原文",
     ]
       .filter(Boolean)
       .join(" · ");

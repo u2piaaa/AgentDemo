@@ -15,6 +15,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.events import emit_event
+from app.services.earlier_messages import EarlierTurn, recall
 from app.agent.graph import build_agent_graph
 from app.agent.context_budget import TRUNCATED, fit_context
 from app.agent.constants import (
@@ -388,6 +389,24 @@ class AgentRuntime(AgentResponsePolicy):
             return await self.rag.search(message, conversation_id, limit=8)
         return await self.rag.search(message, conversation_id)
 
+    async def _earlier_match(self, state: AgentExecutionState) -> EarlierTurn | None:
+        if (
+            not self.turn or not self.turn.options.recall_earlier
+            or self.user_id is None or state.conversation_id is None
+        ):
+            return None
+        recent = max(self.settings.agent_memory_message_limit, 0)
+        if len(state.history) < recent:
+            return None
+        try:
+            async with asyncio.timeout(min(self.settings.agent_retrieval_timeout_seconds, 4)):
+                return await recall(self.session, self.user_id, state.conversation_id, state.message, recent)
+        except TimeoutError:
+            await self.session.rollback()
+            emit_event("status", {"label": "retrieval_timeout"})
+            self.turn.snapshot["earlier_limited"] = True
+            return None
+
     def _comparison_cutoff(self) -> float | None:
         if self._run_deadline is None:
             return None
@@ -397,10 +416,23 @@ class AgentRuntime(AgentResponsePolicy):
         self, state: AgentExecutionState, model_name: str
     ) -> AsyncIterator[str]:
         response_parts: list[str] = []
+        earlier = await self._earlier_match(state)
+        base_context = self._answer_context(state)
         history, context, state.context_budget = fit_context(
-            state.message, state.history, self._answer_context(state),
+            state.message, state.history,
+            [earlier.context(), *base_context] if earlier else base_context,
             self.settings.agent_context_max_chars,
         )
+        if earlier and self.turn:
+            if earlier.context() in context:
+                self.turn.snapshot["earlier_ids"] = earlier.ids
+            else:
+                # Never send an orphaned half of a recalled exchange.
+                earlier = None
+                self.turn.snapshot["earlier_limited"] = True
+                history, context, state.context_budget = fit_context(
+                    state.message, state.history, base_context, self.settings.agent_context_max_chars,
+                )
         if self.turn:
             self.turn.snapshot["history_count"] = len(history)
             self.turn.snapshot["summary_count"] = sum(
@@ -431,6 +463,10 @@ class AgentRuntime(AgentResponsePolicy):
             state.citations = kept
             if self.turn.local:
                 answer = self.turn.local_answer(state.message, kept, history)
+                if earlier:
+                    quoted = "\n".join("> " + line for line in earlier.text.splitlines())
+                    prior = "匹配到本对话的较早原文。\n\n" + quoted
+                    answer = answer + "\n\n" + prior if kept else prior
                 state.final_answer = self._sanitize_model_answer(answer, state)
                 yield state.final_answer
                 return

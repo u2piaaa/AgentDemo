@@ -1,4 +1,4 @@
-import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -1669,18 +1669,23 @@ export function App() {
                 </div>
               ) : (
                 messages.map((message) => (
-                  <article className={`message ${message.role}`} key={message.id}>
-                    <div className="message-header">
-                      <span className="message-avatar" aria-hidden="true">
-                        {message.role === "assistant" ? <Mark size={24} /> : <UserIcon size={15} />}
-                      </span>
-                      <div className="message-role">{message.role === "assistant" ? "AgentDemo" : "你"}</div>
-                    </div>
-                    {message.role === "assistant" ? renderExecutionTrace(message) : null}
-                    {message.content || message.metadata?.preview === true ? message.role === "assistant"
-                      ? <AnswerBody message={message} conversation={activeConversationId} busy={isStreaming}/>
-                      : <UserMessage message={message} busy={isStreaming}/> : null}
-                  </article>
+                  <Fragment key={message.id}>
+                    <article className={`message ${message.role}`}>
+                      <div className="message-header">
+                        <span className="message-avatar" aria-hidden="true">
+                          {message.role === "assistant" ? <Mark size={24} /> : <UserIcon size={15} />}
+                        </span>
+                        <div className="message-role">{message.role === "assistant" ? "AgentDemo" : "你"}</div>
+                      </div>
+                      {message.role === "assistant" ? renderExecutionTrace(message) : null}
+                      {message.content || message.metadata?.preview === true ? message.role === "assistant"
+                        ? <AnswerBody message={message} conversation={activeConversationId} busy={isStreaming}/>
+                        : <UserMessage message={message} busy={isStreaming}/> : null}
+                    </article>
+                    {message.metadata?.last_imported === true && (
+                      <div className="history-break"><MessageSquare size={14} />以上为带入的对话记录</div>
+                    )}
+                  </Fragment>
                 ))
               )}
             </div>

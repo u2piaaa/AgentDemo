@@ -15,6 +15,7 @@ export type Options = {
   effort: "low" | "medium" | "high" | null;
   tools_enabled?: boolean | null;
   summaries_enabled?: boolean;
+  recall_earlier?: boolean;
   semantic: boolean;
   remember: boolean;
 };
@@ -56,6 +57,8 @@ export type WorkspaceTrace = {
   persona: string | null;
   history_count?: number;
   summary_count?: number;
+  earlier_ids?: string[];
+  earlier_limited?: boolean;
   global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;

@@ -230,7 +230,9 @@ async def fork(
     options = metadata.get("last_workspace")
     if metadata.get("import_digest"):
         # An imported archive should not implicitly query unrelated personal projects.
-        options = WorkspaceOptions(scope=MemoryScope(mode="conversation")).model_dump(mode="json")
+        options = WorkspaceOptions(
+            scope=MemoryScope(mode="conversation"), recall_earlier=True, summaries_enabled=False,
+        ).model_dump(mode="json")
     selected = None
     messages, evidence = [], []
     found = message_id is None

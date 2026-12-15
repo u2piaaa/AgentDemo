@@ -60,7 +60,7 @@ export function ImportHistory() {
           同一份对话重复导入会自动跳过。文件最大 64 MiB，最多 5 万条消息。
         </p>
         <p className="muted">
-          归档保留在本机。选择「继续对话」后，会在新会话中带入可见消息，默认只读取本对话和附件。
+          归档保留在本机。继续时会在独立副本中带入可见消息，默认只读本对话和附件，可在范围里关闭早期原文检索。默认不生成摘要。
         </p>
         <Status error={action.error} />
         <div className="dialog-actions">
@@ -94,6 +94,13 @@ export function History() {
   const [platform, setPlatform] = useState("");
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState(historyFocus?.id ?? "");
+  useEffect(() => {
+    if (!historyFocus) return;
+    setQuery(historyFocus.query);
+    setPlatform("");
+    setOffset(0);
+    setSelected(historyFocus.id);
+  }, [historyFocus]);
   const step = 20;
   const params = new URLSearchParams({ q: query, offset: String(offset), limit: String(step) });
   if (platform) params.set("platform", platform);
@@ -145,7 +152,7 @@ export function History() {
       </div>
       {historyFocus?.last && (
         <div className="source-focus">
-          <span>正在查看片段来源</span>
+          <span>正在查看引用的消息</span>
           <button className="text-link" onClick={() => focusHistory(null)}>
             查看全部历史
           </button>
@@ -167,7 +174,7 @@ export function History() {
               ))}
               <Pages total={data.total} step={step} offset={offset} change={page} />
             </div>
-            <Thread key={row.id} row={row} query={query} />
+            <Thread key={row.id + (historyFocus?.last ?? "")} row={row} query={query} />
           </div>
         ) : (
           <Empty icon={HistoryIcon} title={query || platform ? "没有符合条件的对话" : "还没有对话"}>
@@ -380,7 +387,7 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
         })}
       </div>
       <div className="history-footer">
-        {row.archived && <span className="muted">归档原件保持不变</span>}
+        {row.archived && <span className="muted">原件保留 · 新对话可回查早期消息</span>}
         <button
           className="primary-action"
           disabled={action.busy || (!messages?.length && row.archived)}

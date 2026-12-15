@@ -678,3 +678,95 @@ async def test_review_correct_disable_and_remove_summary_without_updating_histor
         await c.delete(path, params={"expected_updated_at": disabled.json()["updated_at"]})
     ).status_code == 204
     assert (await c.get(path)).status_code == 404
+
+
+async def test_long_archive_uses_only_a_matching_earlier_exchange_with_trace(ws, gateway):
+    c = ws.client
+    threads = []
+    for i, key in enumerate(("Amber-871", "Cyan-829")):
+        messages = [
+            {"role": "user", "content": "最初的档案登记号是什么？"},
+            {"role": "assistant", "content": key},
+            {"role": "user", "content": "不要误读邻居"},
+            {"role": "assistant", "content": "UNRELATED-77"},
+            *[
+                {"role": "user" if j % 2 == 0 else "assistant", "content": f"summer {j}"}
+                for j in range(20)
+            ],
+        ]
+        threads.append({"title": f"Archive {i}", "messages": messages})
+    raw = json.dumps(threads, ensure_ascii=False).encode()
+    records = (await c.post("history/import", files={"file": ("log.json", raw)})).json()
+    archive = records["created"][0]
+    branch = (await c.post("history/" + archive + "/continue", json={})).json()
+    opts = branch["last_workspace"]
+    assert opts["recall_earlier"] and not opts["summaries_enabled"]
+    payload = {"conversation_id": branch["id"], "message": "请回忆档案登记号。"}
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    context = str(gateway[-1])
+    assert "Amber-871" in context and "Cyan-829" not in context and "UNRELATED-77" not in context
+    assert len(done["workspace"]["earlier_ids"]) == 2 and done["workspace"]["history_count"] == 12
+    assert "Amber-871" not in str(done["workspace"])
+    async with ws.sessions() as db:
+        from app.services.earlier_messages import recall
+
+        cid = UUID(branch["id"])
+        assert await recall(db, ws.other, cid, payload["message"], 12) is None
+        picked = await recall(db, ws.owner, cid, "Amber-871", 12)
+        assert picked.ids == done["workspace"]["earlier_ids"]
+        assert "档案登记号" in picked.text and "UNRELATED" not in picked.text
+    payload["workspace"] = {**opts, "recall_earlier": False}
+    _, off = sse(await c.post(CHAT + "stream", json=payload))
+    assert "Amber-871" not in str(gateway[-1]) and not off["workspace"].get("earlier_ids")
+    payload["workspace"] = {**opts, "model_ids": ["local"]}
+    events, _ = sse(await c.post(CHAT + "stream", json=payload))
+    assert "Amber-871" in str(events) and "UNRELATED" not in str(events)
+    assert len(gateway) == 2
+
+
+async def test_early_excerpt_requires_explicit_conversation_mode_and_fits_as_a_whole(
+    ws, gateway, monkeypatch
+):
+    from app.workspace_schemas import WorkspaceOptions
+    from app.services.earlier_messages import excerpt
+
+    assert not WorkspaceOptions(recall_earlier=True).recall_earlier
+    assert not WorkspaceOptions(scope={"mode": "none"}, recall_earlier=True).recall_earlier
+    snippet = excerpt("a" * 2000 + "Signal" + "b" * 2000, ["signal"])
+    assert "Signal" in snippet and len(snippet) <= 1202
+    monkeypatch.setattr(get_settings(), "agent_context_max_chars", 1000)
+    monkeypatch.setattr(get_settings(), "agent_memory_message_limit", 2)
+    from app.models import Conversation
+
+    async with ws.sessions() as db:
+        chat = Conversation(
+            user_id=ws.owner, title="test", metadata_={"memory_scope": {"mode": "conversation"}}
+        )
+        db.add(chat)
+        await db.flush()
+        for i, content in enumerate(["satellite", "SPLIT" + "x" * 1900, "latest", "OK"]):
+            db.add(
+                Message(
+                    conversation_id=chat.id,
+                    role="user" if i % 2 == 0 else "assistant",
+                    content=content,
+                )
+            )
+            await db.flush()
+        await db.commit()
+    _, done = sse(
+        await ws.client.post(
+            CHAT + "stream",
+            json={
+                "conversation_id": str(chat.id),
+                "workspace": {
+                    "scope": {"mode": "conversation"},
+                    "recall_earlier": True,
+                    "summaries_enabled": False,
+                },
+                "message": "satellite earlier",
+            },
+        )
+    )
+    assert done["workspace"]["earlier_limited"] and not done["workspace"].get("earlier_ids")
+    assert "SPLIT" not in str(gateway[-1]) and "latest" in str(gateway[-1])

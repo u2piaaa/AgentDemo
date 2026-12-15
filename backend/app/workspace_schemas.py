@@ -201,11 +201,14 @@ class WorkspaceOptions(StrictInput):
     effort: Literal["low", "medium", "high"] | None = None
     tools_enabled: bool | None = None
     summaries_enabled: bool = True
+    recall_earlier: bool = False
     semantic: bool = False
     remember: bool = False
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.scope.mode != "conversation":
+            self.recall_earlier = False
         if self.scope.mode == "none" or "local" in self.model_ids:
             self.include_global = False
         if self.remember and (

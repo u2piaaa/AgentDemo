@@ -19,7 +19,6 @@ import {
   Layers3,
   ListFilter,
   LoaderCircle,
-  MessageSquare,
   MessagesSquare,
   Plus,
   ScanText,
@@ -173,9 +172,15 @@ function Choice({
 function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
   const { options, spaces, compose, setOptions, open, navigate, selection } = useWorkspace();
   const [scope, setScope] = useState(options.scope);
+  const [earlier, setEarlier] = useState(options.recall_earlier ?? false);
   const change = bound && !sameScope(scope, options.scope);
   function apply() {
-    const next: Options = { ...options, scope, remember: false };
+    const next: Options = {
+      ...options,
+      scope,
+      remember: false,
+      recall_earlier: scope.mode === "conversation" && earlier,
+    };
     if (scope.mode === "none") {
       next.persona_id = null;
       next.include_global = false;
@@ -201,6 +206,17 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
         active={scope.mode === "conversation"}
         click={() => setScope({ ...freshOptions().scope, mode: "conversation" })}
       />
+      {scope.mode === "conversation" && (
+        <>
+          <label className="check-option">
+            <input type="checkbox" checked={earlier} onChange={(e) => setEarlier(e.target.checked)} />
+            检索本对话早期原文
+          </label>
+          <p className="control-hint">
+            从近期窗口外的消息中按关键词查找，最多提供一组相邻问答。此项独立于自动摘要。
+          </p>
+        </>
+      )}
       <Choice
         label="无记忆"
         icon={ShieldOff}
@@ -535,7 +551,7 @@ export function ChatControls({
                 读取和更新会话摘要
               </label>
               <p className="control-hint">
-                长对话中，模型可把较早消息压缩为摘要。关闭后只保留近期消息与已选资料。重新开启时可继续整理较早消息。
+                长对话中，模型可把较早消息压缩为摘要。关闭后仍保留近期消息和已选资料，早期原文检索单独设置。
               </p>
               {conversation && (
                 <button
@@ -659,6 +675,7 @@ export function RoutingHint() {
       {prefix} → {hosts.join("、")}
       {options.include_global && preferences.traits.some((t) => t.enabled) && " · 通用特征"}
       {options.remember && " · 自动保存问答"}
+      {options.scope.mode === "conversation" && options.recall_earlier && " · 回查早期原文"}
       {!toolsEnabled(options) && options.scope.mode !== "none" && " · 工具关闭"}
       {options.semantic && " · 语义检索"}
     </span>
@@ -712,7 +729,7 @@ export function AnswerBody({
   conversation: string | null;
   busy: boolean;
 }) {
-  const { open, resume, spaces } = useWorkspace();
+  const { open, resume, spaces, focusHistory, navigate } = useWorkspace();
   const action = useAction();
   const meta = message.metadata ?? message.metadata_ ?? {};
   const trace = meta.workspace as WorkspaceTrace | undefined;
@@ -823,6 +840,7 @@ export function AnswerBody({
           )}
           {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
           {!!trace.summary_count && <span>会话摘要 {trace.summary_count} 条</span>}
+          {trace.earlier_limited && <span>未能带入早期原文</span>}
           {trace.options.tools_enabled === false && trace.options.scope.mode !== "none" && (
             <span>工具关闭</span>
           )}
@@ -839,6 +857,25 @@ export function AnswerBody({
           )}
           {trace.capture_failed && <span className="inline-error">片段未能自动保存</span>}
         </div>
+      )}
+      {conversation && !!trace?.earlier_ids?.length && (
+        <button
+          className="text-link earlier-source"
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            focusHistory({
+              id: conversation,
+              query: "",
+              first: trace.earlier_ids?.[0],
+              last: trace.earlier_ids?.at(-1),
+            });
+            navigate("history");
+          }}
+        >
+          <MessagesSquare size={15} />
+          查看本轮带入的早期原文 · {trace.earlier_ids.length} 条
+        </button>
       )}
       {citations.length > 0 && (
         <div className="citation-list" ref={list}>
@@ -955,12 +992,6 @@ export function AnswerBody({
         <p role="alert" className="inline-error">
           {action.error}
         </p>
-      )}
-      {meta.last_imported === true && (
-        <div className="history-break">
-          <MessageSquare size={14} />
-          以上为带入的对话记录
-        </div>
       )}
     </>
   );

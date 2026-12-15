@@ -130,7 +130,7 @@ function SettingsPage() {
 }
 
 export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; compact: boolean }) {
-  const { page, spaceId, navigate, loadError, refresh, historyFocus } = useWorkspace();
+  const { page, spaceId, navigate, loadError, refresh } = useWorkspace();
   return (
     <section className="workspace work-section" inert={compact} aria-label={labels[page]}>
       <header className="topbar work-top">
@@ -161,7 +161,7 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
             </div>
           )}
           {page === "library" && <Library />}
-          {page === "history" && <History key={historyFocus?.id} />}
+          {page === "history" && <History />}
           {page === "spaces" && <Spaces />}
           {page === "personas" && <Catalog kind="persona" />}
           {page === "workflows" && <Catalog kind="workflow" />}
