@@ -13,7 +13,8 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.task import Task
 from app.models.tool import ToolCall
 from app.services.tool_approvals import ToolApprovalStore
-from app.services.workspace_turn import bind_scope
+from app.core.config import get_settings
+from app.services.workspace_turn import bind_scope, resolve_turn
 from app.workspace_schemas import WorkspaceOptions
 from app.schemas import (
     ChatRequest,
@@ -50,6 +51,10 @@ async def create_conversation(
 ) -> Conversation:
     conversation = Conversation(title=payload.title, user_id=current_user.id)
     session.add(conversation)
+    if payload.workspace:
+        turn = await resolve_turn(session, current_user.id, get_settings(), payload.workspace)
+        await session.flush()
+        await bind_scope(session, conversation, turn)
     await session.commit()
     await session.refresh(conversation)
     return conversation

@@ -118,6 +118,7 @@ async def match_space(session: AsyncSession, space: MemorySpace, item_id: UUID |
         .join(Doc, Doc.item_id == LibraryItem.id)
         .where(
             LibraryItem.user_id == space.user_id,
+            Doc.source_type != "dialogue",
             Doc.status == "indexed",
             or_(*(haystack.contains(k.lower(), autoescape=True) for k in space.keywords)),
         )
@@ -435,3 +436,29 @@ async def item_detail(
             for d in versions
         ],
     )
+
+
+async def remember_exchange(
+    session: AsyncSession, user_id: UUID, ids: list[UUID], prompt: str, message: Message
+) -> UUID:
+    """Explicit opt-in captures only the primary answer and the current request."""
+    await require_spaces(session, user_id, ids)
+    item = LibraryItem(
+        user_id=user_id,
+        title=" ".join(prompt.split())[:100] or "问答",
+        tags=["自动保存"],
+        kind="episode",
+        message_id=message.id,
+    )
+    session.add(item)
+    await session.flush()
+    await index_revision(
+        session,
+        item,
+        f"问题\n{prompt}\n\n回答\n{message.content}",
+        "dialogue",
+        f"conversation:{message.conversation_id}#{message.id}",
+        False,
+    )
+    session.add(SpaceLink(item_id=item.id, space_id=ids[0], decision="manual"))
+    return item.id

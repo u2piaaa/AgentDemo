@@ -46,7 +46,8 @@ class AuthResponse(BaseModel):
 
 
 class ConversationCreate(BaseModel):
-    title: str = "New conversation"
+    title: str = Field(default="New conversation", min_length=1, max_length=200)
+    workspace: WorkspaceOptions | None = None
 
 
 class ConversationUpdate(BaseModel):

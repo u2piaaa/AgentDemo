@@ -244,3 +244,33 @@ async def test_confirm_once_restores_original_routes_and_rejects_stale_scope(ws,
     await c.put(f"spaces/{a}", json={"name": "modified"})
     assert (await c.post(CHAT + "confirm/stream", json=other)).status_code == 409
     assert len(calls) == 1
+
+
+async def test_opt_in_persists_a_single_source_linked_episode(ws, gateway):
+    c = ws.client
+    a, b = await seed(c)
+    opts = {"scope": {"mode": "spaces", "space_ids": [a]}, "remember": True}
+    url = "http://fixture/api/conversations"
+    conversation = (await c.post(url, json={"title": "New", "workspace": opts})).json()
+    assert conversation["memory_scope"]["space_ids"] == [a]
+    _, done = sse(
+        await c.post(
+            CHAT + "stream",
+            json={
+                "conversation_id": conversation["id"],
+                "message": "本次议题",
+            },
+        )
+    )
+    eid = done["workspace"]["episode_id"]
+    detail = (await c.get("items/" + eid)).json()
+    assert detail["item"]["space_ids"] == [a]
+    assert "本次议题" in detail["content"] and "answer fast" in detail["content"]
+    assert detail["item"]["conversation_id"] == conversation["id"]
+    assert (await c.put("spaces/" + b, json={"name": "B", "keywords": ["本次议题"]})).json()[
+        "episodes"
+    ] == 0
+    assert (await c.delete(url + "/" + conversation["id"])).status_code == 204
+    assert (await c.get("items/" + eid)).status_code == 404
+    opts["scope"]["space_ids"].append(b)
+    assert (await c.post(url, json={"workspace": opts})).status_code == 422

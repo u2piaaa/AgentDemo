@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from anyio import move_on_after
 from sqlalchemy import select
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import build_agent_graph
@@ -35,6 +36,7 @@ from app.schemas import (
     ToolRunResponse,
 )
 from app.services.memory import MemoryService
+from app.services.library import remember_exchange
 from app.services.model_gateway import ModelGateway
 from app.services.plugin_registry import TOOL_PROVIDER_MCP_SERVER, PluginRegistry
 from app.services.rag import Citation, RagService
@@ -493,7 +495,10 @@ class AgentRuntime(AgentResponsePolicy):
                 "resolves_approval_id": str(state.approval_id) if state.approval_id else None,
             },
             model_name=route.model_name,
+            remember_prompt=state.message if self.turn and self.turn.options.remember else None,
         )
+        if self.turn:
+            state.workspace = self.turn.snapshot
 
     def _dump_citations(self, citations: list[Citation]) -> list[dict]:
         return [item.model_dump() for item in citations]
@@ -1543,6 +1548,7 @@ class AgentRuntime(AgentResponsePolicy):
         content: str,
         metadata: dict | None = None,
         model_name: str | None = None,
+        remember_prompt: str | None = None,
     ) -> None:
         task = await lock_task_lease(self.session)
         if task is not None:
@@ -1558,15 +1564,26 @@ class AgentRuntime(AgentResponsePolicy):
                 block_replay(task, "Assistant answer saved")
         if self.turn and role == "user":
             metadata = {**(metadata or {}), "workspace": self.turn.snapshot}
-        self.session.add(
-            Message(
-                conversation_id=conversation_id,
-                role=role,
-                content=content,
-                model_name=model_name,
-                metadata_=metadata or {},
-            )
+        message = Message(
+            conversation_id=conversation_id, role=role, content=content, model_name=model_name,
+            metadata_=metadata or {},
         )
+        self.session.add(message)
+        if remember_prompt and self.turn and self.user_id and content:
+            await self.session.flush()
+            try:
+                async with self.session.begin_nested():
+                    item_id = await remember_exchange(
+                        self.session, self.user_id, self.turn.options.scope.space_ids,
+                        remember_prompt, message,
+                    )
+                self.turn.snapshot["episode_id"] = str(item_id)
+            except Exception:
+                # Saving the primary answer remains possible if a space was removed in flight.
+                logger.warning("Optional episode capture failed", exc_info=False)
+                self.turn.snapshot["capture_failed"] = True
+            message.metadata_ = {**message.metadata_, "workspace": dict(self.turn.snapshot)}
+            flag_modified(message, "metadata_")
         await self.session.commit()
 
     def _event(self, event_type: str, data: dict) -> dict[str, str]:

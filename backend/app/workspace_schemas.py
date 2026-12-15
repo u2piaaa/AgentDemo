@@ -172,9 +172,17 @@ class WorkspaceOptions(StrictInput):
     model_ids: list[Name] = Field(default_factory=list, max_length=3)
     effort: Literal["low", "medium", "high"] | None = None
     semantic: bool = False
+    remember: bool = False
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.remember and (
+            self.scope.mode != "spaces"
+            or len(self.scope.space_ids) != 1
+            or self.scope.edition != "current"
+            or "local" in self.model_ids
+        ):
+            raise ValueError("自动保存问答需要选择单个空间、当前版本和对话模型")
         if self.scope.mode == "none" and (self.persona_id or self.semantic):
             raise ValueError("无记忆模式不能启用画像或资料检索")
         if len(set(self.model_ids)) != len(self.model_ids):
