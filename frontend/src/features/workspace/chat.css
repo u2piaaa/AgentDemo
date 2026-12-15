@@ -184,3 +184,13 @@
 .message-actions.user-actions { margin:2px 0 0; justify-content:flex-end; }
 .message-actions.user-actions .icon-button { color:var(--text-muted); }
 .message-actions.user-actions .icon-button:hover { color:var(--primary); }
+
+.chat-feedback {
+  align-items:center; align-self:center; display:flex; gap:8px;
+  width:min(784px,calc(100% - 32px)); border:1px solid var(--line); border-radius:14px;
+  background:var(--surface-soft); padding:4px 6px 4px 14px; margin:4px auto;
+  color:var(--danger); font-size:13px; line-height:1.65;
+}
+.chat-feedback span { min-width:0; flex:1; max-height:18dvh; overflow:auto; overflow-wrap:anywhere; }
+.chat-feedback button { flex:none; }
+@container canvas (max-width:650px) { .chat-feedback button { min-height:44px; } }

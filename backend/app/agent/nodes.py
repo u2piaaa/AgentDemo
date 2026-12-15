@@ -42,11 +42,12 @@ class AgentGraphNodes:
     async def save_user_message(self, state: AgentGraphState) -> dict[str, Any]:
         if not state.get("save_user_message", True):
             return {}
-        emit_status("save_user_message", state)
         conversation_id = state.get("conversation_id")
         if conversation_id is None:
             raise RuntimeError("Cannot save user message without a conversation")
         await self.runtime._save_message(conversation_id, "user", state["message"])
+        # A later model failure or disconnect must not orphan a committed first prompt.
+        emit_status("save_user_message", state, conversation_id=str(conversation_id))
         return {}
 
     async def preflight_confirmable_tool(self, state: AgentGraphState) -> dict[str, Any]:

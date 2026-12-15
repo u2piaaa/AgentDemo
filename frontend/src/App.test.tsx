@@ -8,7 +8,8 @@ import type { StreamEvent } from "./types";
 vi.mock("./api", async (importOriginal) => ({
   ...await importOriginal<typeof import("./api")>(),
   workspaceApi: vi.fn(async (path: string) => path === "models"
-    ? { models: [{ id: "default", name: "Test", host: "fixture.local" }], default_id: "default" } : []),
+    ? { models: [{ id: "default", name: "Test", host: "fixture.local" }], default_id: "default" }
+    : path === "preferences" ? {revision:0,traits:[],defaults:null} : []),
   getAuthStatus: vi.fn().mockResolvedValue({ required: false }),
   getCurrentUser: vi.fn().mockResolvedValue({ id: "u1", username: "fixture" }),
   getConversations: vi.fn().mockResolvedValue([
@@ -20,6 +21,7 @@ vi.mock("./api", async (importOriginal) => ({
   getMcpPrompts: vi.fn().mockResolvedValue([]), getTasks: vi.fn().mockResolvedValue([]),
   getTaskSchedules: vi.fn().mockResolvedValue([]), streamChat: vi.fn(),
   logout: vi.fn().mockResolvedValue(undefined), uploadDocument: vi.fn(),
+  deleteConversation: vi.fn(), updateConversationTitle: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -103,4 +105,58 @@ it("opens a mobile inspector as a modal and closes it with Escape", async () => 
   fireEvent.keyDown(dialog, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "运行详情" })).toBeNull());
   expect(document.querySelector(".chat-panel")?.hasAttribute("inert")).toBe(false);
+});
+
+describe("recoverable chat actions", () => {
+  it("keeps the failure and prompt after an SSE error in a fresh conversation", async () => {
+    vi.mocked(api.streamChat).mockImplementationOnce(async (_text, _conversation, receive) => {
+      receive({event: "error", data: {message: "Model request exceeded its total time budget"}});
+    });
+    await openWorkspace();
+    fireEvent.click(screen.getByRole("button", {name:"新对话"}));
+    const input = screen.getByRole("textbox", {name:"输入消息"}) as HTMLTextAreaElement;
+    fireEvent.change(input, {target:{value:"Try this question"}});
+    fireEvent.click(screen.getByRole("button", {name:"发送消息"}));
+    const feedback = await screen.findByRole("alert");
+    expect(feedback.textContent).toContain("模型响应超时");
+    expect(input.value).toBe("Try this question");
+    expect(api.streamChat).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button",{name:"关闭提示"}));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retains a new draft and recovers the old question only when requested", async () => {
+    let reject!: (reason:Error) => void;
+    vi.mocked(api.streamChat).mockImplementationOnce(() =>
+      new Promise<void>((_,fail)=>{reject=fail;}));
+    await openWorkspace();
+    const input = screen.getByRole("textbox",{name:"输入消息"}) as HTMLTextAreaElement;
+    fireEvent.change(input,{target:{value:"original"}});
+    fireEvent.click(screen.getByRole("button",{name:"发送消息"}));
+    fireEvent.change(input,{target:{value:"next thought"}});
+    await act(async()=>reject(new Error("offline")));
+    expect(input.value).toBe("next thought");
+    fireEvent.click(await screen.findByRole("button",{name:"追加原提问"}));
+    expect(input.value).toBe("next thought\noriginal");
+    fireEvent.click(screen.getByRole("button",{name:"Second chat"}));
+    await screen.findByText("Second saved answer");
+    expect(input.value).toBe("");
+    fireEvent.click(screen.getByRole("button",{name:"First chat"}));
+    await screen.findByText("First saved answer");
+    expect(input.value).toBe("next thought\noriginal");
+  });
+
+  it("discards an upload finishing after a conversation switch",async()=>{
+    let fail!: (reason:Error)=>void;
+    vi.mocked(api.uploadDocument).mockImplementationOnce(()=>new Promise((_,reject)=>{fail=reject;}));
+    await openWorkspace();
+    const input = document.querySelector("#document-upload")!;
+    fireEvent.change(input,{target:{files:[new File(["sample"],"sample.txt")]}});
+    expect(api.uploadDocument).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button",{name:"Second chat"}));
+    await screen.findByText("Second saved answer");
+    await act(async()=>fail(new Error("late failure from previous chat")));
+    expect(screen.queryByText(/late failure/)).toBeNull();
+    expect(screen.getByText("Second saved answer")).toBeTruthy();
+  });
 });

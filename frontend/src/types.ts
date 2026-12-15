@@ -203,7 +203,7 @@ export type ToolResultData = {
 };
 
 export type StreamEvent =
-  | { event: "status"; data: { label: string; model?: string } }
+  | { event: "status"; data: { label: string; model?: string; conversation_id?: string } }
   | { event: "token"; data: { text: string } }
   | { event: "plan"; data: AgentPlanData }
   | { event: "tool_call"; data: ToolCallData }

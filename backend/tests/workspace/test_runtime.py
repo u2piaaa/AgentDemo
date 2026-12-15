@@ -465,6 +465,9 @@ async def test_provider_failure_keeps_details_out_of_sse_and_logs(ws, gateway, c
     )
     assert "event: error" in response.text
     assert "secret upstream diagnostics" not in response.text + caplog.text
+    chats = (await c.get("http://fixture/api/conversations")).json()
+    assert len(chats) == 1
+    assert chats[0]["id"] in response.text
     assert "event: done" not in response.text
     assert "event: token" not in response.text
 

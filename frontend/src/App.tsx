@@ -197,20 +197,72 @@ export function App() {
   const taskStatusRef = useRef<Record<string, string>>({});
   const streamScope = useRef(new StreamScope());
   const streamStopped = useRef(false);
+  const threadEpoch = useRef(0);
+  const attachmentRevision = useRef(0);
+  const drafts = useRef(new Map<string, string>());
+  const [feedback, setFeedback] = useState<{message: string; prompt?: string} | null>(null);
+  const [isSavingTitle, setIsSavingTitle] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [cancellingApproval, setCancellingApproval] = useState(false);
   const followLatest = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const desk = useWorkspaceState(currentUser?.id);
   const compactLayout = useMediaQuery("(max-width: 1100px)");
   const sidebarRef = useModalLayer<HTMLElement>(compactLayout && isSidebarOpen, () => setIsSidebarOpen(false));
   const inspectorRef = useModalLayer<HTMLElement>(compactLayout && isInspectorOpen, () => setIsInspectorOpen(false), ".mobile-inspector-button");
-  const deleteDialogRef = useModalLayer<HTMLDivElement>(Boolean(conversationToDelete), () => setConversationToDelete(null));
+  const deleteDialogRef = useModalLayer<HTMLDivElement>(Boolean(conversationToDelete), () => { if (!isDeleting) setConversationToDelete(null); });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     writeBrowserStorage("agentdemo-theme", theme);
   }, [theme]);
 
-  useEffect(() => () => streamScope.current.invalidate(), []);
+  useEffect(() => () => {
+    threadEpoch.current++;
+    streamScope.current.invalidate();
+  }, []);
+
+  // Unrelated async actions on a single thread may run together. Their results
+  // must not replace a different thread, even after switching away and back.
+  function currentThread() {
+    const epoch = threadEpoch.current;
+    return () => threadEpoch.current === epoch;
+  }
+
+  function leaveThread() {
+    threadEpoch.current++;
+    streamScope.current.invalidate();
+    streamStopped.current = false;
+    pendingConfirmationConversationRef.current = null;
+    setIsStreaming(false);
+    setFeedback(null);
+    setIsSavingTitle(false);
+    setIsEditingTitle(false);
+    setIsCreatingTask(false);
+    setIsCreatingSchedule(false);
+    setIsUploading(false);
+    setCancellingApproval(false);
+    setCancellingTaskIds(new Set());
+    setUpdatingScheduleIds(new Set());
+    setTaskError("");
+    setScheduleError("");
+    setUploadError("");
+    setIsScheduleComposerOpen(false);
+    setDocuments([]);
+    setTasks([]);
+    setSchedules([]);
+    setCitations([]);
+    setMessages([]);
+    setConfirmationDecisions({});
+    taskStatusRef.current = {};
+    executionTraceRef.current = {};
+    setExecutionTraces({});
+    followLatest.current = true;
+    setShowJumpToLatest(false);
+    setStatus("就绪");
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
 
   useEffect(() => {
     const area = textareaRef.current;
@@ -290,8 +342,9 @@ export function App() {
         setStatus(error instanceof Error ? error.message : "无法加载工作区");
       }
     };
+    const current = currentThread();
     getConversations().then((items) => {
-      if (!active) return;
+      if (!active || !current()) return;
       setConversations(items);
       setActiveConversationId(items[0]?.id ?? null);
       desk.setOptions(items[0] ? items[0].last_workspace ?? freshOptions() : null);
@@ -353,11 +406,12 @@ export function App() {
       return;
     }
     let active = true;
+    const revision = attachmentRevision.current;
     Promise.all([getMessages(activeConversationId), getDocuments(activeConversationId)]).then(
       ([loadedMessages, loadedDocuments]) => {
         if (!active) return;
         setMessages(loadedMessages);
-        setDocuments(loadedDocuments);
+        if (revision === attachmentRevision.current) setDocuments(loadedDocuments);
         const filteredTraces = (() => {
           const messageIds = new Set(loadedMessages.map((message) => message.id));
           return Object.fromEntries(
@@ -375,7 +429,11 @@ export function App() {
         setCitations(extractLatestCitations(loadedMessages));
       }
     ).catch((error) => {
-      if (active) setStatus(error instanceof Error ? error.message : "无法加载对话");
+      if (active) {
+        const message = error instanceof Error ? error.message : "无法加载对话";
+        setFeedback({message});
+        setStatus(message);
+      }
     });
     return () => { active = false; };
   }, [activeConversationId, isStreaming]);
@@ -500,31 +558,22 @@ export function App() {
   }
 
   function compose(options: Options, draft = input) {
-    streamScope.current.invalidate();
-    streamStopped.current = false;
-    pendingConfirmationConversationRef.current = null;
-    setIsStreaming(false);
+    leaveThread();
     setActiveConversationId(null);
-    setMessages([]);
-    setCitations([]);
-    setDocuments([]);
-    setTasks([]);
-    setSchedules([]);
-    setIsScheduleComposerOpen(false);
-    executionTraceRef.current = {};
-    setExecutionTraces({});
-    setConfirmationDecisions({});
-    setUploadError("");
-    followLatest.current = true;
-    setShowJumpToLatest(false);
     setInput(draft);
-    setStatus("就绪");
     desk.setOptions(options);
     navigate("chat");
     window.requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
+  function rememberDraft() {
+    if (!activeConversationId) return;
+    if (input.trim()) drafts.current.set(activeConversationId, input);
+    else drafts.current.delete(activeConversationId);
+  }
+
   function handleNewConversation() {
+    rememberDraft();
     const next = { ...desk.options, remember: false, semantic: false };
     if (next.scope.mode === "items" || desk.unavailable) {
       next.scope = { mode: "conversation", space_ids: [], edition: "current" };
@@ -532,23 +581,12 @@ export function App() {
     compose(desk.preferences.defaults ?? next, "");
   }
 
-  function handleSelectConversation(conversationId: string, selected?: Conversation) {
+  function handleSelectConversation(conversationId: string, selected?: Conversation, deleted = false) {
     if (conversationId !== activeConversationId) {
-      streamScope.current.invalidate();
-      streamStopped.current = false;
-      pendingConfirmationConversationRef.current = null;
-      setIsStreaming(false);
-      setMessages([]);
-      setInput("");
-      setDocuments([]);
-      setCitations([]);
-      setIsScheduleComposerOpen(false);
-      setUploadError("");
-      executionTraceRef.current = {};
-      setExecutionTraces({});
-      followLatest.current = true;
-      setShowJumpToLatest(false);
-      setStatus("就绪");
+      if (!deleted) rememberDraft();
+      leaveThread();
+      setInput(drafts.current.get(conversationId) ?? "");
+      drafts.current.delete(conversationId);
       const chat = selected ?? conversations.find(c => c.id === conversationId);
       desk.setOptions(chat?.last_workspace ?? freshOptions());
     }
@@ -564,12 +602,16 @@ export function App() {
       desk.notify("已打开独立对话，原记录保留");
     },
     async refreshChats(deleted) {
+      const current = currentThread();
       const chats = await getConversations();
+      if (!current()) return;
       setConversations(chats);
-      if (deleted === activeConversationId) {
+      if (deleted) drafts.current.delete(deleted);
+      if (deleted && deleted === activeConversationId) {
+        leaveThread();
         setActiveConversationId(null);
-        desk.setOptions(freshOptions());
-        setMessages([]);
+        setInput("");
+        desk.setOptions(null);
       }
     },
     usePreset(preset) {
@@ -659,30 +701,17 @@ export function App() {
     setAuthPassword("");
     setAuthError("");
     setConversationToDelete(null);
-    setIsScheduleComposerOpen(false);
-    setUploadError("");
+    drafts.current.clear();
+    setIsDeleting(false);
+    setDeleteError("");
+    leaveThread();
     desk.go("chat");
-    streamScope.current.invalidate();
-    streamStopped.current = false;
-    followLatest.current = true;
-    setShowJumpToLatest(false);
     clearAuthToken();
     setCurrentUser(null);
     setConversations([]);
     setActiveConversationId(null);
-    setMessages([]);
     setInput("");
-    setIsStreaming(false);
     setTools([]);
-    setDocuments([]);
-    setTasks([]);
-    setTaskError("");
-    setSchedules([]);
-    setScheduleError("");
-    setCitations([]);
-    executionTraceRef.current = {};
-    setExecutionTraces({});
-    setConfirmationDecisions({});
     setMcpServers([]);
     setMcpResources([]);
     setMcpPrompts([]);
@@ -693,30 +722,49 @@ export function App() {
   }
 
   async function handleDeleteConversation() {
-    if (!conversationToDelete) {
-      return;
-    }
+    if (!conversationToDelete || isDeleting || isStreaming) return;
     const deletedId = conversationToDelete.id;
-    await deleteConversation(deletedId);
-    setConversationToDelete(null);
-    setConversations((current) => current.filter((conversation) => conversation.id !== deletedId));
-    if (activeConversationId === deletedId) {
-      const nextConversation = conversations.find((conversation) => conversation.id !== deletedId);
-      setActiveConversationId(nextConversation?.id ?? null);
-      desk.setOptions(nextConversation?.last_workspace ?? freshOptions());
+    const current = currentThread();
+    setDeleteError("");
+    setIsDeleting(true);
+    try {
+      await deleteConversation(deletedId);
+      if (!current()) return;
+      setConversationToDelete(null);
+      drafts.current.delete(deletedId);
+      setConversations((items) => items.filter((item) => item.id !== deletedId));
+      if (activeConversationId === deletedId) {
+        const next = conversations.find((item) => item.id !== deletedId);
+        setIsDeleting(false);
+        if (next) handleSelectConversation(next.id, next, true);
+        else compose(desk.preferences.defaults ?? freshOptions(), "");
+      }
+      desk.refresh();
+    } catch (error) {
+      if (current()) setDeleteError(error instanceof Error ? error.message : "删除失败，请重试");
+    } finally {
+      if (current()) setIsDeleting(false);
     }
   }
 
   async function handleSaveTitle(event: FormEvent) {
     event.preventDefault();
-    if (!activeConversationId) return;
     const title = titleDraft.trim();
-    if (!title) return;
-    const updated = await updateConversationTitle(activeConversationId, title);
-    setConversations((current) =>
-      current.map((conversation) => (conversation.id === updated.id ? updated : conversation))
-    );
-    setIsEditingTitle(false);
+    if (!activeConversationId || isSavingTitle || !title) return;
+    const current = currentThread();
+    setIsSavingTitle(true);
+    try {
+      const updated = await updateConversationTitle(activeConversationId, title);
+      if (!current()) return;
+      setConversations((items) =>
+        items.map((item) => (item.id === updated.id ? updated : item))
+      );
+      setIsEditingTitle(false);
+    } catch (error) {
+      if (current()) desk.notify(error instanceof Error ? error.message : "修改标题失败，请重试");
+    } finally {
+      if (current()) setIsSavingTitle(false);
+    }
   }
 
   function handleCancelTitleEdit() {
@@ -728,21 +776,26 @@ export function App() {
     if (cancellingTaskIds.has(taskId)) return;
     setCancellingTaskIds((current) => new Set(current).add(taskId));
     setTaskError("");
+    const current = currentThread();
     try {
       const updated = await cancelTask(taskId);
+      if (!current()) return;
       taskStatusRef.current = { ...taskStatusRef.current, [updated.id]: updated.status };
       setTasks((current) => current.map((task) => (task.id === updated.id ? updated : task)));
       if (!isStreaming) {
         setStatus(taskStatusLabel(updated.status));
       }
     } catch (error) {
+      if (!current()) return;
       setTaskError(error instanceof Error ? error.message : "取消任务失败");
     } finally {
-      setCancellingTaskIds((current) => {
-        const next = new Set(current);
-        next.delete(taskId);
-        return next;
-      });
+      if (current()) {
+        setCancellingTaskIds((current) => {
+          const next = new Set(current);
+          next.delete(taskId);
+          return next;
+        });
+      }
     }
   }
 
@@ -752,10 +805,12 @@ export function App() {
     setIsCreatingTask(true);
     setTaskError("");
     setStatus("正在提交后台任务");
+    const current = currentThread();
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
         const conversation = await createConversation(text.slice(0, 80), desk.options);
+        if (!current()) return;
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -767,17 +822,22 @@ export function App() {
         setConfirmationDecisions({});
       }
       const task = await createAgentTask(text, conversationId, desk.options);
+      if (!current()) return;
       taskStatusRef.current = { ...taskStatusRef.current, [task.id]: task.status };
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
-      setInput("");
+      setInput(draft => draft === input ? "" : draft);
       setStatus("后台任务已排队");
       desk.notify("后台任务已排队，可在运行详情查看");
     } catch (error) {
+      if (!current()) return;
       const message = error instanceof Error ? error.message : "创建后台任务失败";
       setTaskError(message);
       setStatus(message);
+      setFeedback({message});
     } finally {
-      setIsCreatingTask(false);
+      if (current()) {
+        setIsCreatingTask(false);
+      }
     }
   }
 
@@ -789,10 +849,12 @@ export function App() {
     setIsCreatingSchedule(true);
     setScheduleError("");
     setStatus("正在创建计划");
+    const current = currentThread();
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
         const conversation = await createConversation(text.slice(0, 80), desk.options);
+        if (!current()) return;
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -811,20 +873,25 @@ export function App() {
         prompt: text,
         conversation_id: conversationId
       });
+      if (!current()) return;
       setSchedules((current) => [
         schedule,
         ...current.filter((item) => item.id !== schedule.id)
       ]);
-      setInput("");
+      setInput(draft => draft === input ? "" : draft);
       setIsScheduleComposerOpen(false);
       setStatus("计划已创建");
       desk.notify("计划已创建，可在运行详情管理");
     } catch (error) {
+      if (!current()) return;
       const message = error instanceof Error ? error.message : "创建计划失败";
       setScheduleError(message);
       setStatus(message);
+      setFeedback({message});
     } finally {
-      setIsCreatingSchedule(false);
+      if (current()) {
+        setIsCreatingSchedule(false);
+      }
     }
   }
 
@@ -832,28 +899,35 @@ export function App() {
     if (updatingScheduleIds.has(schedule.id)) return;
     setUpdatingScheduleIds((current) => new Set(current).add(schedule.id));
     setScheduleError("");
+    const current = currentThread();
     try {
       if (remove) {
         await deleteTaskSchedule(schedule.id);
+        if (!current()) return;
         setSchedules(current => current.filter(item => item.id !== schedule.id));
         setStatus("计划已删除");
         return;
       }
       const updated = await setTaskScheduleEnabled(schedule.id, !schedule.enabled);
+      if (!current()) return;
       setSchedules((current) =>
         current.map((item) => (item.id === updated.id ? updated : item))
       );
       setStatus(updated.enabled ? "计划已恢复" : "计划已暂停");
     } catch (error) {
+      if (!current()) return;
       const message = error instanceof Error ? error.message : "更新计划失败";
       setScheduleError(message);
       setStatus(message);
+      setFeedback({message});
     } finally {
-      setUpdatingScheduleIds((current) => {
-        const next = new Set(current);
-        next.delete(schedule.id);
-        return next;
-      });
+      if (current()) {
+        setUpdatingScheduleIds((current) => {
+          const next = new Set(current);
+          next.delete(schedule.id);
+          return next;
+        });
+      }
     }
   }
 
@@ -861,37 +935,53 @@ export function App() {
     if (updatingScheduleIds.has(schedule.id)) return;
     setUpdatingScheduleIds((current) => new Set(current).add(schedule.id));
     setScheduleError("");
+    const current = currentThread();
     try {
       const task = await runTaskScheduleNow(schedule.id);
+      if (!current()) return;
       taskStatusRef.current = { ...taskStatusRef.current, [task.id]: task.status };
       setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
       setStatus("计划任务已排队");
     } catch (error) {
+      if (!current()) return;
       const message = error instanceof Error ? error.message : "运行计划失败";
       setScheduleError(message);
       setStatus(message);
+      setFeedback({message});
     } finally {
-      setUpdatingScheduleIds((current) => {
-        const next = new Set(current);
-        next.delete(schedule.id);
-        return next;
-      });
+      if (current()) {
+        setUpdatingScheduleIds((current) => {
+          const next = new Set(current);
+          next.delete(schedule.id);
+          return next;
+        });
+      }
     }
   }
 
   async function handleCancelTool(tool: ToolTrace) {
-    if (!activeConversationId || !tool.approval_id || isStreaming) return;
+    if (!activeConversationId || !tool.approval_id || isStreaming || cancellingApproval) return;
+    setCancellingApproval(true);
+    setFeedback(null);
+    const current = currentThread();
     try {
       await cancelToolApproval(activeConversationId, tool.approval_id);
+      if (!current()) return;
       pendingConfirmationConversationRef.current = null;
       setConfirmationDecisions((current) => ({ ...current, [tool.id]: "cancelled" }));
       const loaded = await getMessages(activeConversationId);
+      if (!current()) return;
       setMessages(loaded);
       executionTraceRef.current = {};
       setExecutionTraces({});
       setStatus("已取消工具审批");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "取消工具审批失败");
+      if (!current()) return;
+      const message = error instanceof Error ? error.message : "取消工具审批失败";
+      setFeedback({message});
+      setStatus(message);
+    } finally {
+      if (current()) setCancellingApproval(false);
     }
   }
 
@@ -906,13 +996,14 @@ export function App() {
   }
 
   async function handleConfirmTool(assistantSourceId: string, tool: ToolTrace) {
-    if (!activeConversationId || isStreaming) return;
+    if (!activeConversationId || isStreaming || cancellingApproval) return;
     const originalMessage = findPreviousUserMessage(assistantSourceId);
     if (!originalMessage) {
-      setStatus("原始提问已不可用，无法继续审批。");
+      setFeedback({message:"原始提问已不可用，无法继续审批。"});
       return;
     }
 
+    setFeedback(null);
     const run = streamScope.current.begin();
     streamStopped.current = false;
     followLatest.current = true;
@@ -943,17 +1034,11 @@ export function App() {
       );
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
-      streamStopped.current = run.signal.aborted;
-      const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? error.message : "继续执行工具失败";
-      setStatus(message);
-      updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: message }));
-      setMessages((current) =>
-        current.map((item) =>
-          item.id === assistantMessageId && !item.content
-            ? { ...item, content: run.signal.aborted ? message : `请求失败 · ${message}` }
-            : item
-        )
-      );
+      // A rejected claim may still be pending. A consumed one must never be replayed.
+      // Reload the persisted state, keeping a failure notice outside the message list.
+      const reason = run.signal.aborted ? "已停止等待" : error instanceof Error ? displayLabel(error.message) : "继续执行工具失败";
+      setFeedback({message: `${reason} 请核对工具历史和审批状态。`});
+      setStatus(reason);
     } finally {
       if (streamScope.current.isCurrent(run.version)) setIsStreaming(false);
     }
@@ -962,6 +1047,9 @@ export function App() {
   function handleRuntimeEvent(assistantMessageId: string, event: StreamEvent, version: number) {
     if (!streamScope.current.isCurrent(version)) return;
     if (event.event === "status") {
+      if (!activeConversationId && event.data.label === "save_user_message" && event.data.conversation_id) {
+        setActiveConversationId(event.data.conversation_id);
+      }
       const label = runtimeStatusLabel(event.data.label, event.data.model);
       setStatus(label);
       updateExecutionTrace(assistantMessageId, (trace) => ({
@@ -1006,8 +1094,7 @@ export function App() {
       }));
     }
     if (event.event === "error") {
-      setStatus(displayLabel(event.data.message));
-      updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: event.data.message }));
+      throw new Error(displayLabel(event.data.message));
     }
     if (event.event === "token") {
       setMessages((current) =>
@@ -1069,7 +1156,8 @@ export function App() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const text = input.trim();
-    if (!text || isStreaming || !desk.catalog || desk.unavailable || isUploading || isCreatingSchedule || isCreatingTask) return;
+    if (!text || isStreaming || cancellingApproval || !desk.catalog || desk.unavailable || isUploading || isCreatingSchedule || isCreatingTask) return;
+    setFeedback(null);
     const run = streamScope.current.begin();
     streamStopped.current = false;
     followLatest.current = true;
@@ -1094,16 +1182,18 @@ export function App() {
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
       streamStopped.current = run.signal.aborted;
-      const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? error.message : "请求失败";
+      const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? displayLabel(error.message) : "请求失败";
       setStatus(message);
+      setFeedback({message, prompt:text});
+      void getConversations().then(items=>{
+        if (streamScope.current.isCurrent(run.version)) setConversations(items);
+      }).catch(() => undefined);
+      if (!run.signal.aborted) setInput(draft => draft || text);
       updateExecutionTrace(assistantMessageId, (trace) => ({ ...trace, error: message }));
-      setMessages((current) =>
-        current.map((item) =>
-          item.id === assistantMessageId && !item.content
-            ? { ...item, content: run.signal.aborted ? message : `请求失败 · ${message}` }
-            : item
-        )
-      );
+      if (run.signal.aborted) {
+        setMessages(current => current.map(item => item.id === assistantMessageId && !item.content
+          ? {...item, content: message} : item));
+      }
     } finally {
       if (streamScope.current.isCurrent(run.version)) setIsStreaming(false);
     }
@@ -1131,10 +1221,12 @@ export function App() {
     setIsUploading(true);
     setUploadError("");
     setUploadStatus(`正在导入 ${file.name}…`);
+    const current = currentThread();
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
         const conversation = await createConversation(`附件 · ${file.name}`.slice(0, 180), desk.options);
+        if (!current()) return;
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -1146,15 +1238,20 @@ export function App() {
         setConfirmationDecisions({});
       }
       const document = await uploadDocument(file, conversationId, desk.options.semantic);
-      setDocuments((current) => [document, ...current]);
+      if (!current()) return;
+      attachmentRevision.current++;
+      setDocuments((current) => [document, ...current.filter(item => item.id !== document.id)]);
       setUploadStatus(`${document.title} 已就绪`);
       setStatus("附件已就绪");
     } catch (error) {
+      if (!current()) return;
       setUploadError(error instanceof Error ? error.message : "附件上传失败");
     } finally {
-      setIsUploading(false);
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
+      if (current()) {
+        setIsUploading(false);
+        if (fileInputRef.current) {
+          fileInputRef.current.value = "";
+        }
       }
     }
   }
@@ -1244,14 +1341,14 @@ export function App() {
                 <button
                   className="secondary-action compact"
                   type="button"
-                  disabled={isStreaming || !tool.approval_id}
+                  disabled={isStreaming || cancellingApproval || !tool.approval_id}
                   onClick={() => void handleConfirmTool(messageId, tool)}
                 >
                   <Check size={15} aria-hidden="true" />
                   确认执行
                 </button>
                 <button className="danger-action compact" type="button"
-                  disabled={isStreaming || !tool.approval_id}
+                  disabled={isStreaming || cancellingApproval || !tool.approval_id}
                   onClick={() => void handleCancelTool(tool)}>
                   <X size={15} aria-hidden="true" />
                   取消
@@ -1432,7 +1529,7 @@ export function App() {
                 type="button"
                 aria-label={`删除 ${conversation.title}`}
                 title="删除对话"
-                onClick={() => setConversationToDelete(conversation)}
+                onClick={() => { setDeleteError(""); setConversationToDelete(conversation); }}
                 disabled={isStreaming}
               >
                 <Trash2 size={16} aria-hidden="true" />
@@ -1476,11 +1573,12 @@ export function App() {
                 <input
                   aria-label="对话标题"
                   value={titleDraft}
+                  disabled={isSavingTitle}
                   onChange={(event) => setTitleDraft(event.target.value)}
                   maxLength={200}
                   autoFocus
                 />
-                <button className="icon-button" aria-label="保存标题" title="保存标题">
+                <button disabled={isSavingTitle || !titleDraft.trim()} className="icon-button" aria-label="保存标题" title="保存标题">
                   <Check size={18} aria-hidden="true" />
                 </button>
                 <button
@@ -1488,6 +1586,7 @@ export function App() {
                   type="button"
                   aria-label="取消编辑"
                   title="取消编辑"
+                  disabled={isSavingTitle}
                   onClick={handleCancelTitleEdit}
                 >
                   <X size={18} aria-hidden="true" />
@@ -1577,6 +1676,14 @@ export function App() {
               setShowJumpToLatest(false);
             }}><ArrowDown size={16} /> 回到底部</button>}
             {isStreaming && <div className="stream-status" role="status"><Loader2 className="spin" size={14} />{status}</div>}
+            {feedback && <div className="chat-feedback" role="alert">
+              <span>{feedback.message}</span>
+              {feedback.prompt && feedback.prompt !== input.trim() && <button type="button" className="text-link"
+                onClick={()=>{setInput(draft => draft ? draft+"\n"+feedback.prompt : feedback.prompt!); setFeedback(null); textareaRef.current?.focus();}}>
+                {input.trim() ? "追加原提问" : "恢复提问"}
+              </button>}
+              <button className="icon-button" aria-label="关闭提示" onClick={()=>setFeedback(null)}><X size={15}/></button>
+            </div>}
             <form className="composer" onSubmit={handleSubmit}>
               <label className="sr-only" htmlFor="chat-input">输入消息</label>
               <div className="composer-input-shell">
@@ -1603,13 +1710,13 @@ export function App() {
                   accept=".txt,.md,.pdf,.docx,text/plain,text/markdown,application/pdf"
                   onChange={(event) => handleUploadDocument(event.target.files?.[0])}/>
                 <ChatControls bound={!!messages.length || !!activeConversation?.memory_scope}
-                  busy={isStreaming || isUploading || isCreatingSchedule || isCreatingTask} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
+                  busy={cancellingApproval || isStreaming || isUploading || isCreatingSchedule || isCreatingTask} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
                   attach={() => fileInputRef.current?.click()} schedule={() => setIsScheduleComposerOpen(current => !current)}
                   background={() => void handleCreateBackgroundTask()}/>
                 <div className="composer-actions">
                   {isStreaming ? <button className="send-button stop-button" type="button" aria-label="停止生成"
                     title="停止生成" onClick={() => streamScope.current.stop()}><Square size={17} fill="currentColor" /></button>
-                    : <button className="send-button" aria-label="发送消息" title="发送消息" disabled={isCreatingTask || isCreatingSchedule || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
+                    : <button className="send-button" aria-label="发送消息" title="发送消息" disabled={cancellingApproval || isCreatingTask || isCreatingSchedule || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
                       <ArrowUp size={21} aria-hidden="true" />
                     </button>}
                 </div>
@@ -1899,11 +2006,12 @@ export function App() {
           >
             <h3 id="delete-conversation-title">确定删除这条对话？</h3>
             <p>将同时删除「{conversationToDelete.title}」的消息、附件、片段和定时计划，并停止关联任务。独立副本和运行审计会保留。</p>
+            {deleteError && <p className="inline-error" role="alert">{deleteError}</p>}
             <div className="confirm-actions">
-              <button className="icon-button text-button" onClick={() => setConversationToDelete(null)}>
+              <button className="icon-button text-button" disabled={isDeleting} onClick={() => setConversationToDelete(null)}>
                 取消
               </button>
-              <button className="danger-action" onClick={handleDeleteConversation}>
+              <button className="danger-action" disabled={isDeleting} onClick={handleDeleteConversation}>
                 <Trash2 size={16} aria-hidden="true" />
                 确认删除
               </button>

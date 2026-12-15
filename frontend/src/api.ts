@@ -472,7 +472,11 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
   if (eventName === "status" && isRecord(data) && typeof data.label === "string") {
-    return [{ event: "status", data: { label: data.label, model: stringOrUndefined(data.model) } }];
+    return [{ event: "status", data: {
+      label: data.label,
+      model: stringOrUndefined(data.model),
+      ...(typeof data.conversation_id === "string" ? {conversation_id: data.conversation_id} : {})
+    } }];
   }
   if (eventName === "token" && isRecord(data) && typeof data.text === "string") {
     return [{ event: "token", data: { text: data.text } }];
