@@ -13,6 +13,8 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.task import Task
 from app.models.tool import ToolCall
 from app.services.tool_approvals import ToolApprovalStore
+from app.services.workspace_turn import bind_scope
+from app.workspace_schemas import WorkspaceOptions
 from app.schemas import (
     ChatRequest,
     ConversationCreate,
@@ -110,6 +112,7 @@ async def chat_stream(
     current_user: CurrentUser,
     session: AsyncSession = Depends(get_session),
 ) -> EventSourceResponse:
+    conversation = None
     if payload.conversation_id is not None:
         conversation = await get_owned_conversation(session, payload.conversation_id, current_user.id)
         if conversation is None:
@@ -123,6 +126,23 @@ async def chat_stream(
         plugin_registry=request.app.state.tool_registry,
         user_id=current_user.id,
     )
+    if payload.workspace is not None or (
+        payload.conversation_id and getattr(conversation, "memory_scope", None)
+    ):
+        if payload.conversation_id:
+            conversation = await session.scalar(
+                select(Conversation).where(Conversation.id == payload.conversation_id,
+                                           Conversation.user_id == current_user.id)
+                .with_for_update().execution_options(populate_existing=True)
+            )
+            if conversation is None:
+                raise HTTPException(404, "Conversation not found")
+        options = payload.workspace or WorkspaceOptions.model_validate(
+            conversation.last_workspace or {"scope": conversation.memory_scope}
+        )
+        await runtime.prepare_workspace(options)
+        if payload.conversation_id:
+            await bind_scope(session, conversation, runtime.turn)
     return EventSourceResponse(runtime.stream(payload))
 
 

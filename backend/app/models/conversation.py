@@ -26,6 +26,10 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         return (self.metadata_ or {}).get("memory_scope")
 
     @property
+    def last_workspace(self) -> dict | None:
+        return (self.metadata_ or {}).get("last_workspace")
+
+    @property
     def fork_from(self) -> str | None:
         return (self.metadata_ or {}).get("fork_from")
 

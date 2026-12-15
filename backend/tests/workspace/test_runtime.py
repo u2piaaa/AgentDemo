@@ -1,0 +1,246 @@
+import asyncio
+import json
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.models import Message, MemorySummary
+from app.services.model_gateway import ModelGateway
+from app.services.plugin_registry import PluginManifest, RegisteredTool, PluginRegistry
+
+pytestmark = pytest.mark.integration
+CHAT = "http://fixture/api/conversations/chat/"
+
+
+def sse(response):
+    assert response.status_code == 200, response.text
+    pairs = [
+        (chunk.split("event: ")[-1].splitlines()[0], json.loads(chunk.split("data: ")[1]))
+        for chunk in response.text.replace("\r\n", "\n").split("\n\n")
+        if "data: " in chunk
+    ]
+    assert pairs[-1][0] == "done", pairs[-1]
+    return pairs, pairs[-1][1]
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "llm_api_key_required", False)
+    monkeypatch.setattr(settings, "llm_chat_model", "fast")
+    monkeypatch.setattr(settings, "llm_extra_models", ["slow", "down"])
+    monkeypatch.setattr(settings, "llm_base_url", "http://user:private@test.local/v1?secret=1")
+    collected = []
+
+    async def reply(self, model_name, prompt, context, history):
+        collected.append((model_name, self._build_messages(prompt, context, history)))
+        await asyncio.sleep(0.005)
+        if model_name == "down":
+            raise RuntimeError("secret upstream diagnostics")
+        yield f"answer {model_name} <invoke name='test'>private</invoke>"
+
+    monkeypatch.setattr(ModelGateway, "stream_reply", reply)
+    return collected
+
+
+async def seed(client):
+    ids = []
+    for name, unique in [("湖面", "KK-113"), ("海面", "LL-992")]:
+        sid = (await client.post("spaces", json={"name": name})).json()["id"]
+        response = await client.post(
+            "items",
+            json={
+                "title": name,
+                "content": "项目验收日期 " + unique,
+                "space_ids": [sid],
+            },
+        )
+        assert response.status_code == 201
+        ids.append(sid)
+    return ids
+
+
+async def test_scope_at_model_boundary_and_no_implicit_widening(ws, gateway):
+    c = ws.client
+    a, b = await seed(c)
+    persona = (
+        await c.post(
+            "presets",
+            json={
+                "name": "Reviewer",
+                "kind": "persona",
+                "instructions": "Use paragraphs",
+                "traits": [
+                    {"label": "short sentences"},
+                    {"label": "private trait", "enabled": False},
+                ],
+            },
+        )
+    ).json()
+    opts = {"scope": {"mode": "spaces", "space_ids": [a]}, "persona_id": persona["id"]}
+    payload = {"message": "项目验收日期", "workspace": opts}
+    events, done = sse(await c.post(CHAT + "stream", json=payload))
+    assert [v["title"] for v in done["citations"]] == ["湖面"]
+    assert done["workspace"]["persona"] == "Reviewer"
+    assert done["workspace"]["spaces"][0]["id"] == a
+    actual = str(gateway[0])
+    assert "KK-113" in actual and "LL-992" not in actual
+    assert (
+        "Use paragraphs" in actual and "short sentences" in actual and "private trait" not in actual
+    )
+    assert "invoke" not in str(events)
+    cid = done["conversation_id"]
+    payload["conversation_id"] = cid
+    opts["scope"]["space_ids"] = [b]
+    assert (await c.post(CHAT + "stream", json=payload)).status_code == 409
+    # Older clients inherit the bound scope instead of falling through to the whole library.
+    sse(await c.post(CHAT + "stream", json={"conversation_id": cid, "message": "项目验收日期"}))
+    assert "LL-992" not in str(gateway[-1])
+    opts["scope"]["space_ids"] = [a, b]
+    payload.pop("conversation_id")
+    _, both = sse(await c.post(CHAT + "stream", json=payload))
+    assert len(both["citations"]) == 2
+    ws.uid = ws.other
+    assert (await c.post(CHAT + "stream", json=payload)).status_code == 404
+    assert len(gateway) == 3
+
+
+async def test_stateless_bypasses_optional_context_and_tools(ws, gateway, monkeypatch):
+    c = ws.client
+    await seed(c)
+    opts = {"scope": {"mode": "none"}}
+    _, first = sse(await c.post(CHAT + "stream", json={"workspace": opts, "message": "secret-879"}))
+    cid = first["conversation_id"]
+    async with ws.sessions() as db:
+        db.add(MemorySummary(conversation_id=UUID(cid), summary="not for the model"))
+        await db.commit()
+
+    async def forbidden(*args, **kwargs):
+        raise AssertionError("no retrieval, tool planning or compaction permitted")
+
+    for name in (
+        "_load_recent_history",
+        "_load_active_memory_summaries",
+        "_retrieve_context",
+        "_load_mcp_resources_for_context",
+        "_plan_next_step",
+        "_maybe_update_memory_summary",
+    ):
+        monkeypatch.setattr("app.agent.runtime.AgentRuntime." + name, forbidden)
+    prompt = "Read README.md and find the project date in my files"
+    events, done = sse(
+        await c.post(
+            CHAT + "stream", json={"conversation_id": cid, "workspace": opts, "message": prompt}
+        )
+    )
+    assert gateway[-1][1][1:] == [{"role": "user", "content": prompt}]
+    assert not done["citations"] and not done["tool_calls"] and not done["mcp_resources"]
+    assert done["workspace"]["history_count"] == 0
+    assert "retrieving_context" not in str(events)
+    for bad in ({"persona_id": str(uuid4())}, {"semantic": True}, {"scope": {"mode": "spaces"}}):
+        response = await c.post(
+            CHAT + "stream", json={"message": prompt, "workspace": {**opts, **bad}}
+        )
+        assert response.status_code == 422
+
+
+async def test_comparison_partial_failure_and_persistence(ws, gateway):
+    c = ws.client
+    models = await c.get("models")
+    assert "secret" not in models.text and "private" not in models.text
+    choices = {m["name"]: m["id"] for m in models.json()["models"]}
+    ids = [choices[k] for k in ("down", "fast", "slow")]
+    response = await c.post(
+        CHAT + "stream", json={"workspace": {"model_ids": ids}, "message": "hi"}
+    )
+    events, done = sse(response)
+    assert len(gateway) == 3 and all(msgs == gateway[0][1] for _, msgs in gateway)
+    assert "invoke" not in response.text and "secret upstream" not in response.text
+    assert done["answers"][0]["error"] and done["answers"][1]["primary"]
+    assert done["model_route"]["model_name"] == "fast"
+    assert [name for name, _ in events].count("token") == 1
+    async with ws.sessions() as db:
+        messages = list(
+            await db.scalars(
+                select(Message)
+                .where(Message.conversation_id == UUID(done["conversation_id"]))
+                .order_by(Message.created_at)
+            )
+        )
+        assert len(messages) == 2 and messages[1].metadata_["answers"] == done["answers"]
+        assert "answer fast" in messages[1].content and "slow" not in messages[1].content
+    for ids in (["bad"], ["default", "default"], ["local", "default"], ["default"] * 4):
+        assert (
+            await c.post(CHAT + "stream", json={"message": "hi", "workspace": {"model_ids": ids}})
+        ).status_code == 422
+
+
+async def test_local_path_retrieves_without_model_calls(ws, gateway):
+    c = ws.client
+    a, _ = await seed(c)
+    opts = {"scope": {"mode": "spaces", "space_ids": [a]}, "model_ids": ["local"]}
+    events, done = sse(
+        await c.post(CHAT + "stream", json={"message": "项目验收日期", "workspace": opts})
+    )
+    assert "KK-113" in str(events) and "LL-992" not in str(events) and gateway == []
+    assert done["model_route"]["provider"] == "extractive" and done["citations"]
+    opts["scope"] = {"mode": "none"}
+    events, _ = sse(
+        await c.post(CHAT + "stream", json={"message": "项目验收日期", "workspace": opts})
+    )
+    assert "KK-113" not in str(events) and gateway == []
+
+
+async def test_confirm_once_restores_original_routes_and_rejects_stale_scope(ws, gateway):
+    c = ws.client
+    a, _ = await seed(c)
+    calls = []
+
+    def read(path):
+        calls.append(path)
+        return {"path": path, "content": "synthetic", "chars": 9}
+
+    manifest = PluginManifest(
+        name="read_file",
+        description="Read file",
+        permission="filesystem_read",
+        requires_confirmation=True,
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+        entrypoint="tool.py:run",
+    )
+    tool = RegisteredTool(manifest=manifest, handler=read, base_dir=Path("."))
+    registry = PluginRegistry(Path("."))
+    registry.get = lambda name: tool if name == "read_file" else None
+    registry.list_tools = lambda: [tool]
+    ws.app.state.tool_registry = registry
+    ids = [m["id"] for m in (await c.get("models")).json()["models"][:2]]
+    opts = {"scope": {"mode": "spaces", "space_ids": [a]}, "model_ids": ids}
+    data = {"message": "Read README.md", "workspace": opts}
+
+    async def prepare():
+        _, blocked = sse(await c.post(CHAT + "stream", json=data))
+        return {
+            "conversation_id": blocked["conversation_id"],
+            "message": data["message"],
+            "approval_id": blocked["tool_calls"][-1]["approval_id"],
+            "arguments": {"path": "README.md"},
+            "tool_name": "read_file",
+        }
+
+    confirmation = await prepare()
+    assert not calls and not gateway
+    _, done = sse(await c.post(CHAT + "confirm/stream", json=confirmation))
+    assert len(calls) == 1 and len(done["answers"]) == 2
+    assert done["workspace"]["spaces"][0]["id"] == a
+    assert (await c.post(CHAT + "confirm/stream", json=confirmation)).status_code == 409
+    other = await prepare()
+    await c.put(f"spaces/{a}", json={"name": "modified"})
+    assert (await c.post(CHAT + "confirm/stream", json=other)).status_code == 409
+    assert len(calls) == 1

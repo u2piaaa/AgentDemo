@@ -14,6 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.conversation import Conversation, Message
+from app.core.config import get_settings
+from app.services.workspace_turn import validate_pending_workspace
 from app.schemas import AgentExecutionState, ToolConfirmationRequest
 
 
@@ -38,6 +40,7 @@ class ToolApprovalStore:
             metadata_={
                 "tool_calls": deepcopy(state.tool_calls), "trace_id": state.trace_id,
                 "model_route": asdict(route), "citations": state.citations,
+                **({"workspace": deepcopy(state.workspace)} if state.workspace else {}),
                 "continuation": {
                     "citations": state.citations, "mcp_resources": state.mcp_resources,
                     "mcp_prompts": state.mcp_prompts,
@@ -98,6 +101,8 @@ class ToolApprovalStore:
         )):
             raise HTTPException(status_code=409, detail="Confirmation does not match the stored tool plan")
         await self._require_pending(message)
+        if message.metadata_.get("workspace"):
+            await validate_pending_workspace(self.session, user_id, get_settings(), message.metadata_)
         await self.finish(message, "approved")
         return message
 

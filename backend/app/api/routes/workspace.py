@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes.auth import CurrentUser
+from app.core.config import get_settings
+from app.services.workspace_turn import model_catalog
 from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreset
 from app.models.base import utc_now
@@ -33,6 +35,11 @@ from app.workspace_schemas import (
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 DB = Annotated[AsyncSession, Depends(get_session)]
+
+
+@router.get("/models")
+async def available_models(user: CurrentUser):
+    return model_catalog(get_settings())
 
 
 @router.get("/spaces", response_model=list[SpaceView])

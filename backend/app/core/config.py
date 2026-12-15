@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     llm_api_key_required: bool = True
     llm_base_url: str = "https://api.deepseek.com"
     llm_chat_model: str = "deepseek-v4-pro"
+    llm_extra_models: list[str] = Field(default_factory=list, max_length=24)
     tool_timeout_seconds: int = 30
     max_tool_output_chars: int = 8000
     llm_request_timeout_seconds: float = Field(default=120, gt=0, le=3600)

@@ -164,3 +164,23 @@ class ItemDetail(BaseModel):
     content: str
     version: int
     versions: list[VersionView]
+
+
+class WorkspaceOptions(StrictInput):
+    scope: MemoryScope = Field(default_factory=MemoryScope)
+    persona_id: UUID | None = None
+    model_ids: list[Name] = Field(default_factory=list, max_length=3)
+    effort: Literal["low", "medium", "high"] | None = None
+    semantic: bool = False
+
+    @model_validator(mode="after")
+    def compatible(self):
+        if self.scope.mode == "none" and (self.persona_id or self.semantic):
+            raise ValueError("无记忆模式不能启用画像或资料检索")
+        if len(set(self.model_ids)) != len(self.model_ids):
+            raise ValueError("不能重复选择同一模型")
+        if "local" in self.model_ids and (
+            len(self.model_ids) > 1 or self.persona_id or self.effort or self.semantic
+        ):
+            raise ValueError("本地摘录只使用本地文本检索")
+        return self

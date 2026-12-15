@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.models.task import TASK_STATUSES
+from app.workspace_schemas import WorkspaceOptions
 
 
 USERNAME_PATTERN = r"^[A-Za-z0-9_][A-Za-z0-9_.-]{2,39}$"
@@ -60,10 +61,12 @@ class ConversationRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     memory_scope: dict | None = None
+    last_workspace: WorkspaceOptions | None = None
     fork_from: str | None = None
 
 
 class ChatRequest(BaseModel):
+    workspace: WorkspaceOptions | None = None
     conversation_id: UUID | None = None
     message: str = Field(min_length=1)
     task_type: str = "conversation"
@@ -101,6 +104,8 @@ class AgentToolPlan(BaseModel):
 
 
 class AgentExecutionState(BaseModel):
+    workspace: dict[str, Any] | None = None
+    answers: list[dict[str, Any]] = Field(default_factory=list)
     user_id: UUID | None = None
     task_id: UUID | None = None
     conversation_id: UUID | None = None

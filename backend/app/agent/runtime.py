@@ -41,6 +41,8 @@ from app.services.rag import Citation, RagService
 from app.services.tool_executor import ToolExecutor
 from app.services.task_lease import block_replay, lock_task_lease
 from app.services.tool_approvals import ToolApprovalStore
+from app.services.workspace_turn import WorkspaceTurn, bind_scope, resolve_turn
+from app.workspace_schemas import WorkspaceOptions
 
 logger = logging.getLogger(__name__)
 
@@ -190,8 +192,20 @@ class AgentRuntime(AgentResponsePolicy):
         self.max_tool_rounds = max(max_tool_rounds, 0)
         self.settings = get_settings()
         self.approvals = approval_store or ToolApprovalStore(session)
+        self.turn: WorkspaceTurn | None = None
+
+    async def prepare_workspace(self, options: WorkspaceOptions, previous: dict | None = None):
+        if self.user_id is None:
+            raise ValueError("A personal workspace requires a signed-in owner")
+        self.turn = await resolve_turn(self.session, self.user_id, self.settings, options, previous)
+        self.model_gateway = self.turn.gateways[0]
+        self.rag = RagService(
+            self.session, user_id=self.user_id, scope=options.scope, offline=not options.semantic
+        )
 
     async def stream(self, request: ChatRequest) -> AsyncIterator[dict[str, str]]:
+        if request.workspace and not self.turn:
+            await self.prepare_workspace(request.workspace)
         trace_id = uuid4().hex
         state: AgentGraphState = {
             "user_id": self.user_id,
@@ -230,6 +244,9 @@ class AgentRuntime(AgentResponsePolicy):
         approval = approval or await self.approvals.claim(self.user_id, request)
         stored = approval.metadata_["approval"]
         continuation = approval.metadata_.get("continuation", {})
+        workspace = approval.metadata_.get("workspace")
+        if workspace:
+            await self.prepare_workspace(WorkspaceOptions.model_validate(workspace["options"]), workspace)
         request = request.model_copy(update={
             "message": stored["message"], "tool_name": stored["tool_name"],
             "arguments": stored["arguments"], "task_type": stored["task_type"],
@@ -255,6 +272,7 @@ class AgentRuntime(AgentResponsePolicy):
             "tool_rounds": 0,
             "max_tool_rounds": self.max_tool_rounds,
             "save_user_message": False,
+            "workspace": workspace,
             "confirmed_tool_name": request.tool_name,
             "confirmed_arguments": request.arguments,
             "confirmed_reason": request.reason,
@@ -318,13 +336,23 @@ class AgentRuntime(AgentResponsePolicy):
         return {"configurable": {"thread_id": str(conversation_id)}}
 
     async def _ensure_conversation_from_state(self, state: AgentGraphState) -> Conversation:
-        return await self._ensure_conversation(
+        conversation = await self._ensure_conversation(
             ChatRequest(
                 conversation_id=state.get("conversation_id"),
                 message=state["message"],
                 task_type=state.get("task_type", "conversation"),
             )
         )
+        if (conversation.metadata_ or {}).get("import_digest"):
+            raise ValueError("归档只能通过独立副本继续")
+        if not self.turn and conversation.memory_scope:
+            # Workers and older callers inherit the bound scope too.
+            await self.prepare_workspace(WorkspaceOptions.model_validate(
+                conversation.last_workspace or {"scope": conversation.memory_scope}
+            ))
+        if self.turn:
+            await bind_scope(self.session, conversation, self.turn)
+        return conversation
 
     async def _retrieve_context(
         self, message: str, conversation_id: UUID | None
@@ -339,6 +367,31 @@ class AgentRuntime(AgentResponsePolicy):
             state.message, state.history, self._answer_context(state),
             self.settings.agent_context_max_chars,
         )
+        if self.turn:
+            self.turn.snapshot["history_count"] = len(history)
+            state.workspace = self.turn.snapshot
+            # Record only evidence that actually fit, including stable source numbering.
+            kept = []
+            for idx, item in enumerate(state.citations, start=1):
+                prefix = f"Knowledge source {idx}: "
+                formatted = next((text for text in context if text.startswith(prefix)), None)
+                if formatted and "\nContent:\n" in formatted:
+                    kept.append({**item, "source_number": idx,
+                                 "content": formatted.split("\nContent:\n", 1)[1]})
+            state.citations = kept
+            if self.turn.local:
+                answer = self.turn.local_answer(kept, history)
+                state.final_answer = self._sanitize_model_answer(answer, state)
+                yield state.final_answer
+                return
+            if len(self.turn.gateways) > 1:
+                answer, state.answers, route = await self.turn.compare(
+                    state.message, context, history, lambda text: self._sanitize_model_answer(text, state)
+                )
+                state.workspace["primary_model"] = asdict(route)
+                state.final_answer = answer
+                yield answer
+                return
         async for token in self.model_gateway.stream_reply(
             model_name=model_name,
             prompt=state.message,
@@ -352,9 +405,11 @@ class AgentRuntime(AgentResponsePolicy):
             yield state.final_answer
 
     def _answer_context(self, state: AgentExecutionState) -> list[str]:
+        if self.turn and self.turn.stateless:
+            return []
         context = [f"Memory summary:\n{summary}" for summary in state.memory_summaries]
         tool_context = self._available_tools_context()
-        if tool_context and self._requests_tool_inventory(state.message.lower()):
+        if tool_context and (not self.turn or self.turn.tools) and self._requests_tool_inventory(state.message.lower()):
             context.append(tool_context)
         context.extend(
             self._format_citation_context(item, index)
@@ -380,6 +435,8 @@ class AgentRuntime(AgentResponsePolicy):
         retrieval_method = str(citation.get("retrieval_method") or "unknown").strip()
         score = citation.get("score")
         lines = [f"Knowledge source {index}: {title}"]
+        if (citation.get("metadata") or {}).get("version"):
+            lines.append(f"Document version: {citation['metadata']['version']}")
         if citation.get("chunk_index") is not None:
             lines.append(f"Chunk: {int(citation['chunk_index']) + 1}")
         section_context = (citation.get("metadata") or {}).get("retrieval_context")
@@ -432,6 +489,7 @@ class AgentRuntime(AgentResponsePolicy):
                 "trace_id": state.trace_id,
                 "model_route": asdict(route),
                 "context_budget": state.context_budget,
+                **({"workspace": state.workspace, "answers": state.answers} if state.workspace else {}),
                 "resolves_approval_id": str(state.approval_id) if state.approval_id else None,
             },
             model_name=route.model_name,
@@ -1498,6 +1556,8 @@ class AgentRuntime(AgentResponsePolicy):
                 return
             if role == "assistant":
                 block_replay(task, "Assistant answer saved")
+        if self.turn and role == "user":
+            metadata = {**(metadata or {}), "workspace": self.turn.snapshot}
         self.session.add(
             Message(
                 conversation_id=conversation_id,

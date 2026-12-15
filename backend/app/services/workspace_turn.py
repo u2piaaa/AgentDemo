@@ -1,0 +1,271 @@
+"""Resolve a request's permitted data sources and server-side model routes once."""
+
+import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import Settings
+from app.models import Conversation, Message, WorkspacePreset, KnowledgeDocument
+from app.services.rag import RagService
+from app.services.library import owned, require_spaces
+from app.services.model_gateway import ModelGateway, ModelRoute
+from app.workspace_schemas import MemoryScope, WorkspaceOptions
+
+
+@dataclass
+class ModelTarget:
+    key: str
+    name: str
+    provider: str
+    host: str
+    settings: Settings
+
+    def describe(self):
+        return {"id": self.key, "name": self.name, "provider": self.provider, "host": self.host}
+
+
+def hostname(url: str):
+    return urlsplit(url).hostname or ""
+
+
+def targets(settings: Settings) -> dict[str, ModelTarget]:
+    """Browser requests select an ID only. Never accept an endpoint or key here."""
+    result = {}
+    if (
+        settings.llm_api_key
+        or not settings.llm_api_key_required
+        or (settings.llm_provider == "deepseek" and settings.deepseek_api_key)
+    ):
+        for idx, name in enumerate([settings.llm_chat_model, *settings.llm_extra_models]):
+            name = name.strip()
+            if not name or len(name) > 120 or any(r.name == name for r in result.values()):
+                continue
+            key = "default" if idx == 0 else "extra-" + sha256(name.encode()).hexdigest()[:16]
+            result[key] = ModelTarget(
+                key,
+                name,
+                settings.llm_provider,
+                hostname(settings.llm_base_url),
+                settings.model_copy(update={"llm_chat_model": name}),
+            )
+    if (
+        settings.openai_api_key
+        and settings.openai_chat_model
+        and not any(
+            r.name == settings.openai_chat_model and r.host == hostname(settings.openai_base_url)
+            for r in result.values()
+        )
+    ):
+        cfg = settings.model_copy(
+            update={
+                "llm_provider": "openai-compatible",
+                "llm_chat_model": settings.openai_chat_model,
+                "llm_api_key": settings.openai_api_key,
+                "llm_base_url": settings.openai_base_url,
+                "llm_api_key_required": True,
+                "llm_reasoning_effort": None,
+            }
+        )
+        result["openai"] = ModelTarget(
+            "openai", cfg.llm_chat_model, cfg.llm_provider, hostname(cfg.llm_base_url), cfg
+        )
+    result["local"] = ModelTarget(
+        "local",
+        "本地摘录",
+        "extractive",
+        "本机",
+        settings.model_copy(update={"llm_chat_model": "本地摘录", "llm_provider": "extractive"}),
+    )
+    return result
+
+
+def model_catalog(settings: Settings) -> dict:
+    routes = targets(settings)
+    return {
+        "models": [route.describe() for route in routes.values()],
+        "default_id": next(iter(routes)),
+        "embedding_host": hostname(settings.openai_base_url) if settings.openai_api_key else None,
+        "rerank_host": hostname(settings.rag_rerank_url)
+        if settings.rag_rerank_mode == "api"
+        else None,
+    }
+
+
+@dataclass
+class WorkspaceTurn:
+    options: WorkspaceOptions
+    snapshot: dict
+    gateways: list[ModelGateway]
+
+    @property
+    def stateless(self):
+        return self.options.scope.mode == "none"
+
+    @property
+    def local(self):
+        return self.options.model_ids == ["local"]
+
+    @property
+    def tools(self):
+        return not self.stateless and not self.local
+
+    def local_answer(self, citations: list[dict], history: list[dict]) -> str:
+        if self.stateless:
+            return "无记忆模式没有读取资料或历史。本地摘录仅查找原文，生成回答请选用对话模型。"
+        if citations:
+            blocks = [
+                f"**[{i}] {c['title']}** · 第 {c['chunk_index'] + 1} 段\n\n"
+                + "\n".join("> " + line for line in c["content"].splitlines())
+                for i, c in enumerate(citations, 1)
+            ]
+            return "\n\n".join(blocks)
+        for message in reversed(history):
+            if message["role"] == "assistant" and not message["content"].startswith("**["):
+                return (
+                    "资料库没有匹配。上一条对话回答的原文如下。\n\n> " + message["content"][:1200]
+                )
+        return "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料是否已加入所选空间。"
+
+    async def compare(
+        self, prompt, context, history, sanitize
+    ) -> tuple[str, list[dict], ModelRoute]:
+        """Only the final read-only model step fans out. Never replay the graph."""
+
+        async def generate(gateway, target):
+            try:
+                parts = []
+                async for token in gateway.stream_reply(
+                    model_name=target["name"],
+                    prompt=prompt,
+                    context=context,
+                    history=history,
+                ):
+                    parts.append(token)
+                result = sanitize("".join(parts))
+                if not result.strip():
+                    raise ValueError("Empty answer")
+                return {**target, "content": result}
+            except Exception as exc:
+                # Do not send provider errors, request bodies or headers to the browser.
+                return {
+                    **target,
+                    "content": "",
+                    "error": (
+                        "模型响应超时" if isinstance(exc, TimeoutError) else "模型未能完成回答"
+                    ),
+                }
+
+        answers = await asyncio.gather(
+            *(
+                generate(g, target)
+                for g, target in zip(self.gateways, self.snapshot["models"], strict=True)
+            )
+        )
+        index = next((i for i, answer in enumerate(answers) if answer["content"]), None)
+        if index is None:
+            raise RuntimeError("所选模型都未能完成回答，请检查服务配置或切换为本地摘录。")
+        answers[index]["primary"] = True
+        return answers[index]["content"], answers, self.gateways[index].route("comparison", prompt)
+
+
+async def resolve_turn(
+    session: AsyncSession,
+    user_id: UUID,
+    settings: Settings,
+    options: WorkspaceOptions,
+    previous: dict | None = None,
+) -> WorkspaceTurn:
+    available = targets(settings)
+    ids = options.model_ids or [next(iter(available))]
+    if any(k not in available for k in ids):
+        raise HTTPException(422, "所选模型已不可用，请重新选择")
+    try:
+        options = WorkspaceOptions.model_validate({**options.model_dump(), "model_ids": ids})
+    except ValueError:
+        raise HTTPException(422, "请重新选择模型和画像") from None
+    spaces = await require_spaces(session, user_id, options.scope.space_ids)
+    persona_name, preferences = None, ""
+    if options.persona_id:
+        profile = await owned(session, WorkspacePreset, user_id, options.persona_id)
+        if profile.kind != "persona":
+            raise HTTPException(422, "所选预设不是个人画像")
+        persona_name = profile.name
+        preferences = json.dumps(
+            {
+                "style": profile.instructions,
+                "preferences": [t["label"] for t in profile.traits if t["enabled"]],
+            },
+            ensure_ascii=False,
+        )
+    gateways, models = [], []
+    for key in ids:
+        target = available[key]
+        config = target.settings
+        if options.effort:
+            config = config.model_copy(update={"llm_reasoning_effort": options.effort})
+        gateway = ModelGateway(config)
+        gateway.persona = preferences
+        gateways.append(gateway)
+        models.append(target.describe())
+    snapshot = {
+        "options": options.model_dump(mode="json"),
+        "spaces": [{"id": str(s.id), "name": s.name, "revision": s.revision} for s in spaces],
+        "models": models,
+        "persona": persona_name,
+        "profile_revision": sha256(preferences.encode()).hexdigest() if preferences else None,
+    }
+    if previous and any(previous.get(key) != snapshot[key] for key in snapshot):
+        raise HTTPException(409, "空间、画像或模型配置已变化，请取消原审批并重新提问")
+    return WorkspaceTurn(options, snapshot, gateways)
+
+
+async def bind_scope(session: AsyncSession, conversation: Conversation, turn: WorkspaceTurn):
+    """A different retrieval boundary always starts a fresh thread, including after reload."""
+    saved = conversation.memory_scope
+    requested = turn.options.scope
+    if saved and MemoryScope.model_validate(saved) != requested:
+        raise HTTPException(409, "切换资料范围需要开启新对话")
+    if not saved and requested != MemoryScope():
+        has_messages = await session.scalar(
+            select(Message.id).where(Message.conversation_id == conversation.id).limit(1)
+        )
+        if has_messages:
+            raise HTTPException(409, "原有对话包含其他上下文，请切换到新对话")
+    conversation.metadata_ = {
+        **(conversation.metadata_ or {}),
+        "memory_scope": requested.model_dump(mode="json"),
+        "last_workspace": turn.snapshot["options"],
+    }
+
+
+async def validate_pending_workspace(
+    session: AsyncSession,
+    user_id: UUID | None,
+    settings: Settings,
+    metadata: dict,
+) -> None:
+    """A stale scope or deleted source cannot grant a new confirmation."""
+    if user_id is None:
+        raise HTTPException(409, "原会话已不可用")
+    previous = metadata["workspace"]
+    options = WorkspaceOptions.model_validate(previous["options"])
+    await resolve_turn(session, user_id, settings, options, previous)
+    ids = {
+        UUID(item["document_id"])
+        for item in metadata.get("citations", [])
+        if (item.get("metadata") or {}).get("item_id")
+    }
+    if ids:
+        service = RagService(session, user_id, scope=options.scope)
+        statement = service._scope_statement(
+            select(KnowledgeDocument.id).where(KnowledgeDocument.id.in_(ids)), None, True
+        )
+        if set(await session.scalars(statement)) != ids:
+            raise HTTPException(409, "审批中的引用已变更，请取消原审批并重新提问")

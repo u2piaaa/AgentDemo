@@ -247,6 +247,7 @@ async def fork(
             "fork_from": str(cid),
             "platform": "AgentDemo",
             "memory_scope": metadata.get("memory_scope"),
+            "last_workspace": metadata.get("last_workspace"),
         },
     )
     session.add(copy)

@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, Any
 from app.agent.events import done_event, emit_event, emit_runtime_event, emit_status
 from app.agent.state import AgentGraphState
 from app.schemas import AgentExecutionState, AgentToolPlan
+from app.services.model_gateway import ModelRoute
 
 if TYPE_CHECKING:
     from app.agent.runtime import AgentRuntime
@@ -16,15 +17,18 @@ class AgentGraphNodes:
     async def ensure_conversation(self, state: AgentGraphState) -> dict[str, Any]:
         emit_status("ensure_conversation", state)
         conversation = await self.runtime._ensure_conversation_from_state(state)
-        return {"conversation_id": conversation.id, "conversation": conversation}
+        return {"conversation_id": conversation.id, "conversation": conversation,
+                "workspace": self.runtime.turn.snapshot if self.runtime.turn else None}
 
     async def load_context(self, state: AgentGraphState) -> dict[str, Any]:
         emit_status("load_history", state)
         conversation_id = state.get("conversation_id")
         if conversation_id is None:
             raise RuntimeError("Cannot load history without a conversation")
-        history = await self.runtime._load_recent_history(conversation_id)
-        memory_summaries = await self.runtime._load_active_memory_summaries(conversation_id)
+        history, memory_summaries = [], []
+        if not self.runtime.turn or not self.runtime.turn.stateless:
+            history = await self.runtime._load_recent_history(conversation_id)
+            memory_summaries = await self.runtime._load_active_memory_summaries(conversation_id)
         conversation = state.get("conversation")
         if conversation is not None and state.get("save_user_message", True):
             await self.runtime._auto_title_conversation(conversation, state["message"], history)
@@ -47,6 +51,8 @@ class AgentGraphNodes:
 
     async def preflight_confirmable_tool(self, state: AgentGraphState) -> dict[str, Any]:
         execution_state = graph_state_to_execution_state(state)
+        if self.runtime.turn and not self.runtime.turn.tools:
+            return {}
         plan = self.runtime._plan_early_confirmable_tool(execution_state)
         if plan is None:
             return {}
@@ -60,6 +66,8 @@ class AgentGraphNodes:
         }
 
     async def retrieve_context(self, state: AgentGraphState) -> dict[str, Any]:
+        if self.runtime.turn and self.runtime.turn.stateless:
+            return {}
         emit_status("retrieving_context", state)
         conversation_id = state.get("conversation_id")
         citations, mcp_resources, mcp_prompts = [], [], []
@@ -68,8 +76,9 @@ class AgentGraphNodes:
                 citations = self.runtime._dump_citations(
                     await self.runtime._retrieve_context(state["message"], conversation_id)
                 )
-                mcp_resources = await self.runtime._load_mcp_resources_for_context(state["message"])
-                mcp_prompts = await self.runtime._load_mcp_prompts_for_context(state["message"])
+                if not self.runtime.turn or self.runtime.turn.tools:
+                    mcp_resources = await self.runtime._load_mcp_resources_for_context(state["message"])
+                    mcp_prompts = await self.runtime._load_mcp_prompts_for_context(state["message"])
         except TimeoutError:
             await self.runtime.session.rollback()
             emit_status("retrieval_timeout", state)
@@ -83,6 +92,10 @@ class AgentGraphNodes:
         }
 
     async def plan(self, state: AgentGraphState) -> dict[str, Any]:
+        if self.runtime.turn and not self.runtime.turn.tools:
+            plan = AgentToolPlan(no_tool=True, reason="本轮不使用工具")
+            emit_event("plan", plan.model_dump())
+            return {"plan": plan}
         confirmed_tool_name = state.get("confirmed_tool_name")
         if confirmed_tool_name:
             tool = (
@@ -145,7 +158,8 @@ class AgentGraphNodes:
         route = state["route"]
         execution_state = graph_state_to_execution_state(state)
         tool_availability_answer = None
-        if not state.get("confirmed_tool_name") and not execution_state.tool_calls:
+        if (not state.get("confirmed_tool_name") and not execution_state.tool_calls
+                and (not self.runtime.turn or self.runtime.turn.tools)):
             tool_availability_answer = self.runtime._tool_availability_answer(
                 execution_state.message
             )
@@ -167,7 +181,10 @@ class AgentGraphNodes:
             async for token in self.runtime._generate_answer(execution_state, route.model_name):
                 emit_event("token", {"text": token})
 
-        return execution_state_updates(execution_state)
+        updates = execution_state_updates(execution_state)
+        if execution_state.answers:
+            updates["route"] = ModelRoute(**execution_state.workspace["primary_model"])
+        return updates
 
     async def save_assistant_message(self, state: AgentGraphState) -> dict[str, Any]:
         emit_status("save_assistant_message", state)
@@ -179,7 +196,8 @@ class AgentGraphNodes:
         conversation_id = state.get("conversation_id")
         if conversation_id is None:
             raise RuntimeError("Cannot update memory summary without a conversation")
-        await self.runtime._maybe_update_memory_summary(conversation_id)
+        if not self.runtime.turn or self.runtime.turn.tools:
+            await self.runtime._maybe_update_memory_summary(conversation_id)
         execution_state = graph_state_to_execution_state(state)
         emit_runtime_event(done_event(conversation_id, execution_state, state["route"]))
         return {}
@@ -187,6 +205,8 @@ class AgentGraphNodes:
 
 def graph_state_to_execution_state(state: AgentGraphState) -> AgentExecutionState:
     return AgentExecutionState(
+        workspace=state.get("workspace"),
+        answers=state.get("answers", []),
         user_id=state.get("user_id"),
         task_id=state.get("task_id"),
         conversation_id=state.get("conversation_id"),
@@ -210,6 +230,8 @@ def graph_state_to_execution_state(state: AgentGraphState) -> AgentExecutionStat
 
 def execution_state_updates(state: AgentExecutionState) -> dict[str, Any]:
     return {
+        "workspace": state.workspace,
+        "answers": state.answers,
         "conversation_id": state.conversation_id,
         "history": state.history,
         "memory_summaries": state.memory_summaries,

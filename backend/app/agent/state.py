@@ -6,6 +6,8 @@ from app.services.model_gateway import ModelRoute
 
 
 class AgentGraphState(TypedDict, total=False):
+    workspace: dict[str, Any] | None
+    answers: list[dict[str, Any]]
     user_id: UUID | None
     task_id: UUID | None
     conversation_id: UUID | None
