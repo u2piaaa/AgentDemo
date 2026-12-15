@@ -65,6 +65,8 @@ namespace AgentDemo
                 foreach (DictionaryEntry item in Environment.GetEnvironmentVariables())
                     if (!allowed.Contains((string)item.Key)) info.EnvironmentVariables.Remove((string)item.Key);
             }
+            try { ModelProfile.Read(config.Profile)?.ApplyTo(info.EnvironmentVariables); }
+            catch (Exception) { throw new LaunchFailure("MODELS"); }
             return info;
         }
 
@@ -81,6 +83,7 @@ namespace AgentDemo
                 throw new LaunchFailure("PORTS");
             token.ThrowIfCancellationRequested();
             child?.Dispose();
+            child = null;
             failure = null;
             var process = new Process { StartInfo = StartInfo() };
             process.OutputDataReceived += (_, e) => {

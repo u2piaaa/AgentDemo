@@ -21,6 +21,7 @@ namespace AgentDemo
         private bool busy, exiting, disposed, ready, checking, hasPage, openWeb, webOnly, showSettings;
         private bool creatingView, replaceView;
         private int missedProbes;
+        private ModelWindow models;
 
         internal MainWindow(Workspace workspace, bool browserOnly)
         {
@@ -35,7 +36,7 @@ namespace AgentDemo
                     logo.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             webOnly = openWeb = browserOnly;
             tray = new Tray(FocusWindow, () => ActivateCommand("--web"), () => Retry(true),
-                            Settings, Quit, workspace.Address);
+                            Settings, OpenModels, Quit, workspace.Address);
             timer.Tick += async (_, __) => await MonitorAsync();
             ContentRendered += OnOpened;
             Closing += OnClosing;
@@ -102,6 +103,36 @@ namespace AgentDemo
             showSettings = true;
             FocusWindow();
             if (ready && hasPage) NavigateSettings();
+        }
+
+        private async void OpenModels()
+        {
+            if (busy || exiting) return;
+            if (models != null) { models.Activate(); return; }
+            if (!IsVisible) Show();
+            Activate();
+            webOnly = false;
+            models = new ModelWindow(config.Profile, ready && host.OwnsProcess) { Owner = this };
+            bool saved = models.ShowDialog() == true;
+            bool restart = saved && models.Restart;
+            models = null;
+            if (!saved || exiting) return;
+            if (!restart)
+            {
+                tray.Tip("模型设置已保存", "退出并重新打开工作区后生效。");
+                if (!ready) Retry(true);
+                return;
+            }
+            busy = true;
+            ready = false;
+            timer.Stop();
+            Stage("RETRY");
+            try
+            {
+                if (!await host.StopAsync()) { Error("BUSY"); return; }
+            }
+            finally { busy = false; }
+            await ConnectAsync();
         }
 
         private void NavigateSettings()
@@ -193,7 +224,9 @@ namespace AgentDemo
             {
                 e.Handled = true;
                 if (!e.IsUserInitiated || !ready) return;
-                if (config.LocalPage(e.Uri)) LaunchBrowser(e.Uri);
+                if (e.Uri == config.Address + "#setup-models")
+                    Dispatcher.BeginInvoke(new Action(OpenModels));
+                else if (config.LocalPage(e.Uri)) LaunchBrowser(e.Uri);
                 else Workspace.OpenLink(e.Uri);
             };
             core.NavigationCompleted += (_, e) =>
@@ -288,6 +321,7 @@ namespace AgentDemo
                 "SCHEMA" => "资料库版本与应用不匹配。请保留原目录并检查版本与升级步骤。",
                 "ASSETS" or "MISSING" => "应用文件不完整。请检查工作区所在磁盘，或重新安装 AgentDemo。",
                 "TIMEOUT" or "BUSY" => "工作区仍在准备。请稍后重试，或退出后重新打开。",
+                "MODELS" => "无法读取已保存的模型设置。请在托盘菜单打开「模型设置」，重新填写或恢复原配置。",
                 "WEBVIEW" => "请安装或修复 Microsoft Edge WebView2 运行时。现在也可以通过浏览器使用。",
                 "DISPLAY" => "页面载入中断。请重试，或在浏览器中继续使用。",
                 "DISCONNECTED" => "与本机服务的连接中断。请重试以恢复连接，应用不会重复发送上一条消息。",

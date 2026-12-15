@@ -3,12 +3,14 @@
 import argparse
 from contextlib import contextmanager
 from hashlib import file_digest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import secrets
 import shutil
 import socket
 import subprocess
+import threading
 import time
 from urllib.request import build_opener, ProxyHandler, Request
 
@@ -81,6 +83,38 @@ def api(port, path, token="", data=None, stream=False):
         return json.load(response)
 
 
+@contextmanager
+def test_model(app):
+    calls = []
+
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((self.path, body["model"], "Authorization" in self.headers))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            event = {"choices": [{"delta": {"content": "Local-Cedar-291"}}]}
+            self.wfile.write(("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        command = [CHECKS, "--sandbox-model", app]
+        subprocess.run([*command, f"http://127.0.0.1:{server.server_port}/v1"], check=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield
+            require(calls == [("/v1/chat/completions", "OfflineFixture", False)],
+                    "Loopback model received incorrect route, credentials or call count")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            subprocess.run([*command, "reset"], check=True)
+
+
 def test_install(setup, directory):
     root = directory / "中文 空间"
     listening = ports()
@@ -130,14 +164,24 @@ def test_install(setup, directory):
     unexpected.unlink()
     install(setup, root, listening)
     require(digest(personal / "connection.json") == identity, "Upgrade changed data")
-    with serve(root):
+    with test_model(app), serve(root):
         session = api(ui, "auth/login", data=account)
-        require(api(ui, "conversations", session["token"])[0]["id"] == chat_id, "Upgrade lost history")
+        token = session["token"]
+        require(api(ui, "conversations", token)[0]["id"] == chat_id, "Upgrade lost history")
+        choices = api(ui, "workspace/models", token)["models"]
+        model = next(item for item in choices if item["name"] == "OfflineFixture")
+        require(model["provider"] == "loopback", "Unexpected model provider")
+        answer = api(ui, "conversations/chat/stream", token, {
+            "message": "请问候", "workspace": {"model_ids": [model["id"]], "tools_enabled": False},
+        }, stream=True)
+        require("Local-Cedar-291" in answer and "event: done" in answer, "Loopback answer missing")
     install(setup, root, listening, "--uninstall")
     require(not app.exists() and digest(personal / "connection.json") == identity, "Uninstall state")
     install(setup, root, listening)
     with serve(root):
         login = api(ui, "auth/login", data=account)
+        choices = api(ui, "workspace/models", login["token"])["models"]
+        require([m["id"] for m in choices] == ["local"], "Model reset or clean environment failed")
         messages = api(ui, f"conversations/{chat_id}/messages", login["token"])
         require(len(messages) >= 2 and messages[-1]["role"] == "assistant", "Reinstall lost answers")
     install(setup, root, listening, "--uninstall")

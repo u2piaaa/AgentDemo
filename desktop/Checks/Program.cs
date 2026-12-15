@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Collections.Specialized;
+using System.Text;
+using System.Security.Cryptography;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -30,6 +33,50 @@ namespace AgentDemo.Checks
             Expect(!WorkspaceProbe.Matches(key, 5173, nonce, mac.Substring(1)), "truncated digest");
             Expect(!WorkspaceProbe.Matches(new byte[32], 5173, nonce, mac), "different key");
             Expect(!WorkspaceProbe.Matches(new byte[0], 5173, nonce, mac), "invalid key");
+        }
+
+        static void CheckModels(string directory)
+        {
+            string saved = Path.Combine(directory, "models.dat");
+            string secret = "synthetic-" + Guid.NewGuid().ToString("N");
+            var local = ModelProfile.Create(true, "http://127.0.0.1:8080/v1", "Alpha, Beta\nAlpha", secret, null);
+            var env = new StringDictionary();
+            local.ApplyTo(env);
+            Expect(local.Key == "" && env["LLM_API_KEY"] == null, "never copy a key into the loopback model");
+            Expect(env["LOCAL_LLM_MODELS"] == "[\"Alpha\",\"Beta\"]", "unique local names");
+            foreach (var invalid in new[] { "https://other.invalid/v1", "http://localhost@bad.invalid",
+                                            "file:///secret", "http://127.0.0.1:65537" })
+            {
+                try { ModelProfile.ValidateEndpoint(true, invalid); throw new Exception("Invalid loopback address"); }
+                catch (ArgumentException) { checks++; }
+            }
+            foreach (var invalid in new[] { "http://example.org", "https://u:p@example.org/v1",
+                     "https://example.org/v1?key", "https://example.org/v1/chat/completions" })
+            {
+                try { ModelProfile.ValidateEndpoint(false, invalid); throw new Exception("Invalid service address"); }
+                catch (ArgumentException) { checks++; }
+            }
+            var service = ModelProfile.Create(false, "https://example.org/v1/", "One, Two", secret, null);
+            ModelProfile.Save(directory, service);
+            var data = File.ReadAllBytes(saved);
+            Expect(!Encoding.UTF8.GetString(data).Contains(secret), "no plaintext in the model profile");
+            var last = ModelProfile.Read(directory);
+            Expect(last.Key == secret, "DPAPI roundtrip");
+            var other = ModelProfile.Create(false, "https://example.org/v1", "Two", "", last);
+            other.ApplyTo(env);
+            Expect(env["LLM_CHAT_MODEL"] == "Two" && env["LLM_API_KEY"] == secret, "same service");
+            try
+            {
+                ModelProfile.Create(false, "https://other.invalid/v1", "One", "", last);
+                throw new Exception("Key would be sent to a different service");
+            }
+            catch (ArgumentException) { checks++; }
+            data[data.Length - 1] ^= 1;
+            File.WriteAllBytes(saved, data);
+            try { ModelProfile.Read(directory); throw new Exception("Accepted damaged credentials"); }
+            catch (CryptographicException) { checks++; }
+            ModelProfile.Save(directory, null);
+            Expect(ModelProfile.Read(directory) == null, "original settings restored");
         }
 
         static async Task Exercise(string dir)
@@ -133,6 +180,14 @@ namespace AgentDemo.Checks
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == "--sandbox-model")
+            {
+                var config = Workspace.Load(Path.GetFullPath(args[1]));
+                if (!config.Portable || !config.Packaged) throw new ArgumentException("Test install required");
+                ModelProfile.Save(config.Profile, args[2] == "reset" ? null :
+                    ModelProfile.Create(true, args[2], "OfflineFixture", "", null));
+                return 0;
+            }
             if (args.Length == 2 && args[0] == "--host")
                 return RunHost(Path.GetFullPath(args[1]));
             string temp = Path.Combine(Path.GetTempPath(), "AgentDemo-checks-" + Guid.NewGuid().ToString("N"));
@@ -140,6 +195,7 @@ namespace AgentDemo.Checks
             try
             {
                 VerifyMac();
+                CheckModels(temp);
                 Exercise(temp).GetAwaiter().GetResult();
                 Console.WriteLine($"Passed {checks} native checks.");
                 return 0;
@@ -147,6 +203,7 @@ namespace AgentDemo.Checks
             finally
             {
                 File.Delete(Path.Combine(temp, "desktop.json"));
+                File.Delete(Path.Combine(temp, "models.dat"));
                 Directory.Delete(temp);
             }
         }

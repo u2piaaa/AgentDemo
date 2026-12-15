@@ -13,7 +13,7 @@ namespace AgentDemo
         private readonly Forms.ToolStripItem copy;
         private readonly Forms.ToolStripItem web;
         private readonly Icon logo;
-        internal Tray(Action show, Action open, Action restart, Action settings, Action quit, string address)
+        internal Tray(Action show, Action open, Action restart, Action settings, Action models, Action quit, string address)
         {
             logo = Icon.ExtractAssociatedIcon(Forms.Application.ExecutablePath);
             menu = new Forms.ContextMenuStrip { ShowImageMargin = false };
@@ -30,6 +30,7 @@ namespace AgentDemo
             });
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("工作区设置", null, (_, __) => settings());
+            menu.Items.Add("模型设置", null, (_, __) => models());
             menu.Items.Add("重新连接", null, (_, __) => restart());
             menu.Items.Add(new Forms.ToolStripSeparator());
             menu.Items.Add("退出 AgentDemo", null, (_, __) => quit());

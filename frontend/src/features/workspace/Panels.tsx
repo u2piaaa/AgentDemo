@@ -23,7 +23,7 @@ import { Attachment } from "./Attachment";
 import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
-import { LocalAccess, onDevice } from "./LocalAccess";
+import { LocalAccess, inClient, onDevice } from "./LocalAccess";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
@@ -69,6 +69,11 @@ function SettingsPage() {
             <Box size={18} />
             可选模型与检索服务
           </h3>
+          {inClient() && (
+            <a className="web-entry" href={location.origin + "/#setup-models"} target="_blank" rel="noopener noreferrer">
+              <Settings2 size={15} />打开模型设置
+            </a>
+          )}
           {catalog?.models.map((model) => (
             <div className="model-row" key={model.id}>
               <span>
@@ -98,7 +103,7 @@ function SettingsPage() {
           )}
           <p>
             这里列出已配置的服务，连通性以实际请求为准。{onDevice()
-              ? "在客户端的托盘菜单里打开「模型设置」。保存后，退出并重新打开 AgentDemo。"
+              ? "在客户端的托盘菜单里打开「模型设置」。保存时可以选择立即重新连接，或在下次启动时生效。"
               : "请在服务器的 backend/.env 调整模型并重启后端。"}密钥不传给浏览器。
           </p>
           <p>
