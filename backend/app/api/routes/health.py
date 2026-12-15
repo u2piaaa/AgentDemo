@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 import asyncio
+from asyncpg import PostgresError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +26,7 @@ async def readiness(session: AsyncSession = Depends(get_health_session)) -> dict
             result = await session.execute(text("SELECT version_num FROM alembic_version"))
             if result.scalar_one_or_none() != REQUIRED_SCHEMA:
                 return JSONResponse({"status": "unavailable", "database": "ok", "schema": "outdated"}, status_code=503)
-    except (OSError, SQLAlchemyError, TimeoutError):
+    except (OSError, SQLAlchemyError, PostgresError, TimeoutError):
         return JSONResponse(
             {"status": "unavailable", "database": "unavailable"},
             status_code=503,

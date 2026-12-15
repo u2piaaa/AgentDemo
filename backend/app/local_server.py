@@ -1,0 +1,100 @@
+"""Run a built AgentDemo from one process bound only to the local machine."""
+
+import argparse
+import asyncio
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+import socket
+
+from fastapi import FastAPI
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.staticfiles import StaticFiles
+import uvicorn
+
+from app.api.routes.health import readiness
+from app.db.database import SessionLocal, engine
+from app.main import create_app
+
+
+class WorkspaceFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data:; connect-src 'self'; worker-src 'self'; "
+                "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+            )
+        elif path.replace("\\", "/").startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if path.endswith(".js"):
+            response.headers["Content-Type"] = "text/javascript; charset=utf-8"
+        return response
+
+
+def create_local_app(dist: Path | None = None) -> FastAPI:
+    root = dist or Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    if not (root / "index.html").is_file():
+        raise FileNotFoundError("请先在 frontend 目录执行 npm ci 和 npm run build。")
+    app = create_app()
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.mount("/", WorkspaceFiles(directory=root, html=True), name="workspace")
+    return app
+
+
+@contextmanager
+def listeners(*ports: int):
+    """Reserve both ports before the task scheduler starts. Never stop an existing process."""
+    with ExitStack() as stack:
+        sockets = []
+        for port in dict.fromkeys(ports):
+            if not 0 <= port <= 65535:
+                raise ValueError("端口超出有效范围")
+            sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind(("127.0.0.1", port))
+                sock.listen()
+                sock.setblocking(False)
+            except OSError as exc:
+                raise OSError(f"无法监听本机端口 {port}。请检查已运行的服务。") from exc
+            sockets.append(sock)
+        yield sockets
+
+
+async def run(ui_port: int, api_port: int):
+    app = create_local_app()
+    with listeners(ui_port, api_port) as sockets:
+        try:
+            async with SessionLocal() as session:
+                ready = await readiness(session)
+            if not isinstance(ready, dict) or ready.get("status") != "ready":
+                raise RuntimeError("请检查 PostgreSQL 服务、数据库连接和 Alembic 版本。")
+            config = uvicorn.Config(app, access_log=False, proxy_headers=False)
+            server = uvicorn.Server(config)
+            print(f"AgentDemo  http://127.0.0.1:{sockets[0].getsockname()[1]}/", flush=True)
+            await server.serve(sockets=sockets)
+        finally:
+            await engine.dispose()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ui-port", type=int, default=5173)
+    parser.add_argument("--api-port", type=int, default=8000)
+    args = parser.parse_args()
+    try:
+        asyncio.run(run(args.ui_port, args.api_port))
+    except KeyboardInterrupt:
+        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()

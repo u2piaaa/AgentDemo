@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 import asyncio
 import logging
 
+from asyncpg import PostgresError
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -24,11 +25,11 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         try:
             async with asyncio.timeout(settings.database_connect_timeout_seconds):
                 await session.connection()
-        except (OSError, SQLAlchemyError, TimeoutError) as exc:
+        except (OSError, SQLAlchemyError, PostgresError, TimeoutError) as exc:
             raise database_unavailable(exc) from exc
         try:
             yield session
-        except SQLAlchemyError as exc:
+        except (SQLAlchemyError, PostgresError) as exc:
             raise database_unavailable(exc) from exc
 
 
