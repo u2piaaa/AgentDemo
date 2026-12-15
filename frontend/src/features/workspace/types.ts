@@ -1,8 +1,9 @@
 import type { Conversation } from "../../types";
 
 export type MemoryScope = {
-  mode: "universal" | "conversation" | "spaces" | "none";
+  mode: "universal" | "conversation" | "spaces" | "items" | "none";
   space_ids: string[];
+  item_ids?: string[];
   edition: "current" | "first";
 };
 
@@ -40,7 +41,9 @@ export type Catalog = {
   embedding_host: string | null;
   rerank_host: string | null;
 };
+export type SelectedItem = Pick<Item, "id" | "title" | "version">;
 export type WorkspaceTrace = {
+  items?: SelectedItem[];
   options: Options;
   models: Model[];
   spaces: Pick<Space, "name" | "id">[];
@@ -113,6 +116,7 @@ export function sameScope(a: MemoryScope, b: MemoryScope) {
   return (
     a.mode === b.mode &&
     a.edition === b.edition &&
+    [...(a.item_ids ?? [])].sort().join() === [...(b.item_ids ?? [])].sort().join() &&
     [...a.space_ids].sort().join() === [...b.space_ids].sort().join()
   );
 }
@@ -121,10 +125,20 @@ export function spaceLabel(scope: MemoryScope, spaces: { id: string; name: strin
   if (scope.mode === "none") return "无记忆";
   if (scope.mode === "conversation") return "仅本对话";
   const label =
-    scope.mode === "universal"
-      ? "通用"
-      : scope.space_ids.map((id) => spaces.find((s) => id === s.id)?.name ?? "空间不可用").join(" / ");
+    scope.mode === "items"
+      ? `已选 ${scope.item_ids?.length ?? 0} 份资料`
+      : scope.mode === "universal"
+        ? "通用"
+        : scope.space_ids.map((id) => spaces.find((s) => id === s.id)?.name ?? "空间不可用").join(" / ");
   return label + (scope.edition === "first" ? " · 初版" : "");
+}
+
+export function selectionOptions(
+  options: Options,
+  ids: string[],
+  edition: MemoryScope["edition"] = "current",
+): Options {
+  return { ...options, scope: { mode: "items", space_ids: [], item_ids: ids, edition }, remember: false };
 }
 
 export function toggle(values: string[], key: string) {

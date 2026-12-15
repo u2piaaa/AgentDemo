@@ -359,6 +359,8 @@ class AgentRuntime(AgentResponsePolicy):
     async def _retrieve_context(
         self, message: str, conversation_id: UUID | None
     ) -> list[Citation]:
+        if self.turn and self.turn.options.scope.mode == "items":
+            return await self.rag.search(message, conversation_id, limit=8)
         return await self.rag.search(message, conversation_id)
 
     async def _generate_answer(

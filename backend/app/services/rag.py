@@ -239,6 +239,10 @@ class RagService:
         # run even when semantic retrieval succeeds; rank fusion needs both lists.
         keyword_results = await self._search_by_keywords(query, conversation_id, candidates)
         vector_results = await self._search_by_vector(query, conversation_id, candidates)
+        if self.scope and self.scope.mode == "items":
+            fused = self._fuse(vector_results, keyword_results, candidates)
+            ranked = await self._rerank(query, fused, limit) if fused else []
+            return await self._balance_selection(ranked, [*fused, *keyword_results, *vector_results], limit)
         if vector_results or keyword_results:
             fused = self._fuse(vector_results, keyword_results, candidates)
             return await self._rerank(query, fused, limit)
@@ -247,6 +251,47 @@ class RagService:
             if conversation_context:
                 return conversation_context
         return []
+
+    async def _balance_selection(
+        self, ranked: list[Citation], fused: list[Citation], limit: int,
+    ) -> list[Citation]:
+        """Reserve one slot per explicitly selected source even for a generic comparison.
+
+        Reranking can drop an entire document or suppress similar passages. Use
+        original hits for missing sources, then labelled opening passages. Do not
+        introduce this fallback for open-ended library or space-wide searches.
+        """
+        assert self.scope is not None
+        ids = self.scope.item_ids
+        primary: dict[str, Citation] = {}
+        extras = []
+        for item in ranked:
+            key = (item.evidence or {})["item_id"]
+            if key in primary:
+                extras.append(item)
+            else:
+                primary[key] = item
+        for item in fused:
+            primary.setdefault((item.evidence or {})["item_id"], item)
+        missing = [item for item in ids if str(item) not in primary]
+        if missing:
+            statement = (
+                select(KnowledgeChunk, KnowledgeDocument)
+                .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+                .where(
+                    KnowledgeDocument.item_id.in_(missing),
+                    KnowledgeChunk.chunk_index < max(1, limit // len(ids)),
+                )
+                .order_by(KnowledgeChunk.chunk_index, KnowledgeDocument.item_id)
+            )
+            rows = await self.session.execute(self._scope_statement(statement, None, True))
+            for chunk, doc in rows.all():
+                item = self._citation(chunk, doc, score=0, retrieval_method="selected_excerpt")
+                if str(doc.item_id) in primary:
+                    extras.append(item)
+                else:
+                    primary[str(doc.item_id)] = item
+        return [*primary.values(), *extras][:limit]
 
     async def _search_by_vector(
         self,
@@ -313,11 +358,19 @@ class RagService:
         rank = sum(case((match, 1), else_=0) for match in matches) + 0.25 * sum(
             case((match, 1), else_=0) for match in context_matches
         )
+        # With an explicit selection take the best match per file first, so
+        # one long document cannot consume the entire candidate window.
+        balance = []
+        if self.scope and self.scope.mode == "items":
+            balance = [func.row_number().over(
+                partition_by=KnowledgeDocument.item_id,
+                order_by=(rank.desc(), KnowledgeChunk.chunk_index),
+            )]
         statement = (
             select(KnowledgeChunk, KnowledgeDocument)
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
             .where(or_(*matches, *context_matches))
-            .order_by(rank.desc(), *self._retrieval_order(conversation_id), KnowledgeChunk.id)
+            .order_by(*balance, rank.desc(), *self._retrieval_order(conversation_id), KnowledgeChunk.id)
             .limit(limit)
         )
         statement = self._scope_statement(statement, conversation_id, include_global)
@@ -427,6 +480,8 @@ class RagService:
             ))
         else:
             statement = statement.where(doc.status == "indexed")
+        if self.scope and self.scope.mode == "items":
+            return statement.where(doc.item_id.in_(self.scope.item_ids))
         if self.scope and self.scope.mode == "spaces":
             # Restrict both SQL channels before ranking. Unmapped global files and
             # legacy conversation attachments must not enter the fallback route.

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Globe2,
   LoaderCircle,
+  MessageSquarePlus,
   NotebookPen,
   Pencil,
   RefreshCw,
@@ -18,7 +19,15 @@ import {
 } from "lucide-react";
 import { workspaceApi, reindexDocument } from "../../api";
 import { useAction, useResource, useWorkspace } from "./Workspace";
-import { dateLabel, errorText, splitTags, type Item, type ItemDetail, type Sheet } from "./types";
+import {
+  dateLabel,
+  errorText,
+  selectionOptions,
+  splitTags,
+  type Item,
+  type ItemDetail,
+  type Sheet,
+} from "./types";
 import { Modal, SpaceChecks, Status, downloadText } from "./Shared";
 
 const accepted =
@@ -494,7 +503,7 @@ function SourceEditor({
   select: (n?: number) => void;
   lock: (busy: boolean) => void;
 }) {
-  const { open, refresh, notify, spaces, catalog, selectChat, local } = useWorkspace();
+  const { open, refresh, notify, spaces, catalog, selectChat, local, compose, options } = useWorkspace();
   const { item, versions, content, version } = detail;
   const [title, setTitle] = useState(item.title);
   const [tags, setTags] = useState(item.tags.join("，"));
@@ -579,8 +588,28 @@ function SourceEditor({
                 : "历史版本"}
             </span>
             {version === item.version && (
-              <button type="button" className="text-link" onClick={() => { setEmbed(false); setMode("index"); }}>
-                <RefreshCw size={14}/> 重建索引
+              <button
+                type="button"
+                className="text-link"
+                onClick={() => {
+                  setEmbed(false);
+                  setMode("index");
+                }}
+              >
+                <RefreshCw size={14} /> 重建索引
+              </button>
+            )}
+            {(version === item.version || version === 1) && (
+              <button
+                type="button"
+                className="text-link"
+                onClick={() =>
+                  compose(
+                    selectionOptions(options, [item.id], version === item.version ? "current" : "first"),
+                  )
+                }
+              >
+                <MessageSquarePlus size={14} /> 就这份资料提问
               </button>
             )}
             {item.source_uri?.startsWith("http") && (
@@ -694,13 +723,17 @@ function SourceEditor({
             ))}
         </>
       )}
-      {mode === "index" && <>
-        <p>重建当前版本的标题和分段索引。默认在本机运行，保留已存在的向量和引用位置。</p>
-        {!local && catalog?.embedding_host && <label className="check-option">
-          <input type="checkbox" checked={embed} onChange={e => setEmbed(e.target.checked)}/>
-          同时将正文发至 {catalog.embedding_host} 更新向量
-        </label>}
-      </>}
+      {mode === "index" && (
+        <>
+          <p>重建当前版本的标题和分段索引。默认在本机运行，保留已存在的向量和引用位置。</p>
+          {!local && catalog?.embedding_host && (
+            <label className="check-option">
+              <input type="checkbox" checked={embed} onChange={(e) => setEmbed(e.target.checked)} />
+              同时将正文发至 {catalog.embedding_host} 更新向量
+            </label>
+          )}
+        </>
+      )}
       {mode === "version" && (
         <>
           <p className="muted">
@@ -742,7 +775,13 @@ function SourceEditor({
             返回
           </button>
           <button disabled={action.busy} className={mode === "delete" ? "danger-action" : "primary-action"}>
-            {action.busy ? "处理中…" : mode === "delete" ? "确认删除" : mode === "index" ? "重建索引" : "保存更改"}
+            {action.busy
+              ? "处理中…"
+              : mode === "delete"
+                ? "确认删除"
+                : mode === "index"
+                  ? "重建索引"
+                  : "保存更改"}
           </button>
         </div>
       )}

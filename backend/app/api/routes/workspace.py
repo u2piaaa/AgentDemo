@@ -133,6 +133,15 @@ async def list_items(
     )
 
 
+@router.get("/items/selection")
+async def preview_selection(
+    user: CurrentUser, db: DB,
+    ids: Annotated[list[UUID], Query(min_length=1, max_length=8)],
+    edition: Literal["current", "first"] = "current",
+):
+    return await library.selected_items(db, user.id, ids, edition)
+
+
 @router.get("/items/{item_id}", response_model=ItemDetail)
 async def get_item(
     item_id: UUID, user: CurrentUser, db: DB, version: int | None = Query(None, ge=1)

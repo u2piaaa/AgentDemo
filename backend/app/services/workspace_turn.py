@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.models import Conversation, Message, WorkspacePreset, KnowledgeDocument
 from app.services.rag import RagService
-from app.services.library import owned, require_spaces
+from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
 from app.workspace_schemas import MemoryScope, WorkspaceOptions
 
@@ -239,8 +239,18 @@ async def resolve_turn(
         "persona": persona_name,
         "profile_revision": sha256(preferences.encode()).hexdigest() if preferences else None,
     }
+    if options.scope.mode == "items":
+        snapshot["items"] = await selected_items(
+            session, user_id, options.scope.item_ids, options.scope.edition
+        )
+    if previous:
+        # Old queue entries predate the optional document selection field.
+        previous = {
+            **previous,
+            "options": WorkspaceOptions.model_validate(previous["options"]).model_dump(mode="json"),
+        }
     if previous and any(previous.get(key) != snapshot[key] for key in snapshot):
-        raise HTTPException(409, "空间、画像或模型配置已变化，请重新核对选项后提交")
+        raise HTTPException(409, "资料、空间、画像或模型配置已变化，请重新核对选项后提交")
     return WorkspaceTurn(options, snapshot, gateways)
 
 

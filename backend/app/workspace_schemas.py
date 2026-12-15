@@ -46,14 +46,18 @@ class StrictInput(BaseModel):
 
 
 class MemoryScope(StrictInput):
-    mode: Literal["universal", "conversation", "spaces", "none"] = "universal"
+    mode: Literal["universal", "conversation", "spaces", "items", "none"] = "universal"
     space_ids: list[UUID] = Field(default_factory=list, max_length=32)
+    item_ids: list[UUID] = Field(default_factory=list, max_length=8)
     edition: Literal["current", "first"] = "current"
 
     @model_validator(mode="after")
     def validate_scope(self):
         if (self.mode == "spaces") != bool(self.space_ids):
             raise ValueError("请选择有效空间，其他范围请清空空间选择")
+        if (self.mode == "items") != bool(self.item_ids):
+            raise ValueError("请选择 1 至 8 份资料，其他范围请清空资料选择")
+        self.item_ids = sorted(set(self.item_ids))
         if self.mode in {"conversation", "none"} and self.edition != "current":
             raise ValueError("当前范围不读取资料库历史版本")
         self.space_ids = sorted(set(self.space_ids))

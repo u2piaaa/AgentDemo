@@ -309,3 +309,67 @@ async def test_import_continuation_is_conversation_only_and_can_lookup_local_his
     assert response.status_code == 200
     _, done = sse(await c.post(CHAT + "stream", json=payload))
     assert [v["title"] for v in done["citations"]] == ["private.txt"]
+
+
+async def test_selected_documents_balance_fallback_and_ownership(ws, gateway):
+    c = ws.client
+    ids = []
+    for body in [
+        "验收 交付 项目 alpha " * 8000,
+        "前言" * 1000 + "验收 beta",
+        "验收 未选择 gamma",
+    ]:
+        response = await c.post("items", json={"title": "同名笔记", "content": body})
+        assert response.status_code == 201, response.text
+        ids.append(response.json()["id"])
+    selection = "items/selection?" + "&".join("ids=" + id for id in ids[:2])
+    preview = (await c.get(selection)).json()
+    assert {item["id"] for item in preview} == set(ids[:2])
+    assert all(set(item) == {"id", "title", "version"} for item in preview)
+    scope = {"mode": "items", "item_ids": ids[:2]}
+    payload = {"workspace": {"scope": scope}, "message": "验收 交付 项目"}
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    assert done["workspace"]["items"] == preview
+    assert {item["metadata"]["item_id"] for item in done["citations"]} == set(ids[:2])
+    sent = str(gateway[-1])
+    assert "alpha" in sent and "beta" in sent and "gamma" not in sent
+    payload["message"] = "比较一下"
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    assert {item["metadata"]["item_id"] for item in done["citations"]} == set(ids[:2])
+    assert all(item["retrieval_method"] == "selected_excerpt" for item in done["citations"])
+    payload["conversation_id"] = done["conversation_id"]
+    scope["item_ids"] = ids[1:]
+    assert (await c.post(CHAT + "stream", json=payload)).status_code == 409
+    payload.pop("conversation_id")
+    ws.uid = ws.other
+    assert (await c.get(selection)).status_code == 404
+    assert (await c.post(CHAT + "stream", json=payload)).status_code == 404
+    ws.uid = ws.owner
+    await c.delete("items/" + ids[1])
+    assert (await c.get(selection)).status_code == 404
+    assert (await c.post(CHAT + "stream", json=payload)).status_code == 404
+    assert len(gateway) == 2
+
+
+async def test_selection_editions_and_conflicting_scopes(ws, gateway):
+    c = ws.client
+    key = (await c.post("items", json={"title": "A", "content": "原版内容"})).json()["id"]
+    resp = await c.post(
+        f"items/{key}/versions", json={"expected_version": 1, "content": "修订内容"}
+    )
+    assert resp.status_code == 200
+    for mode, version, text in [("first", 1, "原版内容"), ("current", 2, "修订内容")]:
+        scope = {"mode": "items", "item_ids": [key], "edition": mode}
+        payload = {"workspace": {"scope": scope}, "message": "列举要点"}
+        _, done = sse(await c.post(CHAT + "stream", json=payload))
+        assert done["workspace"]["items"][0]["version"] == version
+        assert done["citations"][0]["content"] == text
+        assert text in str(gateway[-1])
+    for scope in [
+        {"mode": "items"},
+        {"mode": "items", "item_ids": [key] * 9},
+        {"mode": "items", "item_ids": [key], "space_ids": [key]},
+        {"mode": "none", "item_ids": [key]},
+    ]:
+        payload["workspace"]["scope"] = scope
+        assert (await c.post(CHAT + "stream", json=payload)).status_code == 422

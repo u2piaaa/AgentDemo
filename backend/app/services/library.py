@@ -73,6 +73,29 @@ async def require_spaces(
     return rows
 
 
+async def selected_items(
+    session: AsyncSession, user_id: UUID, ids: list[UUID], edition: str
+) -> list[dict]:
+    """Return a bounded manifest only after checking ownership of the entire selection."""
+    rows = (
+        await session.execute(
+            select(Doc.item_id, Doc.title, Doc.version)
+            .join(LibraryItem, LibraryItem.id == Doc.item_id)
+            .where(
+                Doc.user_id == user_id,
+                LibraryItem.user_id == user_id,
+                Doc.item_id.in_(ids),
+                Doc.version == (1 if edition == "first" else LibraryItem.version),
+                Doc.status.in_(("indexed", "superseded")),
+            )
+            .order_by(Doc.item_id)
+        )
+    ).all()
+    if len(rows) != len(set(ids)):
+        raise HTTPException(404, "所选资料已不可用，请从资料库重新选择")
+    return [{"id": str(key), "title": title, "version": version} for key, title, version in rows]
+
+
 async def list_spaces(session: AsyncSession, user_id: UUID) -> list[SpaceView]:
     docs = func.count(LibraryItem.id).filter(LibraryItem.kind == "document")
     episodes = func.count(LibraryItem.id).filter(LibraryItem.kind == "episode")

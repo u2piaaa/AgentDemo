@@ -26,7 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { workspaceApi } from "../../api";
-import { dateLabel, toggle, type Item, type Kind, type Paged, type Space } from "./types";
+import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 import { Emblem, Empty, Pages, SearchBox, Status } from "./Shared";
 
@@ -148,7 +148,7 @@ export function Library({
   initialKind?: Kind | "";
   initialQuery?: string;
 }) {
-  const { revision, refresh, spaces, notify, open } = useWorkspace();
+  const { revision, refresh, spaces, notify, open, options, compose } = useWorkspace();
   const [kind, setKind] = useState<Kind | "">(initialKind);
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState(space?.id ?? "");
@@ -258,6 +258,13 @@ export function Library({
       {!!selected.length && (
         <div className="selection-bar">
           <strong>已选 {selected.length} 项</strong>
+          <button
+            className="text-link"
+            disabled={action.busy || selected.length > 8}
+            onClick={() => compose(selectionOptions(options, selected))}
+          >
+            <MessageSquarePlus size={16} /> {selected.length > 8 ? "提问最多选 8 份" : "就选中资料提问"}
+          </button>
           {spaces.length ? (
             <>
               <select aria-label="目标空间" value={target} onChange={(e) => setTarget(e.target.value)}>

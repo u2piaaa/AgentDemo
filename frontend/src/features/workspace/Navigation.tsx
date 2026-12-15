@@ -118,13 +118,20 @@ export function QuickStart() {
   const { open, navigate, options } = useWorkspace();
   return (
     <div className="first-actions" aria-label="快速开始">
-      <button
-        type="button"
-        onClick={() => open({ type: "add", mode: "upload", ids: options.scope.space_ids })}
-      >
-        <Files />
-        导入资料
-      </button>
+      {options.scope.mode !== "universal" && options.scope.mode !== "spaces" ? (
+        <button type="button" onClick={() => navigate("library")}>
+          <Files />
+          选资料提问
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => open({ type: "add", mode: "upload", ids: options.scope.space_ids })}
+        >
+          <Files />
+          导入资料
+        </button>
+      )}
       <button type="button" onClick={() => navigate("history")}>
         <HistoryIcon />
         接续对话

@@ -71,7 +71,7 @@ import {
 } from "./api";
 import { useWorkspaceState, WorkspaceContext, type Workspace } from "./features/workspace/Workspace";
 import { freshOptions, type Options, type Page } from "./features/workspace/types";
-import { AnswerBody, ChatControls, RoutingHint } from "./features/workspace/ChatControls";
+import { AnswerBody, ChatControls, RoutingHint, SelectedSources } from "./features/workspace/ChatControls";
 import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/workspace/Navigation";
 import { Mark } from "./features/workspace/Shared";
 import { displayLabel } from "./features/runtime/display";
@@ -1546,7 +1546,9 @@ export function App() {
                 <div className="empty-state">
                   <div className="welcome-mark"><Mark size={46}/></div>
                   <h3>{desk.options.scope.mode === "none" ? "开始一次独立提问" :
+                    desk.options.scope.mode === "items" ? "想从所选资料中了解什么？" :
                     desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" : "今天想聊点什么？"}</h3>
+                  <SelectedSources/>
                 </div>
               ) : (
                 messages.map((message) => (

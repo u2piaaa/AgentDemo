@@ -262,7 +262,9 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
       </div>
       {mode !== "read" && (
         <div className="inline-confirm">
-          {mode === "remove" && <p>删除对话、附件、片段和定时计划，并停止关联任务？独立副本和运行审计会保留。</p>}
+          {mode === "remove" && (
+            <p>删除对话、附件、片段和定时计划，并停止关联任务？独立副本和运行审计会保留。</p>
+          )}
           <button className="secondary-action" onClick={() => setMode("read")} disabled={action.busy}>
             <X size={14} />
             取消

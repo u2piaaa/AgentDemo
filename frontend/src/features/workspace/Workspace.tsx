@@ -8,6 +8,7 @@ import {
   type Options,
   type Page,
   type Preset,
+  type SelectedItem,
   type Sheet,
   type Space,
 } from "./types";
@@ -101,9 +102,17 @@ export function useWorkspaceState(userId?: string) {
   const effective =
     !options.model_ids.length && catalog ? { ...options, model_ids: [catalog.default_id] } : options;
   const modelIds = effective.model_ids;
+  const params = new URLSearchParams({ edition: effective.scope.edition });
+  effective.scope.item_ids?.forEach((id) => params.append("ids", id));
+  const selection = useResource<SelectedItem[]>(
+    userId && effective.scope.mode === "items" ? "items/selection?" + params : null,
+    revision,
+  );
   const unavailable =
     !!catalog &&
-    (effective.scope.space_ids.some((id) => !spaces.find((s) => s.id === id)) ||
+    (selection.loading ||
+      !!selection.error ||
+      effective.scope.space_ids.some((id) => !spaces.find((s) => s.id === id)) ||
       modelIds.some((id) => !catalog.models.some((m) => m.id === id)) ||
       (!!effective.persona_id && !presets.some((p) => p.id === effective.persona_id)));
   return {
@@ -125,6 +134,7 @@ export function useWorkspaceState(userId?: string) {
     setOptions,
     loadError,
     unavailable,
+    selection,
     local: modelIds.includes("local"),
   };
 }

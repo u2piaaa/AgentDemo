@@ -166,3 +166,12 @@
 .schedule-actions { flex-wrap: wrap; }
 .schedule-actions .destructive { margin-left: auto; }
 :is(input,textarea)::placeholder { opacity: 1; color: var(--text-muted); }
+
+.selected-sources { display:flex; max-width:min(760px,100%); flex-wrap:wrap; gap:6px; justify-content:center; }
+.selected-sources button { max-width:100%; min-width:0; color:var(--text-soft); }
+.selected-sources button span { max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.selected-sources svg { flex:none; color:var(--primary); }
+@container canvas (max-width: 650px) {
+  .selected-sources button { min-height:44px; }
+  .selected-sources button span { max-width:50cqw; }
+}

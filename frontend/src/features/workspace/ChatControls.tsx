@@ -167,7 +167,7 @@ function Choice({
 }
 
 function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
-  const { options, spaces, compose, setOptions, open } = useWorkspace();
+  const { options, spaces, compose, setOptions, open, navigate, selection } = useWorkspace();
   const [scope, setScope] = useState(options.scope);
   const change = bound && !sameScope(scope, options.scope);
   function apply() {
@@ -203,6 +203,25 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
         active={scope.mode === "none"}
         click={() => setScope({ ...freshOptions().scope, mode: "none" })}
       />
+      {options.scope.mode === "items" ? (
+        <Choice
+          icon={FileText}
+          label={spaceLabel(options.scope, spaces)}
+          hint={selection.data?.map((s) => s.title).join("、") ?? "从资料库选择"}
+          active={scope.mode === "items"}
+          click={() => setScope(options.scope)}
+        />
+      ) : (
+        <Choice
+          icon={FileText}
+          label="选择特定资料"
+          hint="前往资料库，选 1 至 8 份对照提问"
+          click={() => {
+            close();
+            navigate("library");
+          }}
+        />
+      )}
       <div className="menu-label">项目空间 · 可多选</div>
       {spaces.map((s) => (
         <button
@@ -212,7 +231,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
           aria-pressed={scope.space_ids.includes(s.id)}
           onClick={() => {
             const ids = toggle(scope.space_ids, s.id);
-            setScope({ ...scope, mode: "spaces", space_ids: ids });
+            setScope({ mode: "spaces", space_ids: ids, edition: scope.edition });
           }}
         >
           <Emblem item={s} size={15} />
@@ -235,7 +254,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
           }}
         />
       )}
-      {(scope.mode === "universal" || scope.mode === "spaces") && (
+      {(scope.mode === "universal" || scope.mode === "spaces" || scope.mode === "items") && (
         <label className="check-option">
           <input
             type="checkbox"
@@ -355,7 +374,7 @@ export function ChatControls({
           <>
             {scope.mode !== "none" && (
               <>
-                {scope.mode !== "conversation" && (
+                {scope.mode !== "conversation" && scope.mode !== "items" && (
                   <Choice
                     icon={FilePlus2}
                     label="导入资料"
@@ -515,8 +534,28 @@ export function ChatControls({
   );
 }
 
+export function SelectedSources() {
+  const { selection, open } = useWorkspace();
+  if (!selection.data?.length) return null;
+  return (
+    <div className="selected-sources" aria-label="所选资料">
+      {selection.data.map((s) => (
+        <button
+          type="button"
+          key={s.id}
+          className="filter-chip"
+          title={s.title}
+          onClick={() => open({ type: "detail", id: s.id, version: s.version })}
+        >
+          <FileText size={15} />
+          <span>{s.title}</span>v{s.version}
+        </button>
+      ))}
+    </div>
+  );
+}
 export function RoutingHint() {
-  const { catalog, options, local, unavailable, loadError, refresh } = useWorkspace();
+  const { catalog, options, local, unavailable, loadError, refresh, selection } = useWorkspace();
   if (loadError)
     return (
       <button className="text-link inline-error" type="button" onClick={refresh}>
@@ -524,6 +563,13 @@ export function RoutingHint() {
       </button>
     );
   if (!catalog) return <span>正在读取模型配置…</span>;
+  if (selection.loading) return <span>正在核对资料版本…</span>;
+  if (selection.error)
+    return (
+      <button type="button" className="text-link inline-error" onClick={refresh}>
+        {selection.error} · 重试
+      </button>
+    );
   if (unavailable) return <span className="inline-error">所选空间、画像或模型已不可用，请重新选择。</span>;
   const hosts = [...new Set(options.model_ids.map((id) => catalog.models.find((m) => m.id === id)?.host))];
   if (local)
@@ -607,7 +653,12 @@ export function AnswerBody({
       {trace && (
         <div className="trace-scope">
           <Layers3 size={14} />
-          <span>{spaceLabel(trace.options.scope, trace.spaces)}</span>
+          <span title={trace.items?.map((item) => `${item.title} v${item.version}`).join("、")}>
+            {spaceLabel(trace.options.scope, trace.spaces)}
+          </span>
+          {trace.items && new Set(citations.map((c) => c.metadata?.item_id)).size < trace.items.length && (
+            <span>本轮引用未覆盖所有选定资料</span>
+          )}
           {trace.persona && <span>{trace.persona}</span>}
           <span>{trace.models.map((m) => m.name).join(" / ")}</span>
           {trace.episode_id && (
@@ -636,6 +687,9 @@ export function AnswerBody({
                 </small>
                 <ChevronDown size={15} />
               </summary>
+              {c.retrieval_method === "selected_excerpt" && (
+                <span className="muted">未命中关键词或语义匹配，摘录所选资料的开头段落。</span>
+              )}
               <pre>{c.content}</pre>
               {c.metadata?.item_id && (
                 <button
