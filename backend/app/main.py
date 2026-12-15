@@ -18,6 +18,7 @@ from app.api.routes import (
     task_schedules,
     tasks,
     tools,
+    transfer,
     workspace,
 )
 from app.core.config import get_settings
@@ -52,7 +53,7 @@ class AccessTokenMiddleware(BaseHTTPMiddleware):
 class AuthResponseHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith("/api/auth/"):
+        if request.url.path.startswith(("/api/auth/", "/api/workspace/")):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -96,6 +97,7 @@ def create_app() -> FastAPI:
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(memory.router, prefix="/api")
     app.include_router(workspace.router, prefix="/api")
+    app.include_router(transfer.router, prefix="/api")
     app.include_router(history.router, prefix="/api")
     app.include_router(tools.router, prefix="/api")
     app.include_router(mcp.router, prefix="/api")

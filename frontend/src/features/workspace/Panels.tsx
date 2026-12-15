@@ -3,7 +3,6 @@ import {
   ArrowUpRight,
   Box,
   CircleHelp,
-  Database,
   Files,
   FolderPlus,
   History as HistoryIcon,
@@ -18,6 +17,7 @@ import { GlobalSearch, History, ImportHistory } from "./History";
 import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
 import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";
+import { Transfer } from "./Transfer";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
@@ -112,15 +112,7 @@ function SettingsPage() {
             <ArrowUpRight size={15} />
           </button>
         </section>
-        <section>
-          <h3>
-            <Database size={18} />
-            本机数据
-          </h3>
-          <p>
-            资料、索引、映射和对话保存在本机数据库。可在资料详情导出指定版本的文本，在对话历史导出会话 JSON。
-          </p>
-        </section>
+        <Transfer />
       </div>
     </>
   );

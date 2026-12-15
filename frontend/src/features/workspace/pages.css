@@ -246,3 +246,14 @@
 .history-msg-actions strong { margin-right:auto; }
 .answer-choices { margin:8px 0; }
 @media(max-width:650px){ .source-focus button, .history-msg-actions button { min-height:44px; } }
+
+.transfer-options { display:flex; align-items:center; flex-wrap:wrap; gap:12px 16px; }
+.transfer-options select { max-width:min(100%,260px); }
+.transfer-options label { min-height:44px; display:flex; align-items:center; gap:7px; cursor:pointer; }
+.transfer-options label input { flex:none; width:17px; height:17px; margin:0; }
+.transfer-preview { background:var(--surface-soft); border-radius:14px; margin:16px 0 8px; padding:18px; }
+.transfer-preview summary { cursor:pointer; color:var(--text-soft); padding:7px 0; }
+.transfer-preview details { margin:5px 0; }
+.transfer-preview ul { max-height:220px; overflow:auto; padding-left:1.5em; margin:3px 0; }
+.transfer-preview .transfer-options { margin-top:12px; }
+@media(max-width:650px){ .transfer-options button, .transfer-options select, .transfer-preview summary { min-height:44px; } }
