@@ -49,7 +49,7 @@ import {
   getAuthStatus,
   getConversations,
   getDocuments,
-  getMessages,
+  getChatWindow,
   getMcpPrompts,
   getMcpResources,
   getMcpServers,
@@ -121,6 +121,8 @@ import type {
   User
 } from "./types";
 
+import { approvalMessage, useChatWindow } from "./features/workspace/useChatWindow";
+
 function providerLabel(provider: string | undefined): string {
   return provider === "mcp_server" ? "MCP" : "本机";
 }
@@ -139,7 +141,8 @@ export function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<DraftMessage[]>([]);
+  const windowedChat = useChatWindow();
+  const { messages, setMessages, earlierTools, messageListRef, followLatest } = windowedChat;
   const [tools, setTools] = useState<ToolManifest[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
   const [mcpResources, setMcpResources] = useState<McpResource[]>([]);
@@ -192,7 +195,6 @@ export function App() {
   const [confirmationDecisions, setConfirmationDecisions] = useState<Record<string, ConfirmationDecision>>({});
   const executionTraceRef = useRef<Record<string, ExecutionTrace>>({});
   const pendingConfirmationConversationRef = useRef<string | null>(null);
-  const messageListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const taskStatusRef = useRef<Record<string, string>>({});
@@ -206,7 +208,6 @@ export function App() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const [cancellingApproval, setCancellingApproval] = useState(false);
-  const followLatest = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const desk = useWorkspaceState(currentUser?.id);
   const compactLayout = useMediaQuery("(max-width: 1100px)");
@@ -254,7 +255,7 @@ export function App() {
     setTasks([]);
     setSchedules([]);
     setCitations([]);
-    setMessages([]);
+    windowedChat.replace();
     setConfirmationDecisions({});
     taskStatusRef.current = {};
     executionTraceRef.current = {};
@@ -389,7 +390,7 @@ export function App() {
       return;
     }
     if (!activeConversationId) {
-      setMessages([]);
+      windowedChat.replace();
       setDocuments([]);
       setCitations([]);
       setTasks([]);
@@ -408,10 +409,11 @@ export function App() {
     }
     let active = true;
     const revision = attachmentRevision.current;
-    Promise.all([getMessages(activeConversationId), getDocuments(activeConversationId)]).then(
-      ([loadedMessages, loadedDocuments]) => {
+    Promise.all([getChatWindow(activeConversationId), getDocuments(activeConversationId)]).then(
+      ([loadedWindow, loadedDocuments]) => {
         if (!active) return;
-        setMessages(loadedMessages);
+        windowedChat.replace(loadedWindow);
+        const loadedMessages = loadedWindow.items;
         if (revision === attachmentRevision.current) setDocuments(loadedDocuments);
         const filteredTraces = (() => {
           const messageIds = new Set(loadedMessages.map((message) => message.id));
@@ -501,10 +503,10 @@ export function App() {
         if (completedTask && !isStreaming) {
           setStatus(taskStatusLabel(completedTask.status));
           if (!streamStopped.current && !pendingConfirmationConversationRef.current) {
-            const nextMessages = await getMessages(activeConversationId!);
+            const nextMessages = await getChatWindow(activeConversationId!);
             if (!isActive) return;
-            setMessages(nextMessages);
-            setCitations(extractLatestCitations(nextMessages));
+            windowedChat.replace(nextMessages);
+            setCitations(extractLatestCitations(nextMessages.items));
             desk.refresh();
           }
         }
@@ -536,7 +538,7 @@ export function App() {
   const filteredConversations = conversations;
 
   const toolHistory = useMemo(() => {
-    const fromMessages = messages.flatMap((message) => traceFromMessage(message)?.toolCalls ?? []);
+    const fromMessages = [...earlierTools, ...messages].flatMap((message) => traceFromMessage(message)?.toolCalls ?? []);
     const fromLive = Object.values(executionTraces).flatMap((trace) => trace.toolCalls);
     const seen = new Set<string>();
     return [...fromMessages, ...fromLive].filter((tool) => {
@@ -545,7 +547,7 @@ export function App() {
       seen.add(key);
       return true;
     });
-  }, [executionTraces, messages]);
+  }, [executionTraces, messages, earlierTools]);
 
   useEffect(() => {
     setIsEditingTitle(false);
@@ -815,7 +817,7 @@ export function App() {
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
-        setMessages([]);
+        windowedChat.replace();
         setDocuments([]);
         setCitations([]);
         executionTraceRef.current = {};
@@ -859,7 +861,7 @@ export function App() {
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
-        setMessages([]);
+        windowedChat.replace();
         setDocuments([]);
         setCitations([]);
         setTasks([]);
@@ -970,9 +972,9 @@ export function App() {
       if (!current()) return;
       pendingConfirmationConversationRef.current = null;
       setConfirmationDecisions((current) => ({ ...current, [tool.id]: "cancelled" }));
-      const loaded = await getMessages(activeConversationId);
+      const loaded = await getChatWindow(activeConversationId);
       if (!current()) return;
-      setMessages(loaded);
+      windowedChat.replace(loaded);
       executionTraceRef.current = {};
       setExecutionTraces({});
       setStatus("已取消工具审批");
@@ -986,19 +988,9 @@ export function App() {
     }
   }
 
-  function findPreviousUserMessage(assistantMessageId: string): string {
-    const assistantIndex = messages.findIndex((message) => message.id === assistantMessageId);
-    for (let index = assistantIndex - 1; index >= 0; index -= 1) {
-      if (messages[index]?.role === "user") {
-        return messages[index].content;
-      }
-    }
-    return "";
-  }
-
   async function handleConfirmTool(assistantSourceId: string, tool: ToolTrace) {
     if (!activeConversationId || isStreaming || cancellingApproval) return;
-    const originalMessage = findPreviousUserMessage(assistantSourceId);
+    const originalMessage = approvalMessage(assistantSourceId, messages, earlierTools);
     if (!originalMessage) {
       setFeedback({message:"原始提问已不可用，无法继续审批。"});
       return;
@@ -1144,9 +1136,9 @@ export function App() {
           void getTasks(conversationId).then((items) => { if (streamScope.current.isCurrent(version)) setTasks(items); }).catch(() => undefined);
           return;
         }
-        const loadedMessages = await getMessages(conversationId);
+        const loadedMessages = await getChatWindow(conversationId);
         if (!streamScope.current.isCurrent(version)) return;
-        const persistedAssistant = [...loadedMessages].reverse().find((message) => message.role === "assistant");
+        const persistedAssistant = [...loadedMessages.items].reverse().find((message) => message.role === "assistant");
         if (persistedAssistant) {
           const finalTrace = hasVisibleTraceSteps(liveTrace) ? liveTrace : traceFromDoneEvent(event.data);
           executionTraceRef.current = {
@@ -1155,7 +1147,7 @@ export function App() {
           };
           setExecutionTraces((current) => ({ ...current, [persistedAssistant.id]: finalTrace }));
         }
-        setMessages(loadedMessages);
+        windowedChat.replace(loadedMessages);
         setDocuments(loadedDocuments);
         void getTasks(conversationId).then((items) => { if (streamScope.current.isCurrent(version)) setTasks(items); }).catch(() => undefined);
       }).catch((error) => {
@@ -1243,7 +1235,7 @@ export function App() {
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
-        setMessages([]);
+        windowedChat.replace();
         setCitations([]);
         setTasks([]);
         executionTraceRef.current = {};
@@ -1659,6 +1651,13 @@ export function App() {
               followLatest.current = nearEnd;
               setShowJumpToLatest(!nearEnd);
             }}>
+              {windowedChat.offset>0 && activeConversationId && <div className="earlier-load">
+                <button type="button" className="filter-chip" disabled={windowedChat.loading || isStreaming}
+                  onClick={() => void windowedChat.loadEarlier(activeConversationId)}>
+                  {windowedChat.loading ? "正在读取…" : `加载更早消息 · 还有 ${windowedChat.offset} 条`}
+                </button>
+                {windowedChat.error && <span role="alert" className="inline-error">{windowedChat.error}</span>}
+              </div>}
               {messages.length === 0 ? (
                 <div className="empty-state">
                   <div className="welcome-mark"><Mark size={46}/></div>
@@ -1688,6 +1687,13 @@ export function App() {
                   </Fragment>
                 ))
               )}
+              {windowedChat.pending.map(message => (
+                <article className="message assistant earlier-approval" key={message.id}>
+                  <strong>早期消息有待确认的操作</strong>
+                  <p>{approvalMessage(message.id, messages, earlierTools)}</p>
+                  {renderExecutionTrace(message)}
+                </article>
+              ))}
             </div>
             {showJumpToLatest && <button className="jump-latest" type="button" onClick={() => {
               followLatest.current = true;

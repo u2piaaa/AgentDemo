@@ -208,3 +208,8 @@
 .markdown-body .missing-source > span { font-size:12px; margin-left:3px; }
 
 .earlier-source { padding:8px 0; min-height:44px; text-align:left; }
+
+
+.earlier-load { display:grid; justify-items:center; margin:0 auto 20px; gap:8px; }
+.earlier-load .filter-chip { min-height:44px; }
+.earlier-approval > p { margin:6px 0; color:var(--text-soft); font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; }

@@ -3,6 +3,7 @@ import type {
   Conversation,
   KnowledgeDocument,
   Message,
+  MessageWindow,
   McpPrompt,
   McpResource,
   McpServer,
@@ -141,6 +142,12 @@ export async function getConversations(): Promise<Conversation[]> {
   const response = await request("/api/conversations", { headers: authHeaders() });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "对话列表加载失败"));
   return response.json();
+}
+
+export function getChatWindow(conversationId: string, offset?: number, limit = 48) {
+  const params = new URLSearchParams({ view: "chat", limit: String(limit) });
+  if (offset !== undefined) params.set("offset", String(offset));
+  return workspaceApi<MessageWindow>(`history/${conversationId}/window?${params}`);
 }
 
 export async function getMessages(conversationId: string): Promise<Message[]> {

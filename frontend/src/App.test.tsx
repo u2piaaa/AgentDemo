@@ -15,7 +15,8 @@ vi.mock("./api", async (importOriginal) => ({
   getConversations: vi.fn().mockResolvedValue([
     { id: "c1", title: "First chat" }, { id: "c2", title: "Second chat" },
   ]),
-  getMessages: vi.fn(async (id) => [{ id: `a-${id}`, role: "assistant", content: id === "c1" ? "First saved answer" : "Second saved answer" }]),
+  getChatWindow: vi.fn(async (id) => ({ offset: 0, total: 1, earlier_tools: [], matches: [],
+    items: [{ id: `a-${id}`, role: "assistant", content: id === "c1" ? "First saved answer" : "Second saved answer" }] })),
   getDocuments: vi.fn().mockResolvedValue([]), getTools: vi.fn().mockResolvedValue([]),
   getMcpServers: vi.fn().mockResolvedValue([]), getMcpResources: vi.fn().mockResolvedValue([]),
   getMcpPrompts: vi.fn().mockResolvedValue([]), getTasks: vi.fn().mockResolvedValue([]),

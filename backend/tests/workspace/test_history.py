@@ -246,3 +246,61 @@ async def test_selective_import_preview_is_read_only_account_bound_and_atomic(ws
         not r["duplicate"]
         for r in (await c.post("history/preview", files=package())).json()["items"][:1]
     )
+
+
+@pytest.mark.integration
+async def test_history_windows_seek_matches_and_keep_older_approvals_without_private_state(ws):
+    body = {
+        "title": "Time",
+        "messages": [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"item-{i}"}
+            for i in range(116)
+        ],
+    }
+    c = ws.client
+    upload = await c.post("history/import", files={"file": ("t.json", json.dumps(body).encode())})
+    cid = upload.json()["created"][0]
+    url = f"history/{cid}/window"
+    async with ws.sessions() as db:
+        rows = list(
+            await db.scalars(
+                select(Message)
+                .where(Message.conversation_id == UUID(cid))
+                .order_by(Message.created_at, Message.id)
+            )
+        )
+        rows[1].metadata_ = {
+            "approval": {"status": "pending", "message": "the question", "code": "private"},
+            "continuation": {"secret": "private"},
+            "tool_calls": [{"name": "lookup", "status": "pending"}],
+        }
+        rows[1].content = ""
+        rows[51].metadata_ = {"answers": [{"content": "A rare 100% match"}]}
+        rows[114].content = "rare 100% item"
+        await db.commit()
+    first = (await c.get(url)).json()
+    assert first["total"] == 115 and first["offset"] == 0 and len(first["items"]) == 48
+    assert first["items"][1]["content"] == "item-2"
+    assert not first["earlier_tools"]
+    search = (await c.get(url, params={"q": "RARE 100%"})).json()
+    assert search["matches"] == [50, 113]
+    assert search["offset"] == 48
+    assert (await c.get(url, params={"q": "private"})).json()["matches"] == []
+    assert (await c.get(url, params={"anchor": str(uuid4())})).status_code == 404
+    focused = (await c.get(url, params={"anchor": str(rows[47].id)})).json()
+    assert focused["items"][4]["content"] == "item-47"
+    assert focused["items"][23]["content"] == "item-66"
+    result = await c.get(url, params={"view": "chat"})
+    assert result.status_code == 200, result.text
+    latest = result.json()
+    assert latest["total"] == 116 and latest["offset"] == 68
+    assert latest["items"][-1]["content"] == "item-115"
+    assert latest["earlier_tools"][0]["metadata"]["approval"] == {"message": "the question"}
+    assert "private" not in result.text
+    start = await c.get(url, params={"view": "chat", "offset": 0, "limit": 3})
+    assert not start.json()["earlier_tools"] and len(start.json()["items"]) == 3
+    assert start.json()["items"][1]["metadata"]["approval"]["message"] == "the question"
+    assert (await c.get(url, params={"view": "chat", "q": "item"})).status_code == 422
+    assert (await c.get(url, params={"limit": 101})).status_code == 422
+    ws.uid = ws.other
+    assert (await c.get(url)).status_code == 404

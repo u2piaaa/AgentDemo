@@ -31,6 +31,14 @@ export type Message = {
   metadata_?: Record<string, unknown>;
 };
 
+export type MessageWindow = {
+  total: number;
+  offset: number;
+  items: Message[];
+  matches: number[];
+  earlier_tools: Pick<Message, "id" | "role" | "content" | "metadata">[];
+};
+
 export type ToolManifest = {
   name: string;
   description: string;

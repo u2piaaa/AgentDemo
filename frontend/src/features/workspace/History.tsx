@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Archive,
   ArrowUpRight,
@@ -16,11 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { deleteConversation, getMessages, updateConversationTitle, workspaceApi } from "../../api";
-import type { Conversation, Message } from "../../types";
+import type { Conversation } from "../../types";
+import { useThreadWindow } from "./ThreadWindow";
 import { MessageContent } from "../chat/MessageContent";
 import { PageHeading, SourceCard } from "./Library";
 import { downloadText, Empty, Modal, Pages, SearchBox, Status } from "./Shared";
-import { dateLabel, errorText, type Answer, type HistoryRow, type Item, type Paged } from "./types";
+import { dateLabel, type Answer, type HistoryRow, type Item, type Paged } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 
 function HistoryButton({ row, active, onClick }: { row: HistoryRow; active?: boolean; onClick: () => void }) {
@@ -136,7 +137,7 @@ export function History() {
               ))}
               <Pages total={data.total} step={step} offset={offset} change={page} />
             </div>
-            <Thread key={row.id + (historyFocus?.last ?? "")} row={row} query={query} />
+            <Thread key={row.id + (historyFocus?.last ?? "") + query} row={row} query={query} />
           </div>
         ) : (
           <Empty
@@ -153,35 +154,19 @@ export function History() {
 function Thread({ row, query }: { row: HistoryRow; query: string }) {
   const { resume, selectChat, refreshChats, refresh, notify, open, historyFocus, focusHistory } =
     useWorkspace();
-  const [messages, setMessages] = useState<Message[]>();
+  const { messages, controls, preview, target, offset, loading, error } = useThreadWindow(
+    row.id,
+    query,
+    historyFocus?.first ?? historyFocus?.last,
+  );
   const [chosen, setChosen] = useState<Record<string, number>>(
     historyFocus?.last && historyFocus.answer != null ? { [historyFocus.last]: historyFocus.answer } : {},
   );
-  const preview = useRef<HTMLDivElement>(null);
   const start = messages?.findIndex((m) => m.id === (historyFocus?.first ?? historyFocus?.last)) ?? -1;
   const end = messages?.findIndex((m) => m.id === historyFocus?.last) ?? -1;
-  useEffect(() => {
-    if (!messages) return;
-    const match = preview.current?.querySelector("article.match");
-    if (match) match.scrollIntoView?.({ block: "nearest" });
-  }, [messages, start, query]);
   const [title, setTitle] = useState(row.title);
   const [mode, setMode] = useState<"read" | "rename" | "remove">("read");
-  const [fetchError, setFetchError] = useState("");
   const action = useAction();
-  useEffect(() => {
-    let mounted = true;
-    getMessages(row.id)
-      .then((rows) => {
-        if (mounted) setMessages(rows.filter((m) => m.content && m.role !== "system"));
-      })
-      .catch((e) => {
-        if (mounted) setFetchError(errorText(e));
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [row.id]);
   function update() {
     void action.run(async () => {
       if (mode === "remove") {
@@ -208,11 +193,16 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
     });
   }
   function exportChat() {
-    const thread = {
-      title: row.original_title ?? row.title,
-      messages: messages?.map(({ role, content }) => ({ role, content })),
-    };
-    downloadText(row.title + ".json", JSON.stringify(thread, null, 2), "application/json");
+    void action.run(async () => {
+      const all = await getMessages(row.id);
+      const thread = {
+        title: row.original_title ?? row.title,
+        messages: all
+          .filter((m) => m.content && (m.role === "user" || m.role === "assistant"))
+          .map(({ role, content }) => ({ role, content })),
+      };
+      downloadText(row.title + ".json", JSON.stringify(thread, null, 2), "application/json");
+    });
   }
   return (
     <section className="history-thread">
@@ -256,7 +246,7 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
               className="icon-button"
               aria-label="导出对话"
               title="导出对话 JSON"
-              disabled={!messages?.length}
+              disabled={action.busy || !messages?.length}
               onClick={exportChat}
             >
               <Download size={16} />
@@ -291,7 +281,8 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
           </button>
         </div>
       )}
-      <Status error={action.error || fetchError} loading={!messages} />
+      <Status error={action.error || error} loading={loading} />
+      {controls}
       <div className="history-preview" ref={preview}>
         {messages?.map((m, i) => {
           const answers = ((m.metadata ?? m.metadata_)?.answers ?? []) as Answer[];
@@ -307,7 +298,12 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
             (start >= 0 && i >= start && i <= end) ||
             (query.trim() && content.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
           return (
-            <article key={m.id} className={match ? "match" : ""}>
+            <article
+              key={m.id}
+              data-index={offset + i}
+              data-active={target === offset + i}
+              className={match ? "match" : ""}
+            >
               <div className="history-msg-actions">
                 <strong>{m.role === "user" ? "你" : "助手"}</strong>
                 <button

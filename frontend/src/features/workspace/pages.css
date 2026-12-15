@@ -282,3 +282,14 @@
  .topic-cloud button { padding-inline:10px; }
  .section-heading:has(.timeline-toggle) h3 { flex-basis:55%; }
 }
+
+
+.thread-navigation { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; padding:3px 10px; border-bottom:1px solid var(--line); }
+.thread-navigation .pagination { margin:0; gap:1px; flex-wrap:nowrap; }
+.thread-navigation .pagination > span { padding-inline:4px; }
+.history-preview article.match[data-active=true] { background:var(--primary-soft); }
+@media (max-width:640px) {
+  .thread-navigation { justify-content:center; padding:1px; }
+  .thread-navigation .icon-button { min-width:36px; }
+  .thread-navigation .pagination { font-size:11px; }
+}

@@ -6,7 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field, StrictInt, TypeAdapter, ValidationError
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -22,6 +22,7 @@ from app.services.history_import import (
     parse_threads,
     preview_threads,
 )
+from app.services.history_window import MessageWindow, matching_text, message_window
 from app.services.library import workspace_write
 
 router = APIRouter(prefix="/workspace/history", tags=["history"])
@@ -80,12 +81,8 @@ async def history(
     match = select(Message.content).where(*visible)
     keyword = q.strip().lower()
     if keyword:
-        # Search only user-visible answer bodies, never arbitrary tool or approval metadata.
-        fields = [Message.content] + [
-            Message.metadata_["answers"][i]["content"].astext for i in range(3)
-        ]
-        checks = [func.lower(field).contains(keyword, autoescape=True) for field in fields]
-        match = select(case(*zip(checks, fields, strict=True))).where(*visible, or_(*checks))
+        text, matched = matching_text(keyword)
+        match = select(text).where(*visible, matched)
         filters.append(
             or_(
                 func.lower(c.title).contains(keyword, autoescape=True),
@@ -122,6 +119,20 @@ async def history(
             for row, name, n, preview in result
         ],
     )
+
+
+@router.get("/{conversation_id}/window", response_model=MessageWindow)
+async def read_window(
+    conversation_id: UUID,
+    user: CurrentUser,
+    db: DB,
+    view: Literal["chat", "history"] = "history",
+    q: str = Query("", max_length=160),
+    anchor: UUID | None = None,
+    offset: int | None = Query(None, ge=0),
+    limit: int = Query(48, ge=1, le=100),
+):
+    return await message_window(db, user.id, conversation_id, view, q, anchor, offset, limit)
 
 
 @router.post("/preview")
