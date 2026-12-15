@@ -75,6 +75,7 @@ export type Citation = {
   retrieval_method?: string;
   metadata?: {
     item_id?: string;
+    attachment?: boolean;
     version?: number;
     start_char?: number;
     end_char?: number;

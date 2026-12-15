@@ -175,3 +175,5 @@
 
 
 .work-form .context-editor { font: 13px/1.72 ui-monospace, "Cascadia Code", monospace; overflow-wrap: anywhere; }
+
+.attachment-name { overflow-wrap: anywhere; }

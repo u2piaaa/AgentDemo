@@ -275,7 +275,9 @@ function FileQueue({
 export function AddSource({ sheet }: { sheet: AddSheet }) {
   const { open, refresh, notify, catalog, options, compose } = useWorkspace();
   const [mode, setMode] = useState(sheet.mode);
-  const [title, setTitle] = useState(() => (sheet.url ? new URL(sheet.url).hostname.slice(0, 260) : ""));
+  const [title, setTitle] = useState(
+    () => sheet.title ?? (sheet.url ? new URL(sheet.url).hostname.slice(0, 260) : ""),
+  );
   const [url, setUrl] = useState(sheet.url ?? "");
   const [content, setContent] = useState(sheet.content ?? "");
   const [tags, setTags] = useState("");
@@ -371,7 +373,7 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
                 />
               </label>
               <p className="muted">
-                {sheet.content
+                {sheet.content && sheet.mode === "web"
                   ? "正文来自本次网页工具返回的段落，可能已截断。请检查链接参数与内容，保存时不会再次访问网页。"
                   : addWeb
                     ? "可粘贴正文直接入库。留空会在新对话中准备请求，发送并确认后才会读取网页。未选空间时仅使用本对话。"

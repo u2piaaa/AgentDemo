@@ -2,7 +2,8 @@ import { useState } from "react";
 import { reindexDocument } from "../../api";
 import type { KnowledgeDocument } from "../../types";
 
-export function DocumentCard({ document, onUpdated, embeddingHost }: {
+export function DocumentCard({ document, onUpdated, onRead, embeddingHost }: {
+  onRead: () => void;
   document: KnowledgeDocument;
   onUpdated: (document: KnowledgeDocument) => void;
   embeddingHost?: string | null;
@@ -27,7 +28,10 @@ export function DocumentCard({ document, onUpdated, embeddingHost }: {
     }
   }
   return <div className="mini-card">
-    <strong>{document.title}</strong>
+    <strong className="attachment-name">{document.title}</strong>
+    <button className="text-link" type="button" disabled={busy} onClick={onRead}>
+      查阅与管理附件
+    </button>
     <span>{document.source_type.toUpperCase()} · {document.status === "indexed" ? "已索引" : document.status}</span>
     <p>{document.retrieval_mode === "hybrid" ? "语义与关键词" : "关键词检索"}</p>
     {embeddingHost && <label className="check-option">

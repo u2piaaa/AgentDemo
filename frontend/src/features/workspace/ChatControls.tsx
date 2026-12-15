@@ -982,6 +982,24 @@ export function AnswerBody({
               <pre tabIndex={0} aria-label="本轮资料原文" role="region">
                 {c.content}
               </pre>
+              {c.metadata?.attachment && conversation && (
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() =>
+                    open({
+                      type: "attachment",
+                      id: c.document_id,
+                      conversationId: conversation,
+                      start: c.metadata?.start_char,
+                      end: c.metadata?.end_char,
+                    })
+                  }
+                >
+                  <BookOpen size={15} />
+                  在附件中定位
+                </button>
+              )}
               {c.metadata?.item_id && (
                 <button
                   type="button"

@@ -430,6 +430,7 @@ async def validate_pending_workspace(
     user_id: UUID | None,
     settings: Settings,
     metadata: dict,
+    conversation_id: UUID,
 ) -> None:
     """A stale scope or deleted source cannot grant a new confirmation."""
     if user_id is None:
@@ -440,12 +441,11 @@ async def validate_pending_workspace(
     ids = {
         UUID(item["document_id"])
         for item in metadata.get("citations", [])
-        if (item.get("metadata") or {}).get("item_id")
     }
     if ids:
         service = RagService(session, user_id, scope=options.scope)
         statement = service._scope_statement(
-            select(KnowledgeDocument.id).where(KnowledgeDocument.id.in_(ids)), None, True
+            select(KnowledgeDocument.id).where(KnowledgeDocument.id.in_(ids)), conversation_id, True
         )
         if set(await session.scalars(statement)) != ids:
             raise HTTPException(409, "审批中的引用已变更，请取消原审批并重新提问")

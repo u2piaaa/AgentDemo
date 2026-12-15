@@ -182,7 +182,7 @@ export function App() {
   const [updatingScheduleIds, setUpdatingScheduleIds] = useState<Set<string>>(
     () => new Set()
   );
-  const [uploadStatus, setUploadStatus] = useState("No document uploaded in this chat.");
+  const [uploadStatus, setUploadStatus] = useState("");
   const [uploadError, setUploadError] = useState("");
   const [isUploading, setIsUploading] = useState(false);
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -399,7 +399,7 @@ export function App() {
       executionTraceRef.current = {};
       setExecutionTraces({});
       setConfirmationDecisions({});
-      setUploadStatus("No document uploaded in this chat.");
+      setUploadStatus("");
       return;
     }
     if (
@@ -425,11 +425,6 @@ export function App() {
         executionTraceRef.current = filteredTraces;
         setExecutionTraces(filteredTraces);
         setConfirmationDecisions({});
-        setUploadStatus(
-          loadedDocuments.length
-            ? `${loadedDocuments.length} document${loadedDocuments.length === 1 ? "" : "s"} in this chat.`
-            : "No document uploaded in this chat."
-        );
         setCitations(extractLatestCitations(loadedMessages));
       }
     ).catch((error) => {
@@ -604,6 +599,10 @@ export function App() {
       setConversations(items => [conversation, ...items.filter(c => c.id !== conversation.id)]);
       handleSelectConversation(conversation.id, conversation);
       desk.notify("已打开独立对话，原记录保留");
+    },
+    detach(id) {
+      attachmentRevision.current++;
+      setDocuments(items => items.filter(item => item.id !== id));
     },
     async refreshChats(deleted) {
       const current = currentThread();
@@ -1848,7 +1847,13 @@ export function App() {
                   <p className="muted">这里显示仅附到本对话的文件。资料库文档在回答的引用中查看。</p>
                 ) : (
                   documents.map((document) => (
-                    <DocumentCard key={document.id} document={document} embeddingHost={desk.local ? null : desk.catalog?.embedding_host} onUpdated={(updated) =>
+                    <DocumentCard key={document.id} document={document}
+                      onRead={() => {
+                        if (!activeConversationId) return;
+                        if (compactLayout) setIsInspectorOpen(false);
+                        desk.open({type:"attachment", id:document.id, conversationId:activeConversationId});
+                      }}
+                      embeddingHost={desk.local ? null : desk.catalog?.embedding_host} onUpdated={(updated) =>
                       setDocuments((current) => current.map((item) => item.id === updated.id ? updated : item))
                     } />
                   ))

@@ -546,6 +546,7 @@ class RagService:
             evidence={
                 **{key: value for key, value in (chunk.metadata_ or {}).items()
                    if key in {"start_char", "end_char", "retrieval_context"}},
+                **({"attachment": True} if document.conversation_id else {}),
                 **({"item_id": str(document.item_id), "version": document.version}
                    if document.item_id else {}),
             },

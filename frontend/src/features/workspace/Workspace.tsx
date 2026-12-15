@@ -175,6 +175,7 @@ export type Workspace = ReturnType<typeof useWorkspaceState> & {
   selectChat: (id: string) => void;
   resume: (conversation: Conversation) => void;
   refreshChats: (deleted?: string) => Promise<void>;
+  detach: (id: string) => void;
   usePreset: (preset: Pick<Preset, "instructions" | "kind"> & { id?: string }) => void;
 };
 export const WorkspaceContext = createContext<Workspace | null>(null);

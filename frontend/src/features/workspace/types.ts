@@ -120,11 +120,13 @@ export type Sheet =
       type: "add";
       mode: "upload" | "note" | "episode" | "web";
       ids?: string[];
+      title?: string;
       content?: string;
       url?: string;
     }
   | { type: "detail"; id: string; query?: string; version?: number; start?: number; end?: number }
   | { type: "bookmark"; messageId: string; preview: string; ids: string[]; answer?: number }
+  | { type: "attachment"; id: string; conversationId: string; start?: number; end?: number }
   | { type: "folder"; ids: string[] }
   | { type: "import" }
   | { type: "search" };

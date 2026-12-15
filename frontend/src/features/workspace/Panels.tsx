@@ -19,6 +19,7 @@ import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
 import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";
 import { SummaryManager } from "./SummaryManager";
+import { Attachment } from "./Attachment";
 import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
@@ -186,6 +187,7 @@ export function Editor() {
       {sheet?.type === "preference" && <SavePreference sheet={sheet} />}
       {sheet?.type === "space" && <SpaceEditor space={sheet.space} />}
       {sheet?.type === "detail" && <SourceDetail sheet={sheet} />}
+      {sheet?.type === "attachment" && <Attachment key={sheet.id} sheet={sheet} />}
       {sheet?.type === "preset" && <PresetEditor sheet={sheet} />}
       {sheet?.type === "add" && <AddSource sheet={sheet} />}
       {sheet?.type === "bookmark" && <BookmarkSource sheet={sheet} />}

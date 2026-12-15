@@ -26,8 +26,8 @@ export function DocumentReader({
   update,
 }: {
   text: string;
-  sheet: DetailSheet;
-  version: number;
+  sheet: Pick<DetailSheet, "version" | "start" | "end">;
+  version?: number;
   query: string;
   update: (v: string) => void;
 }) {

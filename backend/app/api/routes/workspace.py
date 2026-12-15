@@ -15,7 +15,7 @@ from app.services.workspace_turn import model_catalog, resolve_turn
 from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspacePreset
 from app.models.base import utc_now
-from app.services import excerpts, library, preferences
+from app.services import attachments, excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.library import owned, workspace_write
 from app.services.rag import RagService
@@ -158,6 +158,16 @@ async def update_preset(preset_id: UUID, payload: PresetUpdate, user: CurrentUse
 async def delete_preset(preset_id: UUID, user: CurrentUser, db: DB):
     async with workspace_write(db, user.id):
         await db.delete(await owned(db, WorkspacePreset, user.id, preset_id))
+
+
+@router.get("/attachments/{attachment_id}", response_model=attachments.AttachmentPreview)
+async def read_attachment(attachment_id: UUID, conversation_id: UUID, user: CurrentUser, db: DB):
+    return await attachments.preview(db, user.id, conversation_id, attachment_id)
+
+
+@router.delete("/attachments/{attachment_id}", status_code=204)
+async def delete_attachment(attachment_id: UUID, conversation_id: UUID, user: CurrentUser, db: DB):
+    await attachments.remove(db, user.id, conversation_id, attachment_id)
 
 
 @router.get("/items", response_model=LibraryPage)

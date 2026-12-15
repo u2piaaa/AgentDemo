@@ -104,7 +104,9 @@ class ToolApprovalStore:
             raise HTTPException(status_code=409, detail="Confirmation does not match the stored tool plan")
         await self._require_pending(message)
         if message.metadata_.get("workspace"):
-            await validate_pending_workspace(self.session, user_id, get_settings(), message.metadata_)
+            await validate_pending_workspace(
+                self.session, user_id, get_settings(), message.metadata_, message.conversation_id,
+            )
         await self.finish(message, "approved")
         return message
 
