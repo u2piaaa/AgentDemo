@@ -37,6 +37,28 @@ export function useChatWindow() {
     setError("");
     previousHeight.current = null;
   }
+  // A peer appended a reply. Keep older pages already displayed, including their tool history.
+  function reconcile(data: MessageWindow) {
+    const count = data.offset - offset;
+    if (count < 0 || count > messages.length ||
+        (count < messages.length && messages[count].id !== data.items[0]?.id)) {
+      replace(data);
+      return;
+    }
+    const tools = new Map(data.earlier_tools.map((item) => [item.id, item.metadata]));
+    const prefix = messages.slice(0, count).map((message) => {
+      if (!tools.has(message.id)) return message;
+      const metadata = { ...(message.metadata ?? message.metadata_) };
+      delete metadata.approval;
+      return { ...message, metadata: { ...metadata, ...tools.get(message.id) } };
+    });
+    const displayed = new Set(prefix.map((message) => message.id));
+    version.current++;
+    setEarlierTools(data.earlier_tools.filter((tool) => !displayed.has(tool.id)));
+    setMessages([...prefix, ...data.items]);
+    setError("");
+  }
+
   async function loadEarlier(id: string) {
     if (!offset || loading) return;
     const epoch = ++version.current;
@@ -70,6 +92,7 @@ export function useChatWindow() {
     offset,
     replace,
     loadEarlier,
+    reconcile,
     loading,
     error,
     messageListRef,

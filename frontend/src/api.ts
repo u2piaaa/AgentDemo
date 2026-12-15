@@ -27,6 +27,10 @@ const jsonHeaders = { "Content-Type": "application/json" };
 let authToken = readBrowserStorage("agent_auth_token");
 let accessToken = readBrowserStorage("agent_access_token");
 let sessionRequests = new AbortController();
+// Random per page, never a session credential. Used only to ignore our own refresh hints.
+const viewId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+  n.toString(16).padStart(2, "0"),
+).join("");
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(displayLabel(message)); }
@@ -37,6 +41,9 @@ async function request(url: string, init: RequestInit = {}): Promise<Response> {
   const signals = [sessionRequests.signal];
   if (init.signal) signals.push(init.signal);
   if (url.startsWith("/api/auth/")) signals.push(AbortSignal.timeout(15000));
+  if ((init.method && init.method !== "GET") || url.startsWith("/api/workspace/changes")) {
+    init = { ...init, headers: { ...init.headers, "x-agentdemo-view": viewId } };
+  }
   const response = await fetch(url, { ...init, signal: AbortSignal.any(signals) });
   if (response.status === 401 && startedWithToken && startedWithToken === authToken
       && !["/api/auth/login", "/api/auth/register"].includes(url)) {
@@ -142,16 +149,16 @@ export async function getCurrentUser(): Promise<User> {
   return response.json();
 }
 
-export async function getConversations(): Promise<Conversation[]> {
-  const response = await request("/api/conversations", { headers: authHeaders() });
+export async function getConversations(signal?: AbortSignal): Promise<Conversation[]> {
+  const response = await request("/api/conversations", { headers: authHeaders(), signal });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "对话列表加载失败"));
   return response.json();
 }
 
-export function getChatWindow(conversationId: string, offset?: number, limit = 48) {
+export function getChatWindow(conversationId: string, offset?: number, limit = 48, signal?: AbortSignal) {
   const params = new URLSearchParams({ view: "chat", limit: String(limit) });
   if (offset !== undefined) params.set("offset", String(offset));
-  return workspaceApi<MessageWindow>(`history/${conversationId}/window?${params}`);
+  return workspaceApi<MessageWindow>(`history/${conversationId}/window?${params}`, "GET", undefined, signal);
 }
 
 export async function getMessages(conversationId: string): Promise<Message[]> {
@@ -192,9 +199,9 @@ export async function getMcpPrompts(): Promise<McpPrompt[]> {
   return response.json();
 }
 
-export async function getDocuments(conversationId: string | null): Promise<KnowledgeDocument[]> {
+export async function getDocuments(conversationId: string | null, signal?: AbortSignal): Promise<KnowledgeDocument[]> {
   const query = conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : "";
-  const response = await request(`/api/knowledge/documents${query}`, { headers: authHeaders() });
+  const response = await request(`/api/knowledge/documents${query}`, { headers: authHeaders(), signal });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "附件加载失败"));
   return response.json();
 }

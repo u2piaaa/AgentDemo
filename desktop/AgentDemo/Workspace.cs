@@ -65,6 +65,17 @@ namespace AgentDemo
             HttpLink(address, out var url) && url.Scheme == "http" && url.Host == "127.0.0.1"
             && url.Port == UiPort;
 
+        // Handoff accepts a conversation fragment only. Never forward a query, session or access token.
+        internal string BrowserAddress(string requested = null)
+        {
+            if (!LocalPage(requested)) return Address;
+            string fragment = new Uri(requested).Fragment;
+            if (fragment.StartsWith("#chat/", StringComparison.Ordinal)
+                && Guid.TryParseExact(fragment.Substring(6), "D", out var chat))
+                return Address + "#chat/" + chat.ToString("D");
+            return Address;
+        }
+
         internal static bool HttpLink(string address, out Uri url) =>
             Uri.TryCreate(address, UriKind.Absolute, out url)
             && (url.Scheme == "https" || url.Scheme == "http") && url.UserInfo.Length == 0

@@ -23,6 +23,7 @@ import { Attachment } from "./Attachment";
 import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
+import { LocalAccess, onDevice } from "./LocalAccess";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
@@ -61,6 +62,7 @@ function SettingsPage() {
             </button>
           </div>
         </section>
+        <LocalAccess />
         <NewChatDefaults />
         <section>
           <h3>
@@ -95,8 +97,9 @@ function SettingsPage() {
             </div>
           )}
           <p>
-            只列出后端已配置的服务，连通性以实际请求为准。在服务器的 backend/.env
-            调整模型后，重启后端并刷新配置。密钥不传给浏览器。
+            这里列出已配置的服务，连通性以实际请求为准。{onDevice()
+              ? "在客户端的托盘菜单里打开「模型设置」。保存后，退出并重新打开 AgentDemo。"
+              : "请在服务器的 backend/.env 调整模型并重启后端。"}密钥不传给浏览器。
           </p>
           <p>
             同一个服务配置两个及以上模型后，可在模型菜单开启自动选择，自己指定常用与深度分析模型。以本轮文本按规则选择，不用其他服务判断。模型选择记录可在回答下方查看。

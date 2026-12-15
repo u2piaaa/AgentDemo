@@ -121,6 +121,8 @@ import type {
   User
 } from "./types";
 
+import { consumeChatLink, inClient, onDevice, WebEntry } from "./features/workspace/LocalAccess";
+import { useWorkspaceChanges } from "./features/workspace/useWorkspaceChanges";
 import { approvalMessage, useChatWindow } from "./features/workspace/useChatWindow";
 
 function providerLabel(provider: string | undefined): string {
@@ -349,8 +351,11 @@ export function App() {
     getConversations().then((items) => {
       if (!active || !current()) return;
       setConversations(items);
-      setActiveConversationId(items[0]?.id ?? null);
-      desk.setOptions(items[0] ? items[0].last_workspace ?? freshOptions() : null);
+      const requested = consumeChatLink();
+      const selected = requested ? items.find((item) => item.id === requested) : items[0];
+      if (requested && !selected) desk.notify("当前账号中找不到这段对话，请检查登录账号。");
+      setActiveConversationId(selected?.id ?? null);
+      desk.setOptions(selected ? selected.last_workspace ?? freshOptions() : null);
     }).catch(failed);
     getTools().then((items) => { if (active) setTools(items); }).catch(failed);
     setIsLoadingMcp(true);
@@ -529,6 +534,54 @@ export function App() {
   const activeConversation = useMemo(
     () => conversations.find((item) => item.id === activeConversationId),
     [activeConversationId, conversations]
+  );
+
+  const sync = useWorkspaceChanges(
+    currentUser?.id,
+    Boolean(desk.sheet || isStreaming || cancellingApproval || isUploading || isLoggingOut ||
+      isCreatingTask || isCreatingSchedule || isEditingTitle || isSavingTitle || conversationToDelete ||
+      isScheduleComposerOpen || windowedChat.loading),
+    async (change, signal) => {
+      const current = currentThread();
+      const relevant = () => current() && !signal.aborted;
+      if (change.chats) {
+        const updated = await getConversations(signal);
+        if (!relevant()) return false;
+        const next = updated.find((chat) => chat.id === activeConversationId);
+        if (activeConversationId && activeConversation && !next) {
+          leaveThread();
+          setActiveConversationId(null);
+          desk.notify("这段对话已在其他窗口删除。未发送的文字保留在输入框里。");
+        } else if (activeConversationId && next && !streamStopped.current) {
+          const [tail, attachments] = await Promise.all([
+            getChatWindow(activeConversationId, undefined, 48, signal),
+            getDocuments(activeConversationId, signal),
+          ]);
+          if (!relevant()) return false;
+          setDocuments(attachments);
+          const changed = next.updated_at !== activeConversation?.updated_at ||
+            tail.total !== windowedChat.offset + messages.length ||
+            messages.at(-1)?.id !== tail.items.at(-1)?.id;
+          const waiting = pendingConfirmationConversationRef.current === activeConversationId ||
+            [...earlierTools, ...messages].some((m) => hasPendingConfirmation(traceFromMessage(m) ?? undefined));
+          if (changed || waiting) {
+            windowedChat.reconcile(tail);
+            executionTraceRef.current = {};
+            pendingConfirmationConversationRef.current = null;
+            setExecutionTraces({});
+            setConfirmationDecisions({});
+            setCitations(extractLatestCitations(tail.items));
+            const needsDecision = [...tail.earlier_tools, ...tail.items]
+              .some((m) => hasPendingConfirmation(traceFromMessage(m) ?? undefined));
+            setStatus(needsDecision ? "等待工具确认" : "已同步");
+            if (!followLatest.current && changed) setShowJumpToLatest(true);
+          }
+        }
+        setConversations(updated);
+      }
+      if (change.library) desk.refresh();
+      return true;
+    },
   );
 
   const filteredConversations = conversations;
@@ -1424,7 +1477,10 @@ export function App() {
         <form className="auth-panel" onSubmit={handleAuthSubmit}>
           <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
           <h1>{authMode === "login" ? "登录工作区" : "创建本地账户"}</h1>
-          <p className="auth-lead">在对话中查找资料，接续上一次的工作。</p>
+          <p className="auth-lead">{onDevice()
+            ? authMode === "register" ? "账号和资料保存在这台电脑上，无需邮箱。"
+              : "首次使用请先注册。已有本机账号可直接登录。"
+            : "在对话中查找资料，接续上一次的工作。"}</p>
           <div className="auth-tabs" role="group" aria-label="登录方式">
             <button
               className={authMode === "login" ? "auth-tab active" : "auth-tab"}
@@ -1484,6 +1540,10 @@ export function App() {
             {authMode === "login" ? <LogIn size={18} aria-hidden="true" /> : <UserPlus size={18} aria-hidden="true" />}
             {isAuthenticating ? "正在验证…" : authMode === "login" ? "进入工作区" : "创建账户"}
           </button>
+          {onDevice() && <div className="auth-device">
+            <span><CircleDot size={13} aria-hidden="true" />{inClient() ? "本机客户端" : "本机网页版"}</span>
+            {inClient() ? <WebEntry /> : <span>与客户端共用资料</span>}
+          </div>}
         </form>
       </main>
     );
@@ -1622,6 +1682,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <WebEntry compact chat={activeConversationId} />
             <button className="icon-button app-shortcut" title="常用应用" aria-label="打开常用应用" onClick={() => navigate("workflows")}>
               <Sparkles size={17}/>应用
             </button>
@@ -1666,7 +1727,10 @@ export function App() {
                   <div className="welcome-mark"><Mark size={46}/></div>
                   <h3>{desk.options.scope.mode === "none" ? "开始一次独立提问" :
                     desk.options.scope.mode === "items" ? "想从所选资料中了解什么？" :
-                    desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" : "今天想聊点什么？"}</h3>
+                    desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" :
+                    desk.local ? "想从资料中查找什么？" : "今天想聊点什么？"}</h3>
+                  {desk.local && desk.options.scope.mode === "universal" &&
+                    <p className="local-hint">导入一份资料，输入关键词，即可在本机查找原文。</p>}
                   <SelectedSources/>
                 </div>
               ) : (
@@ -2053,6 +2117,12 @@ export function App() {
           </div>
         </div>
       ) : null}
+      {sync.offline && !desk.sheet && !conversationToDelete && (
+        <div className="local-reconnect" role="status">
+          正在重新连接本机工作区，请确认 AgentDemo 已打开。
+          <button type="button" onClick={sync.retry}>立即重试</button>
+        </div>
+      )}
       <Sheets/>
     </main>
     </WorkspaceContext.Provider>

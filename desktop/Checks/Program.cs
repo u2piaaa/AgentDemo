@@ -45,6 +45,11 @@ namespace AgentDemo.Checks
             Expect(config.Packaged && config.Home == Path.Combine(Directory.GetParent(dir).FullName, "data", "Personal"), "portable data");
             Expect(config.Address == "http://127.0.0.1:5173/", "default address");
             Expect(config.LocalPage(config.Address + "#settings"), "settings route");
+            string link = config.Address + "#chat/" + Guid.NewGuid().ToString("D");
+            Expect(config.BrowserAddress(link) == link, "browser can resume a chat");
+            Expect(config.BrowserAddress(link + "?token=secret") == config.Address, "omit untrusted fragment");
+            Expect(config.BrowserAddress(config.Address + "?token=secret") == config.Address, "omit query");
+            Expect(config.BrowserAddress("https://example.org/") == config.Address, "reject foreign handoff");
             Expect(config.LocalPage(config.Address + "#spaces/123"), "space route");
             foreach (var bad in new[] {
                 "http://localhost:5173", "https://127.0.0.1:5173", "http://127.0.0.1:8000/",

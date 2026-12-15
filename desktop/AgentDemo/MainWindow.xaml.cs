@@ -78,7 +78,7 @@ namespace AgentDemo
             else if (ready && !busy) _ = ShowPageAsync();
         }
 
-        private async void LaunchBrowser()
+        private async void LaunchBrowser(string requested = null)
         {
             if (exiting) return;
             if (!await host.Probe.ReadyAsync())
@@ -87,7 +87,8 @@ namespace AgentDemo
                 return;
             }
             if (exiting) return;
-            if (!Workspace.OpenLink(config.Address))
+            string target = config.BrowserAddress(requested);
+            if (!Workspace.OpenLink(target))
             {
                 FocusWindow();
                 MessageBox.Show(this, "请将这个本机地址粘贴到浏览器中打开。\n\n" + config.Address,
@@ -192,7 +193,7 @@ namespace AgentDemo
             {
                 e.Handled = true;
                 if (!e.IsUserInitiated || !ready) return;
-                if (config.LocalPage(e.Uri)) LaunchBrowser();
+                if (config.LocalPage(e.Uri)) LaunchBrowser(e.Uri);
                 else Workspace.OpenLink(e.Uri);
             };
             core.NavigationCompleted += (_, e) =>

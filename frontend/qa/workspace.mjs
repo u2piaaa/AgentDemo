@@ -23,9 +23,10 @@ const file = (name, content, mimeType = "text/plain") => ({
   buffer: Buffer.from(content),
 });
 
-async function open(mobile = false) {
+async function open(mobile = false, desktopShell = false) {
   const ctx = await browser.newContext({
     locale: "zh-CN",
+    ...(desktopShell ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.0" } : {}),
     viewport: mobile ? { width: 375, height: 812 } : { width: 1366, height: 858 },
     colorScheme: mobile ? "dark" : "light",
   });
@@ -83,7 +84,7 @@ async function open(mobile = false) {
     await b(/选择模型，Orchid/).waitFor();
   }
   await scan(mobile ? "Dark home" : "Home");
-  return { page, ctx, q, b, send, scan, compare };
+  return { page, ctx, q, b, send, scan, compare, user, password };
 }
 
 async function desktop() {
@@ -252,6 +253,74 @@ async function desktop() {
   console.log("PASS split library transfer, explicit membership recovery, round-trip export");
 }
 
+async function pairedViews() {
+  const { page, ctx, q, b, send, scan, user, password } = await open(false, true);
+  const second = await browser.newContext({ locale: "zh-CN", viewport: { width: 1260, height: 850 } });
+  const web = await second.newPage();
+  web.setDefaultTimeout(14000);
+  web.on("pageerror", (error) => errors.push(error.message));
+  web.on("request", (request) => {
+    if (/^https?:/.test(request.url()) && !request.url().startsWith(origin)) errors.push("Off-origin request");
+  });
+  const button = (name) => web.getByRole("button", { name, exact: true });
+  await send("在独立客户端记录候机楼 Gate-118");
+  await q(".message.assistant > .message-actions").waitFor();
+  const link = page.getByRole("link", { name: "在浏览器打开当前对话" });
+  const href = await link.getAttribute("href");
+  assert.equal(new URL(href).origin + "/", origin);
+  assert.equal(new URL(href).search, "");
+  assert.match(new URL(href).hash, /^#chat\/[\da-f-]{36}$/);
+  await scan("Desktop handoff");
+  await b("新对话").click();
+  await send("这是另一段对话 Gate-442");
+  await q(".message.assistant > .message-actions").waitFor();
+
+  await web.goto(href);
+  await web.locator("#auth-username").fill(user);
+  await web.locator("#auth-password").fill(password);
+  await button("进入工作区").click();
+  await web.locator(".message.user").filter({ hasText: "Gate-118" }).waitFor();
+  assert.doesNotMatch(await web.locator(".message-list").innerText(), /Gate-442/);
+  assert.equal(new URL(web.url()).hash, "#chat");
+  await web.locator("#chat-input").fill("网页草稿不要覆盖");
+  await q(".conversation-select").nth(1).click();
+  await q(".message.user").filter({ hasText: "Gate-118" }).waitFor();
+  await send("新增核对 Station-775");
+  await q(".message.assistant > .message-actions").nth(1).waitFor();
+  await web.bringToFront();
+  await web.locator(".message.user").filter({ hasText: "Station-775" }).waitFor();
+  assert.equal(await web.locator("#chat-input").inputValue(), "网页草稿不要覆盖");
+  await web.locator("#chat-input").fill("请读取这个链接 https://example.com/fixture");
+  await button("发送消息").click();
+  await web.locator(".confirmation-actions").first().waitFor();
+  await page.bringToFront();
+  await b(/确认执行/).waitFor();
+  await q("#chat-input").fill("客户端草稿");
+  await b("取消", q(".confirmation-actions")).click();
+  await b(/确认执行/).waitFor({ state: "hidden" });
+  await web.bringToFront();
+  await web.locator(".confirmation-actions").first().waitFor({ state: "hidden" });
+  assert.deepEqual(readLines("fetch.txt"), []);
+
+  await button("新建空间").click();
+  await web.getByRole("dialog").getByRole("button", { name: "项目", exact: true }).click();
+  await web.getByLabel("空间名称").fill("共享航程");
+  await web.getByRole("dialog").getByRole("button", { name: "创建空间", exact: true }).click();
+  await web.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.bringToFront();
+  await b(/^共享航程/).waitFor();
+  assert.equal(await q("#chat-input").inputValue(), "客户端草稿");
+  await button("退出登录").click();
+  await button("进入工作区").waitFor();
+  await page.getByTitle("工作区设置").click();
+  await q(".local-address").waitFor();
+  assert.match(await q(".local-address").innerText(), /127\.0\.0\.1/);
+  await scan("Local settings");
+  await second.close();
+  await ctx.close();
+  console.log("PASS independent sessions, exact chat, cross-view updates, drafts, approvals, library and logout");
+}
+
 async function mobile() {
   const { page, ctx, q, b, send, scan, compare } = await open(true);
   await compare();
@@ -288,6 +357,7 @@ async function mobile() {
 
 try {
   await desktop();
+  await pairedViews();
   await mobile();
   assert.deepEqual(errors, []);
 } finally {
