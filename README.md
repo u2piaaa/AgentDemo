@@ -2,7 +2,9 @@
 
 把项目资料、聊天记录和模型回答放在一起。按空间或指定文件提问，回到引用原文核对，从选中的回答继续。没有模型密钥也能导入资料、查找原文、管理版本和接续旧对话。默认服务仅在本机开放。
 
-[中文使用指南](docs/memory-workspace/guide.md) · [安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
+**Windows 用户**可双击 `AgentDemo-Setup.exe` 安装。双击桌面「AgentDemo」使用客户端，或双击「AgentDemo 网页版」使用本机浏览器。两个入口各自登录，使用同一账号共用资料。关窗后可在托盘恢复或退出。仓库仅跟踪源码，单文件安装包在本地构建。
+
+[Windows 使用指南](docs/desktop/guide.md) · [Windows 打包与恢复](docs/desktop/architecture.md) · [桌面开发记录](docs/desktop/progress.md) · [中文使用指南](docs/memory-workspace/guide.md) · [从源码安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
 
 AgentDemo is a local-first workspace built with FastAPI, React, PostgreSQL,
 pgvector and LangGraph. The library holds versioned documents, notes and

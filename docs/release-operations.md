@@ -4,6 +4,11 @@ Use `test` for development, then merge checked commits into `run` and push both
 branches. The normal checkout serves 8000/5173; acceptance worktrees use other
 ports and a separate database. Git state and a live process are separate facts.
 
+For the Windows client, follow the [desktop release and recovery guide](desktop/architecture.md).
+An installed application serves its bundled frontend and backend. Updating a Git branch alone
+does not update that copy. Exit via the tray, rebuild the setup program after verification,
+install the checked update, and verify the live executable and assets.
+
 ## Before updating the running app
 
 1. Check `git worktree list`, `git branch --show-current` and

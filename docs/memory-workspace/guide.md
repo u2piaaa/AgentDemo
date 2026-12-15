@@ -6,7 +6,11 @@
 
 ## 打开工作区
 
-在已完成安装的 Windows 电脑上，进入项目根目录，用 PowerShell 运行下面的命令。
+已安装 Windows 客户端时，双击「AgentDemo」或「AgentDemo 网页版」即可。网页和客户端分别登录同一账号，资料和对话就会共享。关窗后仍可继续用网页，彻底退出请使用系统托盘菜单。详细步骤见 [Windows 使用指南](../desktop/guide.md)。
+
+### 从源码启动
+
+若需要单独运行仓库里的构建，请先退出已启动的客户端。然后进入已配置的项目根目录，用 PowerShell 运行下面的命令。
 
 ```powershell
 .\Start-AgentDemo.ps1
