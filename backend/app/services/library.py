@@ -21,6 +21,7 @@ from app.models.base import utc_now
 from app.schemas import KnowledgeDocumentCreate
 from app.services.rag import RagService
 from app.workspace_schemas import (
+    BatchItems,
     BulkAction,
     ItemDetail,
     ItemInput,
@@ -189,6 +190,33 @@ async def rematch_item(session: AsyncSession, item: LibraryItem):
         await match_space(session, space, item.id)
 
 
+async def batch_items(session: AsyncSession, user_id: UUID, payload: BatchItems):
+    ids = set(payload.item_ids)
+    rows = list(
+        await session.scalars(
+            select(LibraryItem).where(LibraryItem.user_id == user_id, LibraryItem.id.in_(ids))
+        )
+    )
+    if len(rows) != len(ids):
+        raise HTTPException(404, "所选资料已变化，请刷新后重新选择")
+    if payload.action == "delete":
+        await session.execute(
+            delete(LibraryItem).where(LibraryItem.user_id == user_id, LibraryItem.id.in_(ids))
+        )
+        return
+    for row in rows:
+        if payload.action == "add_tags":
+            tags = list(dict.fromkeys([*row.tags, *payload.tags]))
+        else:
+            tags = [tag for tag in row.tags if tag not in payload.tags]
+        if len(tags) > 20:
+            raise HTTPException(422, "每份资料最多 20 个标签，本次修改未保存")
+        if tags != row.tags:
+            row.tags = tags
+            await session.flush()
+            await rematch_item(session, row)
+
+
 async def bulk_membership(session: AsyncSession, user_id: UUID, payload: BulkAction):
     space = await owned(session, MemorySpace, user_id, payload.space_id)
     ids = set(payload.item_ids)
@@ -230,6 +258,72 @@ async def index_revision(
     )
 
 
+async def add_links(session: AsyncSession, item: LibraryItem, ids: list[UUID]):
+    """Explicitly chosen destinations are additions. Keep all other decisions."""
+    if not ids:
+        return
+    await session.execute(
+        delete(SpaceLink).where(SpaceLink.item_id == item.id, SpaceLink.space_id.in_(ids))
+    )
+    session.add_all(SpaceLink(item_id=item.id, space_id=s, decision="manual") for s in set(ids))
+
+
+async def upload_item(
+    session: AsyncSession,
+    user_id: UUID,
+    data: ItemInput,
+    content: str,
+    source_type: str,
+    relative_path: str | None,
+    expected_item: UUID | None,
+    expected_version: int | None,
+    embed: bool,
+) -> LibraryItem:
+    """One relative path per directory import. A change needs an explicit retry."""
+    uri = "upload:" + (relative_path or data.title)
+    if (expected_item is None) != (expected_version is None) or (
+        expected_item and not relative_path
+    ):
+        raise HTTPException(422, "更新文件夹资料需要完整的路径和版本信息")
+    if relative_path:
+        result = await session.execute(
+            select(LibraryItem, Doc.metadata_["content_sha256"].astext)
+            .join(Doc, Doc.item_id == LibraryItem.id)
+            .where(
+                Doc.user_id == user_id,
+                Doc.status == "indexed",
+                Doc.source_uri == uri,
+                LibraryItem.user_id == user_id,
+                LibraryItem.kind == "document",
+            )
+        )
+        row = result.one_or_none()
+        if expected_item and (not row or row[0].id != expected_item):
+            raise HTTPException(409, "原资料已变化，请重新导入")
+        if row:
+            item, digest = row
+            await require_spaces(session, user_id, data.space_ids)
+            if sha256(normalized(content).encode()).hexdigest() != digest:
+                if expected_version != item.version:
+                    raise HTTPException(
+                        409,
+                        {
+                            "code": "revision_required",
+                            "item_id": str(item.id),
+                            "version": item.version,
+                            "title": item.title,
+                        },
+                    )
+                await revise(
+                    session,
+                    item,
+                    RevisionInput(expected_version=expected_version, content=content, embed=embed),
+                )
+            await add_links(session, item, data.space_ids)
+            return item
+    return await add_item(session, user_id, data, content, source_type, uri=uri, embed=embed)
+
+
 async def add_item(
     session: AsyncSession,
     user_id: UUID,
@@ -261,16 +355,7 @@ async def add_item(
         )
         if duplicate:
             # Reimport can add a project, never remove an existing mapping.
-            if data.space_ids:
-                await session.execute(
-                    delete(SpaceLink).where(
-                        SpaceLink.item_id == duplicate.id, SpaceLink.space_id.in_(data.space_ids)
-                    )
-                )
-                session.add_all(
-                    SpaceLink(item_id=duplicate.id, space_id=s, decision="manual")
-                    for s in set(data.space_ids)
-                )
+            await add_links(session, duplicate, data.space_ids)
             return duplicate
     item = LibraryItem(
         user_id=user_id, kind=kind, title=data.title, tags=data.tags, message_id=message_id
@@ -355,8 +440,14 @@ async def library_page(
     offset: int = 0,
     limit: int = 30,
     unfiled: bool = False,
+    folder: str = "",
+    tag: str = "",
+    facets: bool = False,
 ) -> LibraryPage:
     filters = [LibraryItem.user_id == user_id, Doc.user_id == user_id, Doc.status == "indexed"]
+    prefix = "upload:" + (folder + "/" if folder else "")
+    if folder:
+        filters.append(Doc.source_uri.startswith(prefix, autoescape=True))
     if item_id:
         filters.append(LibraryItem.id == item_id)
     if kind:
@@ -376,6 +467,33 @@ async def library_page(
         filters.append(LibraryItem.id.in_(links.where(SpaceLink.space_id == space_id)))
     if unfiled:
         filters.append(LibraryItem.id.not_in(links))
+    folders, tags = {}, {}
+    if facets:
+        terms = (
+            select(func.jsonb_array_elements_text(LibraryItem.tags).label("tag"))
+            .join_from(LibraryItem, Doc, LibraryItem.id == Doc.item_id)
+            .where(*filters)
+            .subquery()
+        )
+        tag_counts = await session.execute(
+            select(terms.c.tag, func.count())
+            .group_by(terms.c.tag)
+            .order_by(func.count().desc(), terms.c.tag)
+        )
+        tags = dict(tag_counts.all())
+    if tag:
+        filters.append(LibraryItem.tags.contains([tag]))
+    if facets:
+        tail = func.substr(Doc.source_uri, len(prefix) + 1)
+        child = func.split_part(tail, "/", 1)
+        folder_counts = await session.execute(
+            select(child, func.count())
+            .join_from(LibraryItem, Doc, LibraryItem.id == Doc.item_id)
+            .where(*filters, Doc.source_uri.startswith(prefix, autoescape=True), tail.contains("/"))
+            .group_by(child)
+            .order_by(child)
+        )
+        folders = dict(folder_counts.all())
     query = (
         select(LibraryItem, Doc, func.left(Doc.library_text, 280), Message.conversation_id)
         .join(Doc, LibraryItem.id == Doc.item_id)
@@ -422,7 +540,7 @@ async def library_page(
                 excluded_ids=[m.space_id for m in mapped if m.decision == "excluded"],
             )
         )
-    return LibraryPage(items=items, total=total)
+    return LibraryPage(items=items, total=total, folders=folders, tags=tags)
 
 
 async def item_detail(

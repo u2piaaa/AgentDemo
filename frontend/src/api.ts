@@ -562,12 +562,25 @@ function stringOrUndefined(value: unknown): string | undefined {
 }
 
 /** Reuse authentication, request invalidation and the normal session-expiry path. */
+export class RevisionRequired extends ApiError {
+  constructor(public itemId: string, public version: number, public title: string) {
+    super(409, `与「${title}」v${version} 内容不同`);
+  }
+}
+
 export async function workspaceApi<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal): Promise<T> {
   const form = data instanceof FormData;
   const response = await request(`/api/workspace/${path}`, {
     method, signal, headers: form || data === undefined ? authHeaders() : jsonAuthHeaders(),
     body: form ? data : data === undefined ? undefined : JSON.stringify(data),
   });
+  if (path === "upload" && response.status === 409) {
+    const { detail } = await response.clone().json().catch(() => ({}));
+    if (detail?.code === "revision_required" && typeof detail.item_id === "string" &&
+        typeof detail.title === "string" && Number.isInteger(detail.version)) {
+      throw new RevisionRequired(detail.item_id, detail.version, detail.title);
+    }
+  }
   if (!response.ok) throw new ApiError(response.status, await readError(response, "请求失败，请重试"));
   return response.status === 204 ? undefined as T : response.json();
 }

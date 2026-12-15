@@ -42,6 +42,27 @@ TEXT_TYPES = {
 }
 
 
+def validate_relative_path(path: str, filename: str | None = None) -> str:
+    """Keep a display-only path. It is never resolved or read on the server."""
+    parts = path.split("/")
+    if (
+        not path
+        or len(path) > 1024
+        or re.search(r"[:\\\x00-\x1f\x7f]", path)
+        or any(
+            not p.strip()
+            or p != p.strip()
+            or len(p) > 260
+            or p.startswith(".")
+            or p.casefold() in {"dist", "node_modules", "__pycache__"}
+            for p in parts
+        )
+        or (filename is not None and (len(parts) < 2 or parts[-1] != filename))
+    ):
+        raise HTTPException(422, "目录路径无效，请重新选择文件夹")
+    return path
+
+
 async def read_file(file: UploadFile, limit: int = MAX_BYTES) -> tuple[str, bytes]:
     name = PurePosixPath((file.filename or "").replace("\\", "/")).name
     if not name.strip() or len(name) > 260 or re.search(r"[\x00-\x1f]", name):

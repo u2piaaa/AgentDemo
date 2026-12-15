@@ -17,7 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { workspaceApi, reindexDocument } from "../../api";
+import { workspaceApi, reindexDocument, RevisionRequired } from "../../api";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 import {
   dateLabel,
@@ -32,7 +32,12 @@ import { Modal, SpaceChecks, Status, downloadText } from "./Shared";
 
 const accepted =
   ".txt,.md,.mdx,.markdown,.pdf,.docx,.json,.jsonl,.csv,.tsv,.log,.rst,.yaml,.yml,.xml,.tex,.toml,.py,.ts,.tsx,.js,.jsx,.sql,.java,.rs,.go,.css,.srt,.vtt";
-type FileState = { file: File; state: "ready" | "reading" | "done" | "failed"; message: string };
+type FileState = {
+  file: File;
+  state: "ready" | "reading" | "done" | "failed" | "changed";
+  message: string;
+  conflict?: RevisionRequired;
+};
 type AddSheet = Extract<Sheet, { type: "add" }>;
 type DetailSheet = Extract<Sheet, { type: "detail" }>;
 
@@ -70,12 +75,15 @@ function FileQueue({
       return (
         !f.webkitRelativePath
           .split("/")
-          .some((p) => p.startsWith(".") || ["node_modules", "dist", "__pycache__"].includes(p)) &&
+          .some(
+            (p) => p.startsWith(".") || ["node_modules", "dist", "__pycache__"].includes(p.toLowerCase()),
+          ) &&
+        !/^(?:credentials?|secrets?|service[-_]?account|mcp\.servers)(?:[-_.]|$)/i.test(f.name) &&
         accepted.split(",").includes("." + f.name.split(".").pop()?.toLowerCase())
       );
     });
     const skipped = input.length - chosen.length;
-    setHint(skipped ? `已跳过 ${skipped} 个隐藏或不支持的文件。` : "");
+    setHint(skipped ? `已跳过 ${skipped} 个隐藏、可能含凭据或不支持的文件。` : "");
     setFiles((old) => [
       ...old,
       ...chosen
@@ -84,7 +92,8 @@ function FileQueue({
             !old.some(
               (x) =>
                 (x.file.webkitRelativePath || x.file.name) === (f.webkitRelativePath || f.name) &&
-                x.file.size === f.size,
+                x.file.size === f.size &&
+                x.file.lastModified === f.lastModified,
             ),
         )
         .map((file) => ({ file, state: "ready" as const, message: "待导入" })),
@@ -92,35 +101,41 @@ function FileQueue({
     if (picker.current) picker.current.value = "";
     if (folder.current) folder.current.value = "";
   }
-  async function upload() {
+  async function upload(confirm?: FileState) {
     if (locked) return;
     stop.current = false;
     setLocked(true);
     let done = 0;
-    const update = (file: File, state: FileState["state"], message: string) => {
+    const update = (file: File, state: FileState["state"], message: string, conflict?: RevisionRequired) => {
       if (mounted.current)
-        setFiles((old) => old.map((x) => (x.file === file ? { file, state, message } : x)));
+        setFiles((old) => old.map((x) => (x.file === file ? { file, state, message, conflict } : x)));
     };
     try {
-      for (const entry of files) {
+      for (const entry of confirm ? [confirm] : files) {
         if (stop.current) break;
-        if (entry.state === "done") continue;
+        if (entry.state === "done" || (entry.state === "changed" && !confirm)) continue;
         const file = entry.file;
         update(file, "reading", "解析并建立索引…");
         try {
           const data = new FormData();
           data.append("file", file);
+          if (file.webkitRelativePath) data.append("relative_path", file.webkitRelativePath);
+          if (confirm?.conflict) {
+            data.append("expected_item", confirm.conflict.itemId);
+            data.append("expected_version", String(confirm.conflict.version));
+          }
           ids.forEach((id) => data.append("space_ids", id));
           data.append("embed", String(embed));
           const saved = await workspaceApi<Item>("upload", "POST", data);
           update(
             file,
             "done",
-            `已入库 · ${saved.retrieval_mode === "hybrid" ? "混合索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
+            `已入库 · v${saved.version} · ${saved.retrieval_mode === "hybrid" ? "混合索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
           );
           done++;
         } catch (e) {
-          update(file, "failed", errorText(e));
+          if (e instanceof RevisionRequired) update(file, "changed", e.message, e);
+          else update(file, "failed", errorText(e));
         }
       }
     } finally {
@@ -131,7 +146,8 @@ function FileQueue({
       }
     }
   }
-  const left = files.filter((f) => f.state !== "done").length;
+  const changed = files.filter((f) => f.state === "changed").length;
+  const left = files.filter((f) => f.state !== "done" && f.state !== "changed").length;
   return (
     <>
       <input
@@ -183,7 +199,7 @@ function FileQueue({
       {hint && <p className="muted">{hint}</p>}
       {files.length > 0 && (
         <div className="file-queue" aria-live="polite">
-          {files.map(({ file, state, message }, i) => (
+          {files.map(({ file, state, message, conflict }, i) => (
             <div key={i} data-stage={state}>
               {state === "reading" ? (
                 <LoaderCircle className="spin" size={16} />
@@ -195,6 +211,16 @@ function FileQueue({
               <span>
                 {file.webkitRelativePath || file.name}
                 <small>{message}</small>
+                {conflict && (
+                  <button
+                    type="button"
+                    className="text-link"
+                    disabled={locked}
+                    onClick={() => void upload(files[i])}
+                  >
+                    保留旧版，保存为 v{conflict.version + 1}
+                  </button>
+                )}
               </span>
               {state !== "done" && (
                 <button
@@ -212,7 +238,9 @@ function FileQueue({
         </div>
       )}
       <p className="muted">
-        只导入本次选择的文件，不监视目录。同名且正文相同会复用原件。更新已有资料请打开原件，选择「新版本」。
+        {changed
+          ? `有 ${changed} 份文件内容变化。请逐项核对相对路径，关闭后未确认的文件会保留原版。`
+          : "文件夹保留相对路径，不监视本机。重新选择时复用未变内容，变更须确认，不会删除缺失文件。导入前请移出私密文件。"}
       </p>
       <div className="dialog-actions">
         {locked ? (
@@ -228,7 +256,7 @@ function FileQueue({
           </button>
         ) : (
           <button className="secondary-action" type="button" onClick={() => open(null)}>
-            {files.length && !left ? "完成" : "关闭"}
+            {files.length && !left && !changed ? "完成" : "关闭"}
           </button>
         )}
         {(!files.length || !!left) && (
@@ -615,6 +643,12 @@ function SourceEditor({
               >
                 <MessageSquarePlus size={14} /> 就这份资料提问
               </button>
+            )}
+            {item.source_uri?.startsWith("upload:") && item.source_uri.includes("/") && (
+              <span className="folder-label">
+                <FolderOpen size={15} />
+                {item.source_uri.slice(7)}
+              </span>
             )}
             {item.source_uri?.startsWith("http") && (
               <a href={item.source_uri} target="_blank" rel="noreferrer">

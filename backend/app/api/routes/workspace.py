@@ -16,9 +16,10 @@ from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreset
 from app.models.base import utc_now
 from app.services import library
-from app.services.file_import import extract_document, read_file
+from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.library import owned, workspace_write
 from app.workspace_schemas import (
+    BatchItems,
     BookmarkInput,
     BulkAction,
     ItemDetail,
@@ -118,6 +119,9 @@ async def list_items(
     kind: Literal["document", "episode"] | None = None,
     space_id: UUID | None = None,
     unfiled: bool = False,
+    folder: str = Query("", max_length=1024),
+    tag: str = Query("", max_length=40),
+    facets: bool = False,
     offset: int = Query(0, ge=0),
     limit: int = Query(30, ge=1, le=100),
 ):
@@ -128,6 +132,9 @@ async def list_items(
         kind=kind,
         space_id=space_id,
         unfiled=unfiled,
+        folder=validate_relative_path(folder) if folder else "",
+        tag=tag,
+        facets=facets,
         offset=offset,
         limit=limit,
     )
@@ -135,7 +142,8 @@ async def list_items(
 
 @router.get("/items/selection")
 async def preview_selection(
-    user: CurrentUser, db: DB,
+    user: CurrentUser,
+    db: DB,
     ids: Annotated[list[UUID], Query(min_length=1, max_length=8)],
     edition: Literal["current", "first"] = "current",
 ):
@@ -190,15 +198,34 @@ async def upload(
     file: UploadFile = File(...),
     space_ids: list[UUID] = Form(default_factory=list, max_length=100),
     embed: bool = Form(False),
+    relative_path: str | None = Form(None, max_length=1024),
+    expected_item: UUID | None = Form(None),
+    expected_version: int | None = Form(None, ge=1),
 ):
     name, raw = await read_file(file)
+    if relative_path:
+        validate_relative_path(relative_path, name)
     content, source_type = await run_in_threadpool(extract_document, name, raw)
     payload = ItemInput(title=name, space_ids=space_ids)
     async with workspace_write(db, user.id):
-        item = await library.add_item(
-            db, user.id, payload, content, source_type, uri=f"upload:{name}", embed=embed
+        item = await library.upload_item(
+            db,
+            user.id,
+            payload,
+            content,
+            source_type,
+            relative_path,
+            expected_item,
+            expected_version,
+            embed,
         )
         return await item_view(db, item)
+
+
+@router.post("/batch", status_code=204)
+async def batch_items(payload: BatchItems, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        await library.batch_items(db, user.id, payload)
 
 
 @router.post("/bookmarks", response_model=ItemView, status_code=201)

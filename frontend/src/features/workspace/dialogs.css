@@ -114,3 +114,7 @@
 @media (max-width:640px) {
   .source-meta .text-link, .source-meta a { min-height:44px; display:inline-flex; align-items:center; }
 }
+
+.file-queue span { overflow-wrap:anywhere; }
+.file-queue .text-link { margin-top:4px; text-align:left; }
+@media (max-width:650px){ .file-queue .text-link { min-height:44px; } }

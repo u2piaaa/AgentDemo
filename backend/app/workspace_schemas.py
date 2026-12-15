@@ -130,6 +130,18 @@ class BulkAction(StrictInput):
     action: Literal["link", "exclude", "reset"]
 
 
+class BatchItems(StrictInput):
+    item_ids: list[UUID] = Field(min_length=1, max_length=100)
+    action: Literal["add_tags", "remove_tags", "delete"]
+    tags: list[Tag] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def check_tags(self):
+        if (self.action == "delete") == bool(self.tags):
+            raise ValueError("请选择要操作的标签，删除资料时无需指定标签")
+        return self
+
+
 class ItemView(StrictInput):
     id: UUID
     title: str
@@ -153,6 +165,8 @@ class ItemView(StrictInput):
 class LibraryPage(BaseModel):
     items: list[ItemView]
     total: int
+    folders: dict[str, int] = Field(default_factory=dict)
+    tags: dict[str, int] = Field(default_factory=dict)
 
 
 class VersionView(BaseModel):

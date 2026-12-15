@@ -26,6 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { workspaceApi } from "../../api";
+import { FolderPath, ManageSelection, type Facets } from "./LibraryTools";
 import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
 import { Emblem, Empty, Pages, SearchBox, Status } from "./Shared";
@@ -105,6 +106,12 @@ export function SourceCard({
           </span>
           <ChevronRight size={16} />
         </span>
+        {item.source_uri?.startsWith("upload:") && item.source_uri.includes("/") && (
+          <span className="folder-label" title={item.source_uri.slice(7)}>
+            <FolderOpen size={14} />
+            <span>{item.source_uri.slice(7, item.source_uri.lastIndexOf("/"))}</span>
+          </span>
+        )}
         <span className="excerpt">{item.preview}</span>
         <span className="source-tags">
           {spaces
@@ -154,13 +161,22 @@ export function Library({
   const [scope, setScope] = useState(space?.id ?? "");
   const [selected, pick] = useState<string[]>([]);
   const [target, setTarget] = useState(space?.id ?? "");
+  const [folder, setFolder] = useState("");
+  const [tag, setTag] = useState("");
   const [offset, setOffset] = useState(0);
   const action = useAction();
   const params = new URLSearchParams({ q: query, limit: String(step), offset: String(offset) });
+  params.set("facets", "true");
+  if (folder) params.set("folder", folder);
+  if (tag) params.set("tag", tag);
   if (kind) params.set("kind", kind);
   if (scope === "unfiled") params.set("unfiled", "true");
   else if (scope) params.set("space_id", scope);
-  const { data, loading, error } = useResource<Paged<Item>>("items?" + params, revision, query ? 220 : 0);
+  const { data, loading, error } = useResource<Paged<Item> & Facets>(
+    "items?" + params,
+    revision,
+    query ? 220 : 0,
+  );
   const page = (value: number) => {
     setOffset(value);
     pick([]);
@@ -199,6 +215,8 @@ export function Library({
             value={scope}
             onChange={(e) => {
               setScope(e.target.value);
+              setFolder("");
+              setTag("");
               page(0);
             }}
           >
@@ -225,6 +243,7 @@ export function Library({
                 aria-pressed={kind === f.value}
                 onClick={() => {
                   setKind(f.value);
+                  if (f.value === "episode") setFolder("");
                   page(0);
                 }}
               >
@@ -233,6 +252,25 @@ export function Library({
               </button>
             ))}
           </div>
+        )}
+        {(tag || (data?.tags && Object.keys(data.tags).length > 0)) && (
+          <select
+            aria-label="按标签筛选"
+            className="tag-select"
+            value={tag}
+            onChange={(e) => {
+              setTag(e.target.value);
+              page(0);
+            }}
+          >
+            <option value="">所有标签</option>
+            {tag && (!data || !Object.hasOwn(data.tags, tag)) && <option value={tag}>{tag}</option>}
+            {Object.entries(data?.tags ?? {}).map(([name, count]) => (
+              <option value={name} key={name}>
+                #{name} · {count}
+              </option>
+            ))}
+          </select>
         )}
         {data && <span className="muted">{data.total} 项</span>}
         {!!data?.items.length && (
@@ -255,6 +293,16 @@ export function Library({
           </button>
         )}
       </div>
+      {kind !== "episode" && (
+        <FolderPath
+          path={folder}
+          folders={data?.folders}
+          go={(value) => {
+            setFolder(value);
+            page(0);
+          }}
+        />
+      )}
       {!!selected.length && (
         <div className="selection-bar">
           <strong>已选 {selected.length} 项</strong>
@@ -292,6 +340,7 @@ export function Library({
               新建空间
             </button>
           )}
+          <ManageSelection ids={selected} disabled={action.busy} clear={() => pick([])} />
         </div>
       )}
       <Status loading={loading} error={error || action.error} />
@@ -309,12 +358,18 @@ export function Library({
           </div>
         ) : (
           <Empty
-            icon={query ? Search : kind === "episode" ? Bookmark : Archive}
-            title={query ? "没有匹配的资料" : kind === "episode" ? "还没有记忆片段" : "这里还没有资料"}
+            icon={query || tag || folder ? Search : kind === "episode" ? Bookmark : Archive}
+            title={
+              query || tag || folder
+                ? "没有匹配的资料"
+                : kind === "episode"
+                  ? "还没有记忆片段"
+                  : "这里还没有资料"
+            }
           >
             <p>
-              {query
-                ? "搜索当前版本的内容，试试其他关键词。"
+              {query || tag || folder
+                ? "试试其他关键词、标签或目录。"
                 : kind === "episode"
                   ? "在回答下方点收藏，或直接写下需要记住的事。"
                   : "导入本地文件或写一份笔记，就可以在新对话中查找原文。"}
