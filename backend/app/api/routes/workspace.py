@@ -1,0 +1,223 @@
+"""Authenticated, owner-scoped personal workspace API."""
+
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
+
+from app.api.routes.auth import CurrentUser
+from app.db.database import get_session
+from app.models import LibraryItem, MemorySpace, WorkspacePreset
+from app.models.base import utc_now
+from app.services import library
+from app.services.file_import import extract_document, read_file
+from app.services.library import owned, workspace_write
+from app.workspace_schemas import (
+    BookmarkInput,
+    BulkAction,
+    ItemDetail,
+    ItemInput,
+    ItemView,
+    LibraryPage,
+    PresetInput,
+    PresetView,
+    RevisionInput,
+    SpaceInput,
+    SpaceView,
+    TextInput,
+)
+
+router = APIRouter(prefix="/workspace", tags=["workspace"])
+DB = Annotated[AsyncSession, Depends(get_session)]
+
+
+@router.get("/spaces", response_model=list[SpaceView])
+async def spaces(user: CurrentUser, db: DB):
+    return await library.list_spaces(db, user.id)
+
+
+@router.post("/spaces", response_model=SpaceView, status_code=201)
+async def create_space(payload: SpaceInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        space = MemorySpace(**payload.model_dump(), user_id=user.id)
+        db.add(space)
+        await db.flush()
+        await library.match_space(db, space)
+    return next(s for s in await library.list_spaces(db, user.id) if s.id == space.id)
+
+
+@router.put("/spaces/{space_id}", response_model=SpaceView)
+async def update_space(space_id: UUID, payload: SpaceInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        space = await owned(db, MemorySpace, user.id, space_id)
+        for key, value in payload.model_dump().items():
+            setattr(space, key, value)
+        space.revision += 1
+        await library.match_space(db, space)
+    return next(s for s in await library.list_spaces(db, user.id) if s.id == space_id)
+
+
+@router.delete("/spaces/{space_id}", status_code=204)
+async def delete_space(space_id: UUID, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        await db.delete(await owned(db, MemorySpace, user.id, space_id))
+
+
+@router.get("/presets", response_model=list[PresetView])
+async def presets(user: CurrentUser, db: DB):
+    return list(
+        await db.scalars(
+            select(WorkspacePreset)
+            .where(WorkspacePreset.user_id == user.id)
+            .order_by(WorkspacePreset.created_at)
+        )
+    )
+
+
+@router.post("/presets", response_model=PresetView, status_code=201)
+async def create_preset(payload: PresetInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        preset = WorkspacePreset(**payload.model_dump(), user_id=user.id)
+        db.add(preset)
+    return preset
+
+
+@router.put("/presets/{preset_id}", response_model=PresetView)
+async def update_preset(preset_id: UUID, payload: PresetInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        preset = await owned(db, WorkspacePreset, user.id, preset_id)
+        if preset.kind != payload.kind:
+            raise HTTPException(422, "不能更改类型")
+        for key, value in payload.model_dump().items():
+            setattr(preset, key, value)
+    return preset
+
+
+@router.delete("/presets/{preset_id}", status_code=204)
+async def delete_preset(preset_id: UUID, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        await db.delete(await owned(db, WorkspacePreset, user.id, preset_id))
+
+
+@router.get("/items", response_model=LibraryPage)
+async def list_items(
+    user: CurrentUser,
+    db: DB,
+    q: str = Query("", max_length=160),
+    kind: Literal["document", "episode"] | None = None,
+    space_id: UUID | None = None,
+    unfiled: bool = False,
+    offset: int = Query(0, ge=0),
+    limit: int = Query(30, ge=1, le=100),
+):
+    return await library.library_page(
+        db,
+        user.id,
+        q=q,
+        kind=kind,
+        space_id=space_id,
+        unfiled=unfiled,
+        offset=offset,
+        limit=limit,
+    )
+
+
+@router.get("/items/{item_id}", response_model=ItemDetail)
+async def get_item(
+    item_id: UUID, user: CurrentUser, db: DB, version: int | None = Query(None, ge=1)
+):
+    return await library.item_detail(db, user.id, item_id, version)
+
+
+async def item_view(db: AsyncSession, item: LibraryItem) -> ItemView:
+    await db.flush()
+    return (await library.library_page(db, item.user_id, item_id=item.id)).items[0]
+
+
+@router.post("/items", response_model=ItemView, status_code=201)
+async def add_text(payload: TextInput, user: CurrentUser, db: DB):
+    # A source link is provenance only. Remote access always uses chat and ToolExecutor.
+    if payload.source_url:
+        try:
+            link = urlsplit(payload.source_url)
+            if (
+                link.scheme not in {"http", "https"}
+                or not link.hostname
+                or link.username is not None
+                or link.password is not None
+            ):
+                raise ValueError
+        except ValueError:
+            raise HTTPException(422, "请输入有效的 HTTP(S) 来源链接") from None
+    async with workspace_write(db, user.id):
+        item = await library.add_item(
+            db,
+            user.id,
+            payload,
+            payload.content,
+            "web" if payload.source_url else "note",
+            kind=payload.kind,
+            uri=payload.source_url,
+            embed=payload.embed,
+        )
+        return await item_view(db, item)
+
+
+@router.post("/upload", response_model=ItemView, status_code=201)
+async def upload(
+    user: CurrentUser,
+    db: DB,
+    file: UploadFile = File(...),
+    space_ids: list[UUID] = Form(default_factory=list, max_length=100),
+    embed: bool = Form(False),
+):
+    name, raw = await read_file(file)
+    content, source_type = await run_in_threadpool(extract_document, name, raw)
+    payload = ItemInput(title=name, space_ids=space_ids)
+    async with workspace_write(db, user.id):
+        item = await library.add_item(
+            db, user.id, payload, content, source_type, uri=f"upload:{name}", embed=embed
+        )
+        return await item_view(db, item)
+
+
+@router.post("/bookmarks", response_model=ItemView, status_code=201)
+async def save_message(payload: BookmarkInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        return await item_view(db, await library.bookmark(db, user.id, payload))
+
+
+@router.put("/items/{item_id}", response_model=ItemView)
+async def update_item(item_id: UUID, payload: ItemInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        item = await owned(db, LibraryItem, user.id, item_id)
+        if item.title != payload.title:
+            await library.rename_current(db, item, payload.title)
+        item.title, item.tags = payload.title, payload.tags
+        item.updated_at = utc_now()
+        await library.set_membership(db, item, payload.space_ids)
+        return await item_view(db, item)
+
+
+@router.post("/items/{item_id}/versions", response_model=ItemView)
+async def create_version(item_id: UUID, payload: RevisionInput, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        item = await owned(db, LibraryItem, user.id, item_id)
+        await library.revise(db, item, payload)
+        return await item_view(db, item)
+
+
+@router.post("/membership", status_code=204)
+async def bulk_membership(payload: BulkAction, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        await library.bulk_membership(db, user.id, payload)
+
+
+@router.delete("/items/{item_id}", status_code=204)
+async def delete_item(item_id: UUID, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        await db.delete(await owned(db, LibraryItem, user.id, item_id))

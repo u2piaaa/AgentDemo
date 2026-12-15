@@ -4,6 +4,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.task import Task
 from app.models.task_schedule import TaskSchedule
 from app.models.tool import Tool, ToolCall
+from app.models.workspace import LibraryItem, MemorySpace, SpaceLink, WorkspacePreset
 from app.models.user import AuthRateLimit, User, UserSession
 
 __all__ = [
@@ -13,6 +14,10 @@ __all__ = [
     "KnowledgeChunk",
     "KnowledgeDocument",
     "MemorySummary",
+    "LibraryItem",
+    "MemorySpace",
+    "SpaceLink",
+    "WorkspacePreset",
     "Message",
     "Task",
     "TaskSchedule",

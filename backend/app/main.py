@@ -17,6 +17,7 @@ from app.api.routes import (
     task_schedules,
     tasks,
     tools,
+    workspace,
 )
 from app.core.config import get_settings
 from app.core.security import secrets_equal
@@ -93,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(task_schedules.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(memory.router, prefix="/api")
+    app.include_router(workspace.router, prefix="/api")
     app.include_router(tools.router, prefix="/api")
     app.include_router(mcp.router, prefix="/api")
     return app

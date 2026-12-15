@@ -1,0 +1,437 @@
+"""Account-owned workspace mutations and paginated projections.
+
+One transaction includes the text, index and memberships. An account-scoped
+transaction lock serializes rule changes with imports without locking chat reads.
+"""
+
+from collections import defaultdict
+from contextlib import asynccontextmanager
+from hashlib import sha256
+from uuid import UUID
+
+from fastapi import HTTPException
+from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import Conversation, KnowledgeDocument as Doc, LibraryItem, MemorySpace, Message
+from app.models import KnowledgeChunk, SpaceLink
+from app.models.base import utc_now
+from app.schemas import KnowledgeDocumentCreate
+from app.services.rag import RagService
+from app.workspace_schemas import (
+    BulkAction,
+    ItemDetail,
+    ItemInput,
+    ItemView,
+    LibraryPage,
+    RevisionInput,
+    SpaceView,
+    VersionView,
+)
+
+
+@asynccontextmanager
+async def workspace_write(session: AsyncSession, user_id: UUID):
+    try:
+        # Namespaced advisory xact locks also cover the initially empty library.
+        await session.execute(
+            select(func.pg_advisory_xact_lock(0x4147454E, user_id.int & 0x7FFFFFFF))
+        )
+        yield
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(409, "名称或来源已存在，或关联内容已变更，请刷新后重试。") from exc
+    except Exception:
+        await session.rollback()
+        raise
+
+
+async def owned(session: AsyncSession, model, user_id: UUID, object_id: UUID):
+    row = await session.scalar(select(model).where(model.id == object_id, model.user_id == user_id))
+    if row is None:
+        raise HTTPException(404, "找不到这条记录")
+    return row
+
+
+async def require_spaces(
+    session: AsyncSession, user_id: UUID, ids: list[UUID]
+) -> list[MemorySpace]:
+    if not ids:
+        return []
+    rows = list(
+        await session.scalars(
+            select(MemorySpace)
+            .where(MemorySpace.user_id == user_id, MemorySpace.id.in_(ids))
+            .order_by(MemorySpace.name)
+        )
+    )
+    if len(rows) != len(set(ids)):
+        raise HTTPException(404, "所选空间已不可用，请重新选择范围")
+    return rows
+
+
+async def list_spaces(session: AsyncSession, user_id: UUID) -> list[SpaceView]:
+    docs = func.count(LibraryItem.id).filter(LibraryItem.kind == "document")
+    episodes = func.count(LibraryItem.id).filter(LibraryItem.kind == "episode")
+    rows = await session.execute(
+        select(MemorySpace, docs, episodes, func.max(LibraryItem.updated_at))
+        .outerjoin(
+            SpaceLink, (SpaceLink.space_id == MemorySpace.id) & (SpaceLink.decision != "excluded")
+        )
+        .outerjoin(
+            LibraryItem, (SpaceLink.item_id == LibraryItem.id) & (LibraryItem.user_id == user_id)
+        )
+        .where(MemorySpace.user_id == user_id)
+        .group_by(MemorySpace.id)
+        .order_by(MemorySpace.created_at, MemorySpace.id)
+    )
+    return [
+        SpaceView.model_validate(s).model_copy(
+            update={
+                "documents": d,
+                "episodes": e,
+                "updated_at": max(s.updated_at, latest or s.updated_at),
+            }
+        )
+        for s, d, e, latest in rows
+    ]
+
+
+async def match_space(session: AsyncSession, space: MemorySpace, item_id: UUID | None = None):
+    """Rebuild only automatic links. A manual exclusion is a persistent veto."""
+    remove = delete(SpaceLink).where(
+        SpaceLink.space_id == space.id, SpaceLink.decision == "automatic"
+    )
+    if item_id:
+        remove = remove.where(SpaceLink.item_id == item_id)
+    await session.execute(remove.execution_options(synchronize_session=False))
+    if not space.keywords:
+        return
+    haystack = func.lower(
+        func.concat_ws("\n", LibraryItem.title, cast(LibraryItem.tags, Text), Doc.library_text)
+    )
+    matches = (
+        select(LibraryItem.id)
+        .join(Doc, Doc.item_id == LibraryItem.id)
+        .where(
+            LibraryItem.user_id == space.user_id,
+            Doc.status == "indexed",
+            or_(*(haystack.contains(k.lower(), autoescape=True) for k in space.keywords)),
+        )
+    )
+    if item_id:
+        matches = matches.where(LibraryItem.id == item_id)
+    ids = list(await session.scalars(matches))
+    if ids:
+        await session.execute(
+            insert(SpaceLink).on_conflict_do_nothing(),
+            [{"space_id": space.id, "item_id": i, "decision": "automatic"} for i in ids],
+        )
+
+
+async def set_membership(session: AsyncSession, item: LibraryItem, ids: list[UUID], *, new=False):
+    await require_spaces(session, item.user_id, ids)
+    existing = (
+        {}
+        if new
+        else {
+            link.space_id: link
+            for link in await session.scalars(select(SpaceLink).where(SpaceLink.item_id == item.id))
+        }
+    )
+    selected = set(ids)
+    for sid in selected | existing.keys():
+        link = existing.get(sid)
+        if link is None:
+            session.add(SpaceLink(item_id=item.id, space_id=sid, decision="manual"))
+        elif sid not in selected:
+            link.decision = "excluded"
+        elif link.decision == "excluded":
+            link.decision = "manual"
+    await session.flush()
+    await rematch_item(session, item)
+
+
+async def rematch_item(session: AsyncSession, item: LibraryItem):
+    spaces = await session.scalars(
+        select(MemorySpace).where(
+            MemorySpace.user_id == item.user_id, func.jsonb_array_length(MemorySpace.keywords) > 0
+        )
+    )
+    for space in spaces:
+        await match_space(session, space, item.id)
+
+
+async def bulk_membership(session: AsyncSession, user_id: UUID, payload: BulkAction):
+    space = await owned(session, MemorySpace, user_id, payload.space_id)
+    ids = set(payload.item_ids)
+    found = set(
+        await session.scalars(
+            select(LibraryItem.id).where(LibraryItem.user_id == user_id, LibraryItem.id.in_(ids))
+        )
+    )
+    if ids != found:
+        raise HTTPException(404, "所选资料已不可用")
+    await session.execute(
+        delete(SpaceLink).where(SpaceLink.space_id == space.id, SpaceLink.item_id.in_(ids))
+    )
+    if payload.action == "reset":
+        await match_space(session, space)
+    else:
+        decision = "manual" if payload.action == "link" else "excluded"
+        session.add_all(SpaceLink(item_id=i, space_id=space.id, decision=decision) for i in ids)
+    space.updated_at = utc_now()
+
+
+def normalized(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+async def index_revision(
+    session: AsyncSession,
+    item: LibraryItem,
+    text: str,
+    source_type: str,
+    uri: str | None,
+    embed: bool,
+):
+    data = KnowledgeDocumentCreate(
+        title=item.title, source_type=source_type, source_uri=uri, content=normalized(text)
+    )
+    return await RagService(session, item.user_id, offline=not embed).index_text(
+        data, item_id=item.id, version=item.version, commit=False
+    )
+
+
+async def add_item(
+    session: AsyncSession,
+    user_id: UUID,
+    data: ItemInput,
+    content: str,
+    source_type: str,
+    *,
+    kind: str = "document",
+    uri: str | None = None,
+    message_id: UUID | None = None,
+    embed: bool = False,
+) -> LibraryItem:
+    await require_spaces(session, user_id, data.space_ids)
+    if not content.strip() or len(content) > 1_000_000 or "\x00" in content:
+        raise HTTPException(422, "需要 1 至 100 万字的有效文本")
+    digest = sha256(normalized(content).encode()).hexdigest()
+    if kind == "document":
+        duplicate = await session.scalar(
+            select(LibraryItem)
+            .join(Doc, Doc.item_id == LibraryItem.id)
+            .where(
+                LibraryItem.user_id == user_id,
+                LibraryItem.kind == kind,
+                LibraryItem.title == data.title,
+                Doc.status == "indexed",
+                Doc.metadata_["content_sha256"].astext == digest,
+            )
+        )
+        if duplicate:
+            # Reimport can add a project, never remove an existing mapping.
+            if data.space_ids:
+                await session.execute(
+                    delete(SpaceLink).where(
+                        SpaceLink.item_id == duplicate.id, SpaceLink.space_id.in_(data.space_ids)
+                    )
+                )
+                session.add_all(
+                    SpaceLink(item_id=duplicate.id, space_id=s, decision="manual")
+                    for s in set(data.space_ids)
+                )
+            return duplicate
+    item = LibraryItem(
+        user_id=user_id, kind=kind, title=data.title, tags=data.tags, message_id=message_id
+    )
+    session.add(item)
+    await session.flush()
+    await index_revision(session, item, content, source_type, uri, embed)
+    await set_membership(session, item, data.space_ids, new=True)
+    return item
+
+
+async def bookmark(session: AsyncSession, user_id: UUID, data):
+    message = await session.scalar(
+        select(Message)
+        .join(Conversation)
+        .where(
+            Message.id == data.message_id,
+            Conversation.user_id == user_id,
+            Message.role.in_(("user", "assistant")),
+            Message.content != "",
+        )
+    )
+    if not message:
+        raise HTTPException(404, "未找到可保存的消息")
+    return await add_item(
+        session,
+        user_id,
+        data,
+        message.content,
+        "conversation",
+        kind="episode",
+        uri=f"conversation:{message.conversation_id}#{message.id}",
+        message_id=message.id,
+    )
+
+
+async def rename_current(session: AsyncSession, item: LibraryItem, title: str):
+    # Keep lexical search and the model's section labels in sync. Do not send
+    # text out for another embedding just because a local title was edited.
+    doc = await session.scalar(
+        select(Doc).where(Doc.item_id == item.id, Doc.version == item.version)
+    )
+    chunks = await session.scalars(
+        select(KnowledgeChunk).where(KnowledgeChunk.document_id == doc.id)
+    )
+    for chunk in chunks:
+        old = chunk.metadata_.get("retrieval_context", "")
+        chunk.metadata_ = {
+            **chunk.metadata_,
+            "retrieval_context": (title + old.removeprefix(doc.title))[:700],
+        }
+    doc.title = title
+
+
+async def revise(session: AsyncSession, item: LibraryItem, data: RevisionInput):
+    if data.expected_version != item.version:
+        raise HTTPException(409, "已有更新版本，请重新打开资料后再编辑")
+    previous = await session.scalar(
+        select(Doc).where(Doc.item_id == item.id, Doc.version == item.version)
+    )
+    if (
+        sha256(normalized(data.content).encode()).hexdigest()
+        == previous.metadata_["content_sha256"]
+    ):
+        raise HTTPException(409, "内容和当前版本相同")
+    previous.status = "superseded"
+    item.version += 1
+    await index_revision(
+        session, item, data.content, previous.source_type, previous.source_uri, data.embed
+    )
+    await rematch_item(session, item)
+
+
+async def library_page(
+    session: AsyncSession,
+    user_id: UUID,
+    *,
+    q: str = "",
+    kind: str | None = None,
+    space_id: UUID | None = None,
+    item_id: UUID | None = None,
+    offset: int = 0,
+    limit: int = 30,
+    unfiled: bool = False,
+) -> LibraryPage:
+    filters = [LibraryItem.user_id == user_id, Doc.user_id == user_id, Doc.status == "indexed"]
+    if item_id:
+        filters.append(LibraryItem.id == item_id)
+    if kind:
+        filters.append(LibraryItem.kind == kind)
+    if q.strip():
+        filters.append(
+            or_(
+                *(
+                    func.lower(field).contains(q.strip().lower(), autoescape=True)
+                    for field in (LibraryItem.title, Doc.library_text, cast(LibraryItem.tags, Text))
+                )
+            )
+        )
+    links = select(SpaceLink.item_id).where(SpaceLink.decision != "excluded")
+    if space_id:
+        await require_spaces(session, user_id, [space_id])
+        filters.append(LibraryItem.id.in_(links.where(SpaceLink.space_id == space_id)))
+    if unfiled:
+        filters.append(LibraryItem.id.not_in(links))
+    query = (
+        select(LibraryItem, Doc, func.left(Doc.library_text, 280), Message.conversation_id)
+        .join(Doc, LibraryItem.id == Doc.item_id)
+        .outerjoin(Message, Message.id == LibraryItem.message_id)
+        .where(*filters)
+    )
+    total = await session.scalar(select(func.count()).select_from(query.subquery()))
+    rows = (
+        await session.execute(
+            query.order_by(LibraryItem.updated_at.desc(), LibraryItem.id)
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+    mappings = defaultdict(list)
+    if rows:
+        for link in await session.scalars(
+            select(SpaceLink)
+            .where(SpaceLink.item_id.in_([row[0].id for row in rows]))
+            .order_by(SpaceLink.space_id)
+        ):
+            mappings[link.item_id].append(link)
+    items = []
+    for item, doc, preview, conversation_id in rows:
+        mapped = mappings[item.id]
+        items.append(
+            ItemView(
+                id=item.id,
+                title=item.title,
+                kind=item.kind,
+                tags=item.tags,
+                version=item.version,
+                updated_at=item.updated_at,
+                preview=preview,
+                document_id=doc.id,
+                source_type=doc.source_type,
+                source_uri=doc.source_uri,
+                retrieval_mode=doc.retrieval_mode,
+                chunk_count=doc.metadata_["chunk_count"],
+                message_id=item.message_id,
+                conversation_id=conversation_id,
+                space_ids=[m.space_id for m in mapped if m.decision != "excluded"],
+                automatic_ids=[m.space_id for m in mapped if m.decision == "automatic"],
+                excluded_ids=[m.space_id for m in mapped if m.decision == "excluded"],
+            )
+        )
+    return LibraryPage(items=items, total=total)
+
+
+async def item_detail(
+    session: AsyncSession, user_id: UUID, item_id: UUID, version: int | None = None
+) -> ItemDetail:
+    page = await library_page(session, user_id, item_id=item_id)
+    if not page.items:
+        raise HTTPException(404, "找不到资料")
+    item = page.items[0]
+    version = version or item.version
+    versions = await session.scalars(
+        select(Doc)
+        .where(Doc.item_id == item_id, Doc.user_id == user_id)
+        .order_by(Doc.version.desc())
+    )
+    content = await session.scalar(
+        select(Doc.library_text).where(
+            Doc.item_id == item_id, Doc.user_id == user_id, Doc.version == version
+        )
+    )
+    if content is None:
+        raise HTTPException(404, "找不到这个版本")
+    return ItemDetail(
+        item=item,
+        content=content,
+        version=version,
+        versions=[
+            VersionView(
+                id=d.id,
+                title=d.title,
+                version=d.version,
+                created_at=d.created_at,
+                digest=d.metadata_["content_sha256"],
+            )
+            for d in versions
+        ],
+    )

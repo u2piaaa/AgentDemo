@@ -2,7 +2,7 @@ from typing import Any
 from uuid import UUID
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import ForeignKey, Index, Integer, String, Text
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,6 +11,11 @@ from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 class KnowledgeDocument(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "knowledge_documents"
+    __table_args__ = (UniqueConstraint("item_id", "version"),)
+
+    item_id: Mapped[UUID | None] = mapped_column(ForeignKey("library_items.id", ondelete="CASCADE"))
+    version: Mapped[int | None] = mapped_column(Integer)
+    library_text: Mapped[str | None] = mapped_column(Text, deferred=True)
 
     user_id: Mapped[UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True

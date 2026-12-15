@@ -10,7 +10,9 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
+from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
+from app.workspace_schemas import MemoryScope
 from app.services.model_gateway import ModelGateway
 from app.services.retrieval_reranker import RetrievalReranker, diverse_indices
 
@@ -105,12 +107,20 @@ class Citation:
 
 
 class RagService:
-    def __init__(self, session: AsyncSession, user_id: UUID | None = None) -> None:
+    def __init__(
+        self, session: AsyncSession, user_id: UUID | None = None, *,
+        scope: MemoryScope | None = None, offline: bool = False,
+    ) -> None:
+        self.scope = scope
+        self.offline = offline
         self.session = session
         self.user_id = user_id
         self.model_gateway = ModelGateway()
 
-    async def index_text(self, payload: KnowledgeDocumentCreate) -> KnowledgeDocument:
+    async def index_text(
+        self, payload: KnowledgeDocumentCreate, *, item_id: UUID | None = None,
+        version: int | None = None, commit: bool = True,
+    ) -> KnowledgeDocument:
         spans = self._split_spans(payload.content)
         if not spans:
             raise ValueError("Document must contain non-whitespace text")
@@ -120,6 +130,8 @@ class RagService:
             [f"{context}\n\n{chunk}" for context, chunk in zip(contexts, chunks, strict=True)]
         )
         document = KnowledgeDocument(
+            item_id=item_id, version=version,
+            library_text=payload.content if item_id else None,
             conversation_id=payload.conversation_id,
             user_id=self.user_id if self.user_id is not None else payload.user_id,
             title=payload.title,
@@ -152,8 +164,11 @@ class RagService:
                     },
                 )
             )
-        await self.session.commit()
-        await self.session.refresh(document)
+        if commit:
+            await self.session.commit()
+            await self.session.refresh(document)
+        else:
+            await self.session.flush()
         return document
 
     async def reindex_document(self, document_id: UUID) -> KnowledgeDocument | None:
@@ -211,7 +226,7 @@ class RagService:
     async def search(
         self, query: str, conversation_id: UUID | None = None, limit: int = 4
     ) -> list[Citation]:
-        if not query.strip() or limit <= 0:
+        if not query.strip() or limit <= 0 or (self.scope and self.scope.mode == "none"):
             return []
         limit = min(limit, MAX_RESULTS)
         candidates = min(MAX_CANDIDATES, max(24, limit * 6))
@@ -386,10 +401,28 @@ class RagService:
     def _scope_statement(self, statement, conversation_id: UUID | None, include_global: bool):
         # Anonymous/internal callers may only see legacy unowned documents.
         # A missing identity must never turn into a cross-account search.
-        statement = statement.where(
-            KnowledgeDocument.user_id == self.user_id,
-            KnowledgeDocument.status == "indexed",
-        )
+        doc = KnowledgeDocument
+        statement = statement.where(doc.user_id == self.user_id)
+        if self.scope is None:
+            # Legacy clients should never start reading newly added private library items.
+            statement = statement.where(doc.item_id.is_(None))
+        elif self.scope.mode == "none":
+            return statement.where(False)
+        if self.scope and self.scope.edition == "first":
+            statement = statement.where(or_(
+                (doc.item_id.is_(None) & (doc.status == "indexed")),
+                (doc.version == 1) & doc.status.in_(("indexed", "superseded")),
+            ))
+        else:
+            statement = statement.where(doc.status == "indexed")
+        if self.scope and self.scope.mode == "spaces":
+            # Restrict both SQL channels before ranking. Unmapped global files and
+            # legacy conversation attachments must not enter the fallback route.
+            return statement.where(doc.item_id.in_(
+                select(SpaceLink.item_id).where(
+                    SpaceLink.space_id.in_(self.scope.space_ids), SpaceLink.decision != "excluded"
+                )
+            ))
         if conversation_id is None:
             return statement.where(KnowledgeDocument.conversation_id.is_(None))
         if not include_global:
@@ -435,9 +468,10 @@ class RagService:
             score=score,
             retrieval_method=retrieval_method,
             evidence={
-                key: value
-                for key, value in (chunk.metadata_ or {}).items()
-                if key in {"start_char", "end_char", "retrieval_context"}
+                **{key: value for key, value in (chunk.metadata_ or {}).items()
+                   if key in {"start_char", "end_char", "retrieval_context"}},
+                **({"item_id": str(document.item_id), "version": document.version}
+                   if document.item_id else {}),
             },
         )
 
@@ -451,6 +485,8 @@ class RagService:
         return any(term in lowered for term in CONVERSATION_CONTEXT_TERMS)
 
     async def _embed_or_empty(self, texts: list[str]) -> list[list[float]]:
+        if self.offline:
+            return []
         try:
             vectors = await self.model_gateway.embed_texts(texts)
             # The persisted pgvector column is vector(1536), independent of provider settings.
@@ -565,7 +601,7 @@ class RagService:
             f"{(item.evidence or {}).get('retrieval_context', item.title)}\n\n{item.content}"
             for item in pool
         ]
-        ranked = await RetrievalReranker(settings).rank(query, texts)
+        ranked = None if self.offline else await RetrievalReranker(settings).rank(query, texts)
         if ranked is not None:
             pool = [
                 replace(
@@ -592,7 +628,7 @@ class RagService:
                     "rerank_status": "applied"
                     if ranked is not None
                     else "fallback"
-                    if settings.rag_rerank_mode == "api" and len(pool) >= 2
+                    if not self.offline and settings.rag_rerank_mode == "api" and len(pool) >= 2
                     else "local",
                 },
             )

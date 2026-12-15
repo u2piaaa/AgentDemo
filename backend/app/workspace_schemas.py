@@ -1,0 +1,166 @@
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=260)]
+Tag = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
+Body = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_000_000)]
+Color = Literal["iris", "teal", "blue", "amber", "rose", "slate", "green", "coral"]
+Icon = Literal[
+    "folder",
+    "book",
+    "briefcase",
+    "code",
+    "heart",
+    "beaker",
+    "light",
+    "pen",
+    "leaf",
+    "user",
+    "coffee",
+    "compass",
+]
+
+
+class StrictInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def reject_nulls(cls, value):
+        values = value if isinstance(value, list) else [value]
+        if any(isinstance(v, str) and "\0" in v for v in values):
+            raise ValueError("文本中含有无效字符")
+        return value
+
+
+class MemoryScope(StrictInput):
+    mode: Literal["universal", "spaces", "none"] = "universal"
+    space_ids: list[UUID] = Field(default_factory=list, max_length=32)
+    edition: Literal["current", "first"] = "current"
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if (self.mode == "spaces") != bool(self.space_ids):
+            raise ValueError("请选择至少一个有效空间，或明确选择通用或无记忆")
+        if self.mode == "none" and self.edition != "current":
+            raise ValueError("无记忆模式不读取历史版本")
+        self.space_ids = sorted(set(self.space_ids))
+        return self
+
+
+class SpaceInput(StrictInput):
+    name: Name
+    description: str = Field(default="", max_length=800)
+    keywords: list[Tag] = Field(default_factory=list, max_length=12)
+    color: Color = "iris"
+    icon: Icon = "folder"
+
+
+class SpaceView(SpaceInput):
+    id: UUID
+    revision: int
+    updated_at: datetime
+    documents: int = 0
+    episodes: int = 0
+
+
+class Trait(StrictInput):
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
+    enabled: bool = True
+
+
+class PresetInput(StrictInput):
+    kind: Literal["persona", "workflow"]
+    name: Name
+    instructions: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)
+    ]
+    traits: list[Trait] = Field(default_factory=list, max_length=16)
+    color: Color = "teal"
+    icon: Icon = "user"
+
+
+class PresetView(PresetInput):
+    id: UUID
+    updated_at: datetime
+
+
+class ItemInput(StrictInput):
+    title: Title
+    tags: list[Tag] = Field(default_factory=list, max_length=20)
+    space_ids: list[UUID] = Field(default_factory=list, max_length=100)
+
+
+class TextInput(ItemInput):
+    content: Body
+    kind: Literal["document", "episode"] = "document"
+    source_url: str | None = Field(default=None, max_length=2048)
+    embed: bool = False
+
+
+class BookmarkInput(ItemInput):
+    message_id: UUID
+
+
+class RevisionInput(StrictInput):
+    content: Body
+    expected_version: int = Field(ge=1)
+    embed: bool = False
+
+
+class BulkAction(StrictInput):
+    item_ids: list[UUID] = Field(min_length=1, max_length=100)
+    space_id: UUID
+    action: Literal["link", "exclude", "reset"]
+
+
+class ItemView(StrictInput):
+    id: UUID
+    title: str
+    kind: str
+    version: int
+    tags: list[str]
+    updated_at: datetime
+    message_id: UUID | None
+    conversation_id: UUID | None
+    document_id: UUID
+    preview: str
+    source_type: str
+    source_uri: str | None
+    retrieval_mode: str
+    chunk_count: int
+    space_ids: list[UUID]
+    automatic_ids: list[UUID]
+    excluded_ids: list[UUID]
+
+
+class LibraryPage(BaseModel):
+    items: list[ItemView]
+    total: int
+
+
+class VersionView(BaseModel):
+    id: UUID
+    title: str
+    version: int
+    created_at: datetime
+    digest: str
+
+
+class ItemDetail(BaseModel):
+    item: ItemView
+    content: str
+    version: int
+    versions: list[VersionView]
