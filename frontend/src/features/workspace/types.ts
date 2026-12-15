@@ -10,6 +10,7 @@ export type MemoryScope = {
 export type Options = {
   scope: MemoryScope;
   persona_id: string | null;
+  include_global?: boolean;
   model_ids: string[];
   effort: "low" | "medium" | "high" | null;
   semantic: boolean;
@@ -27,12 +28,15 @@ export type Space = Appearance & {
   updated_at: string;
   revision: number;
 };
+export type Trait = { label: string; enabled: boolean; source_message_id?: string | null };
+export type Preferences = { revision: number; traits: Trait[]; defaults: Options | null };
 export type Preset = Appearance & {
+  updated_at: string;
   id: string;
   name: string;
   kind: "persona" | "workflow";
   instructions: string;
-  traits: { label: string; enabled: boolean }[];
+  traits: Trait[];
 };
 export type Model = { id: string; name: string; provider: string; host: string };
 export type Catalog = {
@@ -49,6 +53,7 @@ export type WorkspaceTrace = {
   spaces: Pick<Space, "name" | "id">[];
   persona: string | null;
   history_count?: number;
+  global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;
 };
@@ -90,6 +95,8 @@ export type HistoryRow = Pick<Conversation, "id" | "title" | "updated_at"> & {
 export type Paged<T> = { total: number; items: T[] };
 export type Sheet =
   | { type: "space"; space?: Space }
+  | { type: "traits" }
+  | { type: "preference"; messageId: string; preview: string }
   | { type: "preset"; kind: Preset["kind"]; preset?: Preset }
   | {
       type: "add";

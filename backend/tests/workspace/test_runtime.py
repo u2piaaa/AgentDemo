@@ -373,3 +373,84 @@ async def test_selection_editions_and_conflicting_scopes(ws, gateway):
     ]:
         payload["workspace"]["scope"] = scope
         assert (await c.post(CHAT + "stream", json=payload)).status_code == 422
+
+
+async def test_personal_preferences_evidence_toggle_and_stale_edits(ws, gateway):
+    c = ws.client
+    assert (await c.get("preferences")).json() == {"revision": 0, "traits": [], "defaults": None}
+    prompt = "请用列表回答。CTX-966"
+    _, done = sse(await c.post(CHAT + "stream", json={"message": prompt, "workspace": {}}))
+    conversation = "http://fixture/api/conversations/" + done["conversation_id"]
+    user, assistant = (await c.get(conversation + "/messages")).json()
+    source = "preferences/sources/" + user["id"]
+    assert (await c.get(source)).json()["preview"] == prompt
+    assert (await c.get("preferences/sources/" + assistant["id"])).status_code == 404
+    trait = {"label": "use lists", "source_message_id": user["id"]}
+    changes = {"revision": 0, "traits": [trait, {"label": "Hidden-226", "enabled": False}]}
+    ws.uid = ws.other
+    assert (await c.put("preferences", json=changes)).status_code == 404
+    assert (await c.get(source)).status_code == 404
+    ws.uid = ws.owner
+    assert (await c.put("preferences", json=changes)).json()["revision"] == 1
+    assert (await c.put("preferences", json=changes)).status_code == 409
+    data = {
+        "name": "technical",
+        "kind": "persona",
+        "instructions": "cite sources",
+        "traits": [{**trait, "label": "more examples"}],
+    }
+    profile = (await c.post("presets", json=data)).json()
+    update = {**data, "expected_updated_at": profile["updated_at"], "name": "writer"}
+    path = "presets/" + profile["id"]
+    assert (await c.put(path, json=update)).status_code == 200
+    assert (await c.put(path, json=update)).status_code == 409
+    assert (await c.put(path, json={**data, "traits": [trait, trait]})).status_code == 422
+    prefs = {"persona_id": profile["id"], "include_global": True}
+    _, done = sse(await c.post(CHAT + "stream", json={"message": "test", "workspace": prefs}))
+    actual = str(gateway[-1])
+    assert "more examples" in actual and "use lists" in actual and "cite sources" in actual
+    assert "Hidden-226" not in actual and "CTX-966" not in actual and user["id"] not in actual
+    assert done["workspace"]["global_count"] == 1
+    assert "use lists" not in str(done["workspace"])
+    for opt in [{"include_global": False}, {"include_global": True, "scope": {"mode": "none"}}]:
+        _, done = sse(await c.post(CHAT + "stream", json={"message": "test", "workspace": opt}))
+        assert "use lists" not in str(gateway[-1])
+        assert done["workspace"]["options"]["include_global"] is False
+    assert (await c.delete(conversation)).status_code == 204
+    assert (await c.get(source)).status_code == 404
+    assert (
+        await c.put("preferences", json={"revision": 1, "traits": [{**trait, "enabled": False}]})
+    ).status_code == 200
+    ws.uid = ws.other
+    assert (await c.get("preferences")).json()["revision"] == 0
+
+
+async def test_new_chat_defaults_are_validated_but_never_expand_the_api_scope(ws, gateway):
+    c = ws.client
+    a, b = await seed(c)
+    options = {"scope": {"mode": "spaces", "space_ids": [b]}, "model_ids": ["local"]}
+    payload = {"revision": 0, "defaults": options}
+    for forbidden in [
+        {"remember": True},
+        {"semantic": True},
+        {"scope": {"mode": "items", "item_ids": [a]}},
+    ]:
+        assert (
+            await c.put("preferences", json={**payload, "defaults": {**options, **forbidden}})
+        ).status_code == 422
+    assert (await c.put("preferences", json=payload)).status_code == 200
+    defaults = (await c.get("preferences")).json()["defaults"]
+    assert defaults["model_ids"] == ["local"]
+    assert defaults["scope"]["space_ids"] == [b]
+    _, done = sse(
+        await c.post(CHAT + "stream", json={"workspace": defaults, "message": "项目验收日期"})
+    )
+    assert [v["title"] for v in done["citations"]] == ["海面"]
+    assert not gateway
+    await c.delete("spaces/" + b)
+    assert (
+        await c.post(CHAT + "stream", json={"workspace": defaults, "message": "项目验收日期"})
+    ).status_code == 404
+    assert (await c.put("preferences", json={"revision": 1, "defaults": None})).json()[
+        "defaults"
+    ] is None

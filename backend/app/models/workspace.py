@@ -67,3 +67,14 @@ class WorkspacePreset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     traits: Mapped[list[dict]] = mapped_column(JSONB, default=list)
     color: Mapped[str] = mapped_column(String(20))
     icon: Mapped[str] = mapped_column(String(20))
+
+
+class WorkspacePreference(TimestampMixin, Base):
+    __tablename__ = "workspace_preferences"
+
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int] = mapped_column(default=0)
+    traits: Mapped[list[dict]] = mapped_column(JSONB, default=list)
+    defaults: Mapped[dict | None] = mapped_column(JSONB)

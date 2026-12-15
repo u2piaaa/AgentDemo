@@ -7,6 +7,7 @@ import {
   type Catalog,
   type Options,
   type Page,
+  type Preferences,
   type Preset,
   type SelectedItem,
   type Sheet,
@@ -37,7 +38,9 @@ export function useWorkspaceState(userId?: string) {
   const [spaces, setSpaces] = useState<Space[]>([]);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [options, setOptions] = useState<Options>(freshOptions);
+  const [preferences, setPreferences] = useState<Preferences>({ revision: 0, traits: [], defaults: null });
+  const [chosen, setOptions] = useState<Options | null>(null);
+  const options = chosen ?? preferences.defaults ?? freshOptions();
   const [loadError, setLoadError] = useState("");
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
   const owner = useRef(userId);
@@ -64,7 +67,8 @@ export function useWorkspaceState(userId?: string) {
     setSpaces([]);
     setPresets([]);
     setCatalog(null);
-    setOptions(freshOptions());
+    setOptions(null);
+    setPreferences({ revision: 0, traits: [], defaults: null });
     notify("");
     setLoadError("");
   }, [userId]);
@@ -72,12 +76,18 @@ export function useWorkspaceState(userId?: string) {
     if (!userId) return;
     const controller = new AbortController();
     const read = <T,>(url: string) => workspaceApi<T>(url, "GET", undefined, controller.signal);
-    Promise.all([read<Space[]>("spaces"), read<Preset[]>("presets"), read<Catalog>("models")])
-      .then(([items, profiles, models]) => {
+    Promise.all([
+      read<Space[]>("spaces"),
+      read<Preset[]>("presets"),
+      read<Catalog>("models"),
+      read<Preferences>("preferences"),
+    ])
+      .then(([items, profiles, models, prefs]) => {
         if (controller.signal.aborted || owner.current !== userId) return;
         setSpaces(items);
         setPresets(profiles);
         setCatalog(models);
+        setPreferences(prefs);
         setLoadError("");
       })
       .catch((e) => {
@@ -131,6 +141,7 @@ export function useWorkspaceState(userId?: string) {
     presets,
     catalog,
     options: effective,
+    preferences,
     setOptions,
     loadError,
     unavailable,

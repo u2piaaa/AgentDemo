@@ -71,7 +71,7 @@ import {
 } from "./api";
 import { useWorkspaceState, WorkspaceContext, type Workspace } from "./features/workspace/Workspace";
 import { freshOptions, type Options, type Page } from "./features/workspace/types";
-import { AnswerBody, ChatControls, RoutingHint, SelectedSources } from "./features/workspace/ChatControls";
+import { AnswerBody, ChatControls, RoutingHint, SelectedSources, UserMessage } from "./features/workspace/ChatControls";
 import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/workspace/Navigation";
 import { Mark } from "./features/workspace/Shared";
 import { displayLabel } from "./features/runtime/display";
@@ -294,7 +294,7 @@ export function App() {
       if (!active) return;
       setConversations(items);
       setActiveConversationId(items[0]?.id ?? null);
-      desk.setOptions(items[0]?.last_workspace ?? freshOptions());
+      desk.setOptions(items[0] ? items[0].last_workspace ?? freshOptions() : null);
     }).catch(failed);
     getTools().then((items) => { if (active) setTools(items); }).catch(failed);
     setIsLoadingMcp(true);
@@ -525,7 +525,11 @@ export function App() {
   }
 
   function handleNewConversation() {
-    compose(desk.unavailable ? freshOptions() : { ...desk.options, remember: false }, "");
+    const next = { ...desk.options, remember: false, semantic: false };
+    if (next.scope.mode === "items" || desk.unavailable) {
+      next.scope = { mode: "conversation", space_ids: [], edition: "current" };
+    }
+    compose(desk.preferences.defaults ?? next, "");
   }
 
   function handleSelectConversation(conversationId: string, selected?: Conversation) {
@@ -1562,7 +1566,7 @@ export function App() {
                     {message.role === "assistant" ? renderExecutionTrace(message) : null}
                     {message.content ? message.role === "assistant"
                       ? <AnswerBody message={message} conversation={activeConversationId} busy={isStreaming}/>
-                      : <p className="user-message-text">{message.content}</p> : null}
+                      : <UserMessage message={message} busy={isStreaming}/> : null}
                   </article>
                 ))
               )}

@@ -83,6 +83,7 @@ class SpaceView(SpaceInput):
 class Trait(StrictInput):
     label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
     enabled: bool = True
+    source_message_id: UUID | None = None
 
 
 class PresetInput(StrictInput):
@@ -94,6 +95,10 @@ class PresetInput(StrictInput):
     traits: list[Trait] = Field(default_factory=list, max_length=16)
     color: Color = "teal"
     icon: Icon = "user"
+
+
+class PresetUpdate(PresetInput):
+    expected_updated_at: datetime | None = None
 
 
 class PresetView(PresetInput):
@@ -187,6 +192,7 @@ class ItemDetail(BaseModel):
 class WorkspaceOptions(StrictInput):
     scope: MemoryScope = Field(default_factory=MemoryScope)
     persona_id: UUID | None = None
+    include_global: bool = False
     model_ids: list[Name] = Field(default_factory=list, max_length=3)
     effort: Literal["low", "medium", "high"] | None = None
     semantic: bool = False
@@ -194,6 +200,8 @@ class WorkspaceOptions(StrictInput):
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.scope.mode == "none" or "local" in self.model_ids:
+            self.include_global = False
         if self.remember and (
             self.scope.mode != "spaces"
             or len(self.scope.space_ids) != 1
@@ -210,3 +218,25 @@ class WorkspaceOptions(StrictInput):
         ):
             raise ValueError("本地摘录只使用本地文本检索")
         return self
+
+
+class PreferenceUpdate(StrictInput):
+    revision: int = Field(ge=0)
+    traits: list[Trait] | None = Field(default=None, max_length=16)
+    defaults: WorkspaceOptions | None = None
+
+    @model_validator(mode="after")
+    def validate_updates(self):
+        if self.traits is None and "defaults" not in self.model_fields_set:
+            raise ValueError("请指定要修改的设置")
+        if self.defaults and (
+            self.defaults.remember or self.defaults.semantic or self.defaults.scope.mode == "items"
+        ):
+            raise ValueError("新对话默认设置不能包含特定资料、语义检索或自动保存")
+        return self
+
+
+class PreferenceView(StrictInput):
+    revision: int = 0
+    traits: list[Trait] = Field(default_factory=list)
+    defaults: WorkspaceOptions | None = None

@@ -18,6 +18,7 @@ import { GlobalSearch, History, ImportHistory } from "./History";
 import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
 import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";
+import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
@@ -56,6 +57,7 @@ function SettingsPage() {
             </button>
           </div>
         </section>
+        <NewChatDefaults />
         <section>
           <h3>
             <Box size={18} />
@@ -93,7 +95,8 @@ function SettingsPage() {
             选择资料范围
           </h3>
           <p>
-            通用会查找资料库和当前对话附件。「仅本对话」保留当前对话历史和附件，不查资料库。导入的归档默认以此方式续聊。指定空间时，只检索所选空间的资料，模型仍会收到当前会话的历史。切换范围会开始新对话，防止旧消息进入新项目。
+            通用会查找资料库和当前对话附件。「仅本对话」保留当前对话历史和附件，不查资料库。导入的归档默认以此方式续聊。可指定空间或从资料库选
+            1 至 8 份资料。模型仍会收到当前会话的历史。切换范围会开始新对话，防止旧消息进入新项目。
           </p>
           <p>
             无记忆只向选择的模型发送当前问题，不读取历史、画像、文档或工具。记录仍保存在本机，可以在对话历史中删除。
@@ -170,6 +173,8 @@ export function Editor() {
   const { sheet } = useWorkspace();
   return (
     <>
+      {sheet?.type === "traits" && <GlobalTraits />}
+      {sheet?.type === "preference" && <SavePreference sheet={sheet} />}
       {sheet?.type === "space" && <SpaceEditor space={sheet.space} />}
       {sheet?.type === "detail" && <SourceDetail sheet={sheet} />}
       {sheet?.type === "preset" && <PresetEditor sheet={sheet} />}

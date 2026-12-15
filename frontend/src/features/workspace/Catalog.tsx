@@ -13,10 +13,10 @@ import {
   Trash2,
   UserRound,
   Wand2,
-  X,
 } from "lucide-react";
 import { workspaceApi } from "../../api";
 import { AppearancePicker, Emblem, Modal, Status } from "./Shared";
+import { GlobalSummary, TraitFields } from "./Preferences";
 import { PageHeading } from "./Library";
 import { useAction, useWorkspace } from "./Workspace";
 import { splitTags, type Preset, type Sheet, type Space } from "./types";
@@ -242,6 +242,7 @@ export function PresetEditor({ sheet }: { sheet: Extract<Sheet, { type: "preset"
           kind,
           name,
           instructions,
+          expected_updated_at: preset?.updated_at,
           traits: traits.filter((t) => t.label.trim()),
           ...appearance,
         });
@@ -311,48 +312,7 @@ export function PresetEditor({ sheet }: { sheet: Extract<Sheet, { type: "preset"
                 onChange={(e) => setInstructions(e.target.value)}
               />
             </label>
-            {profile && (
-              <div className="trait-editor">
-                {traits.map((t, i) => (
-                  <div key={i}>
-                    <input
-                      type="checkbox"
-                      aria-label={`启用特征 ${i + 1}`}
-                      checked={t.enabled}
-                      onChange={() =>
-                        setTraits(traits.map((v, j) => (j === i ? { ...v, enabled: !v.enabled } : v)))
-                      }
-                    />
-                    <input
-                      value={t.label}
-                      maxLength={240}
-                      aria-label={`特征 ${i + 1}`}
-                      placeholder="例如，先给结论再给依据"
-                      onChange={(e) =>
-                        setTraits(traits.map((v, j) => (j === i ? { ...v, label: e.target.value } : v)))
-                      }
-                    />
-                    <button
-                      className="icon-button"
-                      type="button"
-                      aria-label="移除特征"
-                      onClick={() => setTraits(traits.filter((_, j) => i !== j))}
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="text-link"
-                  disabled={traits.length >= 16}
-                  onClick={() => setTraits([...traits, { label: "", enabled: true }])}
-                >
-                  <Plus size={15} />
-                  添加特征
-                </button>
-              </div>
-            )}
+            {profile && <TraitFields traits={traits} change={setTraits} />}
             <p className="muted">
               {profile
                 ? "选用画像时，仅把沟通偏好和已勾选特征交给对话模型。无记忆模式不读取画像。"
@@ -410,6 +370,7 @@ export function Catalog({ kind }: { kind: Preset["kind"] }) {
           新建{noun}
         </button>
       </PageHeading>
+      {persona && <GlobalSummary />}
       <div className="catalog-grid">
         {items.map((p) => (
           <article key={p.id} className="catalog-card">
@@ -471,7 +432,7 @@ export function Catalog({ kind }: { kind: Preset["kind"] }) {
       )}
       {persona && items.length > 0 && (
         <div className="trait-list">
-          <h3>全部特征</h3>
+          <h3>场景特征</h3>
           {items.every((i) => !i.traits.length) && <p className="muted">编辑画像可添加和停用特征。</p>}
           {items.flatMap((p) =>
             p.traits.map((t, i) => (

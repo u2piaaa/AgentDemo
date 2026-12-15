@@ -12,7 +12,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.models import Conversation, Message, WorkspacePreset, KnowledgeDocument
+from app.models import (
+    Conversation,
+    KnowledgeDocument,
+    Message,
+    WorkspacePreference,
+    WorkspacePreset,
+)
 from app.services.rag import RagService
 from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
@@ -209,19 +215,23 @@ async def resolve_turn(
     except ValueError:
         raise HTTPException(422, "请重新选择模型和画像") from None
     spaces = await require_spaces(session, user_id, options.scope.space_ids)
-    persona_name, preferences = None, ""
+    persona_name = None
+    style = {}
+    if options.include_global:
+        row = await session.get(WorkspacePreference, user_id)
+        general = [t["label"] for t in row.traits if t["enabled"]] if row else []
+        if general:
+            style["general_preferences"] = general
     if options.persona_id:
         profile = await owned(session, WorkspacePreset, user_id, options.persona_id)
         if profile.kind != "persona":
             raise HTTPException(422, "所选预设不是个人画像")
         persona_name = profile.name
-        preferences = json.dumps(
-            {
-                "style": profile.instructions,
-                "preferences": [t["label"] for t in profile.traits if t["enabled"]],
-            },
-            ensure_ascii=False,
+        style.update(
+            style=profile.instructions,
+            preferences=[t["label"] for t in profile.traits if t["enabled"]],
         )
+    preferences = json.dumps(style, ensure_ascii=False) if style else ""
     gateways, models = [], []
     for key in ids:
         target = available[key]
@@ -239,6 +249,8 @@ async def resolve_turn(
         "persona": persona_name,
         "profile_revision": sha256(preferences.encode()).hexdigest() if preferences else None,
     }
+    if options.include_global:
+        snapshot["global_count"] = len(style.get("general_preferences", []))
     if options.scope.mode == "items":
         snapshot["items"] = await selected_items(
             session, user_id, options.scope.item_ids, options.scope.edition

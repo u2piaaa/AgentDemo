@@ -25,6 +25,7 @@ import {
   ShieldOff,
   Sparkles,
   UserRound,
+  UserRoundPlus,
   Wand2,
   X,
   type LucideIcon,
@@ -175,6 +176,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
     const next: Options = { ...options, scope, remember: false };
     if (scope.mode === "none") {
       next.persona_id = null;
+      next.include_global = false;
       next.semantic = false;
     }
     close();
@@ -295,7 +297,9 @@ function ModelEditor() {
     setOptions({
       ...options,
       model_ids: selected,
-      ...(simple ? { persona_id: null, semantic: false, remember: false, effort: null } : {}),
+      ...(simple
+        ? { persona_id: null, include_global: false, semantic: false, remember: false, effort: null }
+        : {}),
     });
   }
   return (
@@ -363,7 +367,17 @@ export function ChatControls({
   schedule: () => void;
   background: () => void;
 }) {
-  const { options: opts, setOptions, spaces, presets, catalog, local, open, navigate } = useWorkspace();
+  const {
+    options: opts,
+    setOptions,
+    spaces,
+    presets,
+    catalog,
+    local,
+    open,
+    navigate,
+    preferences,
+  } = useWorkspace();
   const scope = opts.scope;
   const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "不可用");
   const persona = presets.find((p) => p.id === opts.persona_id);
@@ -464,9 +478,19 @@ export function ChatControls({
         >
           {(close) => (
             <>
+              {!!preferences.traits.length && (
+                <label className="check-option">
+                  <input
+                    type="checkbox"
+                    checked={opts.include_global ?? false}
+                    onChange={(e) => setOptions({ ...opts, include_global: e.target.checked })}
+                  />
+                  使用通用特征 · {preferences.traits.filter((t) => t.enabled).length} 条启用
+                </label>
+              )}
               <Choice
                 icon={UserRound}
-                label="不使用画像"
+                label="不使用场景画像"
                 active={!opts.persona_id}
                 click={() => setOptions({ ...opts, persona_id: null })}
               />
@@ -556,7 +580,7 @@ export function SelectedSources() {
   );
 }
 export function RoutingHint() {
-  const { catalog, options, local, unavailable, loadError, refresh, selection } = useWorkspace();
+  const { catalog, options, local, unavailable, loadError, refresh, selection, preferences } = useWorkspace();
   if (loadError)
     return (
       <button className="text-link inline-error" type="button" onClick={refresh}>
@@ -585,9 +609,48 @@ export function RoutingHint() {
   return (
     <span>
       {prefix} → {hosts.join("、")}
+      {options.include_global && preferences.traits.some((t) => t.enabled) && " · 通用特征"}
       {options.remember && " · 自动保存问答"}
       {options.semantic && " · 语义检索"}
     </span>
+  );
+}
+
+export function UserMessage({ message, busy }: { message: DraftMessage; busy: boolean }) {
+  const { options, open } = useWorkspace();
+  return (
+    <>
+      <p className="user-message-text">{message.content}</p>
+      {!busy && /^[0-9a-f-]{36}$/i.test(message.id) && (
+        <div className="message-actions user-actions">
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="从提问保存偏好"
+            title="从提问保存偏好"
+            onClick={() => open({ type: "preference", messageId: message.id, preview: message.content })}
+          >
+            <UserRoundPlus size={15} />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="保存提问为记忆片段"
+            title="保存提问为记忆片段"
+            onClick={() =>
+              open({
+                type: "bookmark",
+                messageId: message.id,
+                preview: message.content,
+                ids: options.scope.space_ids,
+              })
+            }
+          >
+            <BookmarkPlus size={15} />
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -661,6 +724,7 @@ export function AnswerBody({
           {trace.items && new Set(citations.map((c) => c.metadata?.item_id)).size < trace.items.length && (
             <span>本轮引用未覆盖所有选定资料</span>
           )}
+          {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
           {trace.persona && <span>{trace.persona}</span>}
           <span>{trace.models.map((m) => m.name).join(" / ")}</span>
           {trace.episode_id && (

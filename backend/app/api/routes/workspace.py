@@ -11,11 +11,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.routes.auth import CurrentUser
 from app.core.config import get_settings
-from app.services.workspace_turn import model_catalog
+from app.services.workspace_turn import model_catalog, resolve_turn
 from app.db.database import get_session
-from app.models import LibraryItem, MemorySpace, WorkspacePreset
+from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspacePreset
 from app.models.base import utc_now
-from app.services import library
+from app.services import library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.library import owned, workspace_write
 from app.workspace_schemas import (
@@ -26,7 +26,10 @@ from app.workspace_schemas import (
     ItemInput,
     ItemView,
     LibraryPage,
+    PreferenceUpdate,
+    PreferenceView,
     PresetInput,
+    PresetUpdate,
     PresetView,
     RevisionInput,
     SpaceInput,
@@ -75,6 +78,36 @@ async def delete_space(space_id: UUID, user: CurrentUser, db: DB):
         await db.delete(await owned(db, MemorySpace, user.id, space_id))
 
 
+@router.get("/preferences", response_model=PreferenceView)
+async def get_preferences(user: CurrentUser, db: DB):
+    return await db.get(WorkspacePreference, user.id) or PreferenceView()
+
+
+@router.put("/preferences", response_model=PreferenceView)
+async def change_preferences(payload: PreferenceUpdate, user: CurrentUser, db: DB):
+    async with workspace_write(db, user.id):
+        row = await db.get(WorkspacePreference, user.id)
+        if not row:
+            row = WorkspacePreference(user_id=user.id, revision=0, traits=[])
+            db.add(row)
+        if payload.revision != row.revision:
+            raise HTTPException(409, "偏好已在其他页面更改，请刷新后重试")
+        row.revision += 1
+        if payload.traits is not None:
+            row.traits = await preferences.validated_traits(db, user.id, payload.traits, row.traits)
+        if "defaults" in payload.model_fields_set:
+            row.defaults = None
+            if payload.defaults:
+                turn = await resolve_turn(db, user.id, get_settings(), payload.defaults)
+                row.defaults = turn.options.model_dump(mode="json")
+    return row
+
+
+@router.get("/preferences/sources/{message_id}")
+async def trait_evidence(message_id: UUID, user: CurrentUser, db: DB):
+    return await preferences.source_preview(db, user.id, message_id)
+
+
 @router.get("/presets", response_model=list[PresetView])
 async def presets(user: CurrentUser, db: DB):
     return list(
@@ -89,18 +122,30 @@ async def presets(user: CurrentUser, db: DB):
 @router.post("/presets", response_model=PresetView, status_code=201)
 async def create_preset(payload: PresetInput, user: CurrentUser, db: DB):
     async with workspace_write(db, user.id):
-        preset = WorkspacePreset(**payload.model_dump(), user_id=user.id)
+        if payload.kind == "workflow" and payload.traits:
+            raise HTTPException(422, "应用不能包含画像特征")
+        traits = await preferences.validated_traits(db, user.id, payload.traits)
+        preset = WorkspacePreset(
+            **payload.model_dump(exclude={"traits"}), traits=traits, user_id=user.id
+        )
         db.add(preset)
     return preset
 
 
 @router.put("/presets/{preset_id}", response_model=PresetView)
-async def update_preset(preset_id: UUID, payload: PresetInput, user: CurrentUser, db: DB):
+async def update_preset(preset_id: UUID, payload: PresetUpdate, user: CurrentUser, db: DB):
     async with workspace_write(db, user.id):
         preset = await owned(db, WorkspacePreset, user.id, preset_id)
         if preset.kind != payload.kind:
             raise HTTPException(422, "不能更改类型")
-        for key, value in payload.model_dump().items():
+        if payload.expected_updated_at and payload.expected_updated_at != preset.updated_at:
+            raise HTTPException(409, "画像或应用已有更新，请刷新后重试")
+        if payload.kind == "workflow" and payload.traits:
+            raise HTTPException(422, "应用不能包含画像特征")
+        preset.traits = await preferences.validated_traits(
+            db, user.id, payload.traits, preset.traits
+        )
+        for key, value in payload.model_dump(exclude={"traits", "expected_updated_at"}).items():
             setattr(preset, key, value)
     return preset
 

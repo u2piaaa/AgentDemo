@@ -40,8 +40,8 @@
 .appearance button > span { display: grid; place-items: center; width: 21px; height: 21px; background: var(--ink); color: var(--surface); border-radius: 50%; }
 .appearance button[aria-pressed="true"] { color: var(--primary); background: var(--primary-soft); border-color: var(--primary); }
 .trait-editor { display: grid; gap: 8px; }
-.trait-editor > div { display: flex; align-items: center; gap: 10px; }
-.trait-editor > div input:not([type="checkbox"]) { flex: 1; }
+.trait-field > div { display: flex; align-items: center; gap: 10px; }
+.trait-field > div input:not([type="checkbox"]) { flex: 1; }
 .dialog-actions {
   display: flex; align-items: center; justify-content: flex-end; gap: 9px; flex-wrap: wrap;
   margin-top: 4px; padding-top: 18px; border-top: 1px solid var(--line);

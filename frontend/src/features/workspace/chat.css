@@ -180,3 +180,7 @@
 .fetched-sources button { word-break: break-word; text-align:left; }
 .fetched-sources svg { flex:none; }
 @container canvas (max-width: 650px) { .fetched-sources button { min-height: 44px; } }
+
+.message-actions.user-actions { margin:2px 0 0; justify-content:flex-end; }
+.message-actions.user-actions .icon-button { color:var(--text-muted); }
+.message-actions.user-actions .icon-button:hover { color:var(--primary); }
