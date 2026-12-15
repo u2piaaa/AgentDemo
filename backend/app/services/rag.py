@@ -252,6 +252,15 @@ class RagService:
                 return conversation_context
         return []
 
+    async def selected_passages(self, query: str) -> list[Citation]:
+        """One local excerpt per selected item for an explicit, user-reviewed handoff."""
+        if not self.offline or not self.scope or self.scope.mode != "items":
+            raise ValueError("Only available for a local selection")
+        limit = len(self.scope.item_ids)
+        if not query.strip():
+            return await self._balance_selection([], [], limit)
+        return await self.search(query, limit=limit)
+
     async def _balance_selection(
         self, ranked: list[Citation], fused: list[Citation], limit: int,
     ) -> list[Citation]:

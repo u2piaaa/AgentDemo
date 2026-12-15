@@ -18,14 +18,18 @@ from app.models.base import utc_now
 from app.services import excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.library import owned, workspace_write
+from app.services.rag import RagService
 from app.workspace_schemas import (
     BatchItems,
     BookmarkInput,
     BulkAction,
+    ContextPassage,
     ItemDetail,
     ItemInput,
     ItemView,
     LibraryPage,
+    MemoryScope,
+    PassageSelection,
     PreferenceUpdate,
     PreferenceView,
     PresetInput,
@@ -193,6 +197,31 @@ async def preview_selection(
     edition: Literal["current", "first"] = "current",
 ):
     return await library.selected_items(db, user.id, ids, edition)
+
+
+@router.post("/passages", response_model=list[ContextPassage])
+async def passages(selection: PassageSelection, user: CurrentUser, db: DB):
+    """Return only user-visible text. No URIs, hidden context, model calls or automatic sharing."""
+    ids = list(dict.fromkeys(selection.item_ids))
+    scope = MemoryScope(mode="items", item_ids=ids, edition=selection.edition)
+    manifest = await library.selected_items(db, user.id, ids, selection.edition)
+    hits = await RagService(db, user.id, scope=scope, offline=True).selected_passages(selection.query)
+    by_id = {(hit.evidence or {})["item_id"]: hit for hit in hits}
+    if any(
+        m["id"] not in by_id or (by_id[m["id"]].evidence or {}).get("version") != m["version"]
+        for m in manifest
+    ):
+        raise HTTPException(409, "所选资料已变化，请重新提取")
+    return [
+        ContextPassage(
+            title=hit.title,
+            version=hit.evidence["version"],
+            passage=hit.chunk_index + 1,
+            content=hit.content,
+            opening=hit.retrieval_method == "selected_excerpt",
+        )
+        for hit in (by_id[str(item_id)] for item_id in ids)
+    ]
 
 
 @router.get("/items/{item_id}", response_model=ItemDetail)

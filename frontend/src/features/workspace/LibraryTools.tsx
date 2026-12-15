@@ -1,3 +1,4 @@
+import { ContextExport } from "./ContextExport";
 import { useState } from "react";
 import { ChevronRight, Folder, FolderOpen, Tags, Trash2 } from "lucide-react";
 import { workspaceApi } from "../../api";
@@ -77,6 +78,7 @@ export function ManageSelection({
   const words = splitTags(tags);
   return (
     <>
+      <ContextExport ids={ids} disabled={disabled} />
       <button disabled={disabled} className="text-link" onClick={() => setMode("tags")}>
         <Tags size={15} /> 标签
       </button>

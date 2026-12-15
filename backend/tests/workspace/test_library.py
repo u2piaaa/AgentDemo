@@ -222,3 +222,45 @@ async def test_literal_search_keeps_the_matching_passage_in_the_bounded_preview(
     assert len(snippet) == 280 and "found %_Q1" in snippet
     title_hit = (await c.get("items", params={"q": "alpha"})).json()
     assert title_hit["items"][0]["preview"] == start[:280]
+
+
+async def test_context_handoff_is_local_explicit_versioned_and_contains_no_paths(ws, monkeypatch):
+    from app.services.model_gateway import ModelGateway
+
+    c = ws.client
+
+    async def offline(*args, **kwargs):
+        pytest.fail("Context preview cannot use a remote service")
+
+    monkeypatch.setattr(ModelGateway, "embed_texts", offline)
+    monkeypatch.setattr(ModelGateway, "stream_reply", offline)
+    a = (
+        await c.post(
+            "upload",
+            files={"file": ("notes.txt", b"opening")},
+            data={"relative_path": "private/notes.txt"},
+        )
+    ).json()["id"]
+    b = (await c.post("items", json={"title": "Second", "content": "second body"})).json()["id"]
+    text = "sample " * 250 + "hummingbird"
+    await c.post(f"items/{a}/versions", json={"expected_version": 1, "content": text})
+    options = {"item_ids": [b, a, a], "query": "hummingbird"}
+    response = await c.post("passages", json=options)
+    assert response.status_code == 200, response.text
+    assert "private" not in response.text and a not in response.text
+    first, second = response.json()
+    assert first == {
+        "title": "Second",
+        "version": 1,
+        "passage": 1,
+        "content": "second body",
+        "opening": True,
+    }
+    assert not second["opening"] and second["version"] == 2 and second["passage"] > 1
+    assert "hummingbird" in second["content"]
+    options.update(edition="first", query="")
+    assert (await c.post("passages", json=options)).json()[1]["content"] == "opening"
+    assert (await c.post("passages", json={"item_ids": []})).status_code == 422
+    ws.uid = ws.other
+    other = (await c.post("items", json={"title": "Other", "content": "x"})).json()["id"]
+    assert (await c.post("passages", json={"item_ids": [other, a]})).status_code == 404

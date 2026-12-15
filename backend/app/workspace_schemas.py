@@ -64,6 +64,20 @@ class MemoryScope(StrictInput):
         return self
 
 
+class PassageSelection(StrictInput):
+    item_ids: list[UUID] = Field(min_length=1, max_length=8)
+    edition: Literal["first", "current"] = "current"
+    query: str = Field(default="", max_length=512)
+
+
+class ContextPassage(StrictInput):
+    title: str
+    version: int
+    passage: int
+    content: str
+    opening: bool
+
+
 class SpaceInput(StrictInput):
     name: Name
     description: str = Field(default="", max_length=800)
