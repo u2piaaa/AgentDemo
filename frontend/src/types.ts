@@ -1,4 +1,9 @@
+import type { Options, MemoryScope, WorkspaceTrace, Answer } from "./features/workspace/types";
+
 export type Conversation = {
+  memory_scope?: MemoryScope | null;
+  last_workspace?: Options | null;
+  fork_from?: string | null;
   id: string;
   title: string;
   created_at: string;
@@ -52,6 +57,7 @@ export type KnowledgeDocument = {
 };
 
 export type Citation = {
+  source_number?: number;
   document_id: string;
   title: string;
   chunk_index: number;
@@ -60,6 +66,8 @@ export type Citation = {
   source_uri?: string | null;
   retrieval_method?: string;
   metadata?: {
+    item_id?: string;
+    version?: number;
     start_char?: number;
     end_char?: number;
     retrieval_context?: string;
@@ -209,5 +217,7 @@ export type StreamEvent =
         mcp_prompts?: McpPrompt[];
         trace_id?: string;
         model_route?: Record<string, unknown>;
+        workspace?: WorkspaceTrace;
+        answers?: Answer[];
       };
     };

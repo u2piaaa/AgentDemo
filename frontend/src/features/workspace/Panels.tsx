@@ -1,0 +1,182 @@
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Box,
+  CircleHelp,
+  Database,
+  Files,
+  FolderPlus,
+  History as HistoryIcon,
+  Menu,
+  RefreshCw,
+  Settings2,
+  ShieldCheck,
+  UserRound,
+} from "lucide-react";
+import { SpaceEditor, Catalog, PresetEditor } from "./Catalog";
+import { GlobalSearch, History, ImportHistory } from "./History";
+import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
+import { Library, PageHeading, Spaces } from "./Library";
+import { Status } from "./Shared";
+import { labels, useWorkspace } from "./Workspace";
+import { freshOptions } from "./types";
+
+function SettingsPage() {
+  const { catalog, refresh, navigate, open, compose } = useWorkspace();
+  return (
+    <>
+      <PageHeading title="工作区设置" subtitle="模型服务、数据去向与本地使用方式">
+        <button className="secondary-action" onClick={refresh}>
+          <RefreshCw size={16} />
+          刷新配置
+        </button>
+      </PageHeading>
+      <div className="settings-stack">
+        <section>
+          <h3>
+            <CircleHelp size={18} />
+            快速开始
+          </h3>
+          <div className="guide-actions">
+            <button onClick={() => open({ type: "space" })}>
+              <FolderPlus size={17} />
+              新建项目空间
+            </button>
+            <button onClick={() => open({ type: "add", mode: "upload" })}>
+              <Files size={17} />
+              导入项目文档
+            </button>
+            <button onClick={() => open({ type: "import" })}>
+              <HistoryIcon size={17} />
+              导入对话历史
+            </button>
+            <button onClick={() => navigate("personas")}>
+              <UserRound size={17} />
+              管理个人画像
+            </button>
+          </div>
+        </section>
+        <section>
+          <h3>
+            <Box size={18} />
+            可选模型与检索服务
+          </h3>
+          {catalog?.models.map((model) => (
+            <div className="model-row" key={model.id}>
+              <span>
+                {model.name}
+                <small>{model.id === "local" ? "直接返回原文" : model.provider}</small>
+              </span>
+              <span>{model.host}</span>
+            </div>
+          ))}
+          {catalog?.embedding_host && (
+            <div className="model-row">
+              <span>向量化 · 可选</span>
+              <span>{catalog.embedding_host}</span>
+            </div>
+          )}
+          {catalog?.rerank_host && (
+            <div className="model-row">
+              <span>重排 · 可选</span>
+              <span>{catalog.rerank_host}</span>
+            </div>
+          )}
+          <p>
+            只列出后端已配置的服务，连通性以实际请求为准。在服务器的 backend/.env
+            调整模型后，重启后端并刷新配置。密钥不传给浏览器。
+          </p>
+        </section>
+        <section>
+          <h3>
+            <ShieldCheck size={18} />
+            选择资料范围
+          </h3>
+          <p>
+            通用会查找资料库和当前对话附件。「仅本对话」保留当前对话历史和附件，不查资料库。导入的归档默认以此方式续聊。指定空间时，只检索所选空间的资料，模型仍会收到当前会话的历史。切换范围会开始新对话，防止旧消息进入新项目。
+          </p>
+          <p>
+            无记忆只向选择的模型发送当前问题，不读取历史、画像、文档或工具。记录仍保存在本机，可以在对话历史中删除。
+          </p>
+          <p>
+            对话模型会收到问题、相关上下文和启用的画像。并排对照时每个模型都会收到同一批资料。外部工具依据各自权限运行。已保存的回答可能包含资料原文，即使原件后来被删除。
+          </p>
+          <button
+            className="text-link"
+            onClick={() => compose({ ...freshOptions(), model_ids: ["local"] }, "")}
+          >
+            使用本地摘录
+            <ArrowUpRight size={15} />
+          </button>
+        </section>
+        <section>
+          <h3>
+            <Database size={18} />
+            本机数据
+          </h3>
+          <p>
+            资料、索引、映射和对话保存在本机数据库。可在资料详情导出指定版本的文本，在对话历史导出会话 JSON。
+          </p>
+        </section>
+      </div>
+    </>
+  );
+}
+
+export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; compact: boolean }) {
+  const { page, spaceId, navigate, loadError, refresh, historyFocus } = useWorkspace();
+  return (
+    <section className="workspace work-section" inert={compact} aria-label={labels[page]}>
+      <header className="topbar work-top">
+        <button className="icon-button mobile-menu-button" aria-label="打开导航" onClick={showMenu}>
+          <Menu size={20} />
+        </button>
+        <button className="back-to-chat" onClick={() => navigate("chat")}>
+          <ArrowLeft size={16} />
+          返回对话
+        </button>
+        <button
+          className="icon-button"
+          title="工作区设置"
+          aria-label="工作区设置"
+          onClick={() => navigate("settings")}
+        >
+          <Settings2 size={18} />
+        </button>
+      </header>
+      <div className="work-scroll" key={page + spaceId}>
+        <div className={`work-page page-${page}`}>
+          {loadError && (
+            <div className="load-warning">
+              <Status error={loadError} />
+              <button className="text-link" onClick={refresh}>
+                重新加载
+              </button>
+            </div>
+          )}
+          {page === "library" && <Library />}
+          {page === "history" && <History key={historyFocus?.id} />}
+          {page === "spaces" && <Spaces />}
+          {page === "personas" && <Catalog kind="persona" />}
+          {page === "workflows" && <Catalog kind="workflow" />}
+          {page === "settings" && <SettingsPage />}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Editor() {
+  const { sheet } = useWorkspace();
+  return (
+    <>
+      {sheet?.type === "space" && <SpaceEditor space={sheet.space} />}
+      {sheet?.type === "detail" && <SourceDetail sheet={sheet} />}
+      {sheet?.type === "preset" && <PresetEditor sheet={sheet} />}
+      {sheet?.type === "add" && <AddSource sheet={sheet} />}
+      {sheet?.type === "bookmark" && <BookmarkSource sheet={sheet} />}
+      {sheet?.type === "import" && <ImportHistory />}
+      {sheet?.type === "search" && <GlobalSearch />}
+    </>
+  );
+}

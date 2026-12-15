@@ -1,0 +1,708 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowUpRight,
+  ArrowDownToLine,
+  BookmarkPlus,
+  BookOpen,
+  Box,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  ClipboardList,
+  FilePlus2,
+  FileText,
+  Folder,
+  FolderPlus,
+  GitFork,
+  Globe2,
+  Layers3,
+  ListFilter,
+  MessageSquare,
+  MessagesSquare,
+  Plus,
+  ScanText,
+  ShieldOff,
+  Sparkles,
+  UserRound,
+  Wand2,
+  X,
+  type LucideIcon,
+} from "lucide-react";
+import { workspaceApi } from "../../api";
+import { useModalLayer } from "../../lib/useModalLayer";
+import type { Citation, Conversation } from "../../types";
+import type { DraftMessage } from "../runtime/runtimeTrace";
+import { CopyButton, MessageContent } from "../chat/MessageContent";
+import { Emblem } from "./Shared";
+import { useAction, useWorkspace } from "./Workspace";
+import {
+  freshOptions,
+  sameScope,
+  spaceLabel,
+  toggle,
+  type Answer,
+  type Options,
+  type WorkspaceTrace,
+} from "./types";
+
+function Menu({
+  icon: Icon,
+  label,
+  title,
+  children,
+  disabled,
+  style = "",
+}: {
+  icon: LucideIcon;
+  label?: string;
+  title: string;
+  disabled?: boolean;
+  style?: string;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [show, setShow] = useState(false);
+  const control = useRef<HTMLButtonElement>(null);
+  const close = () => setShow(false);
+  const ref = useModalLayer<HTMLDivElement>(show, close);
+  useLayoutEffect(() => {
+    if (!show) return;
+    function position() {
+      const anchor = control.current?.getBoundingClientRect();
+      const box = ref.current;
+      if (!anchor || !box) return;
+      const viewport = window.visualViewport;
+      const width = viewport?.width ?? window.innerWidth;
+      const height = viewport?.height ?? window.innerHeight;
+      box.style.maxHeight = Math.min(500, height - 26) + "px";
+      const above = anchor.top - box.offsetHeight - 8;
+      const y = above > 10 ? above : anchor.bottom + 8;
+      box.style.top = Math.max(12, Math.min(y, height - box.offsetHeight - 12)) + "px";
+      box.style.left = Math.max(12, Math.min(anchor.left, width - box.offsetWidth - 12)) + "px";
+    }
+    position();
+    const resize = typeof ResizeObserver === "function" ? new ResizeObserver(position) : null;
+    resize?.observe(ref.current!);
+    window.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("resize", position);
+    return () => {
+      resize?.disconnect();
+      window.removeEventListener("resize", position);
+      window.visualViewport?.removeEventListener("resize", position);
+    };
+  }, [show, ref]);
+  useEffect(() => {
+    if (disabled) close();
+  }, [disabled]);
+  return (
+    <>
+      <button
+        type="button"
+        className={`chat-control ${style}`}
+        title={title}
+        aria-label={label ? title + "，" + label : title}
+        aria-haspopup="dialog"
+        ref={control}
+        aria-expanded={show}
+        disabled={disabled}
+        onClick={() => setShow(!show)}
+      >
+        <Icon size={17} />
+        {label && (
+          <>
+            <span>{label}</span>
+            <ChevronDown size={13} />
+          </>
+        )}
+      </button>
+      {show &&
+        createPortal(
+          <div
+            className="menu-cover"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget) close();
+            }}
+          >
+            <div role="dialog" ref={ref} className="floating-menu" aria-label={title}>
+              <div className="floating-title">
+                {title}
+                <button type="button" className="icon-button" aria-label="关闭" onClick={close}>
+                  <X size={17} />
+                </button>
+              </div>
+              {children(close)}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+function Choice({
+  icon: Icon,
+  label,
+  hint,
+  active,
+  click,
+  disabled,
+}: {
+  icon?: LucideIcon;
+  label: string;
+  hint?: string;
+  active?: boolean;
+  click: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button type="button" className="menu-choice" disabled={disabled} aria-pressed={active} onClick={click}>
+      {Icon && <Icon size={17} />}
+      <span>
+        {label}
+        {hint && <small>{hint}</small>}
+      </span>
+      {active && <Check size={16} />}
+    </button>
+  );
+}
+
+function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
+  const { options, spaces, compose, setOptions, open } = useWorkspace();
+  const [scope, setScope] = useState(options.scope);
+  const change = bound && !sameScope(scope, options.scope);
+  function apply() {
+    const next: Options = { ...options, scope, remember: false };
+    if (scope.mode === "none") {
+      next.persona_id = null;
+      next.semantic = false;
+    }
+    close();
+    if (change) compose(next);
+    else setOptions({ ...next, remember: sameScope(scope, options.scope) && options.remember });
+  }
+  return (
+    <>
+      <Choice
+        label="通用"
+        icon={Layers3}
+        hint="资料库、记忆片段和当前对话附件"
+        active={scope.mode === "universal"}
+        click={() => setScope(freshOptions().scope)}
+      />
+      <Choice
+        label="仅本对话"
+        icon={MessagesSquare}
+        hint="保留本对话历史和附件，不查跨会话资料库"
+        active={scope.mode === "conversation"}
+        click={() => setScope({ ...freshOptions().scope, mode: "conversation" })}
+      />
+      <Choice
+        label="无记忆"
+        icon={ShieldOff}
+        hint="只发送本次问题，不读历史、不调用工具。对话仍保存在本机。"
+        active={scope.mode === "none"}
+        click={() => setScope({ ...freshOptions().scope, mode: "none" })}
+      />
+      <div className="menu-label">项目空间 · 可多选</div>
+      {spaces.map((s) => (
+        <button
+          type="button"
+          key={s.id}
+          className="menu-choice"
+          aria-pressed={scope.space_ids.includes(s.id)}
+          onClick={() => {
+            const ids = toggle(scope.space_ids, s.id);
+            setScope({ ...scope, mode: "spaces", space_ids: ids });
+          }}
+        >
+          <Emblem item={s} size={15} />
+          <span>
+            {s.name}
+            <small>
+              {s.documents} 份文档 · {s.episodes} 条片段
+            </small>
+          </span>
+          {scope.space_ids.includes(s.id) && <Check size={16} />}
+        </button>
+      ))}
+      {!spaces.length && (
+        <Choice
+          icon={FolderPlus}
+          label="创建空间"
+          click={() => {
+            close();
+            open({ type: "space" });
+          }}
+        />
+      )}
+      {(scope.mode === "universal" || scope.mode === "spaces") && (
+        <label className="check-option">
+          <input
+            type="checkbox"
+            checked={scope.edition === "first"}
+            onChange={(e) => setScope({ ...scope, edition: e.target.checked ? "first" : "current" })}
+          />
+          查阅资料初版
+        </label>
+      )}
+      <button
+        type="button"
+        className="primary-action apply-choice"
+        onClick={apply}
+        disabled={
+          scope.mode === "spaces" &&
+          (!scope.space_ids.length ||
+            scope.space_ids.length > 32 ||
+            scope.space_ids.some((id) => !spaces.some((s) => s.id === id)))
+        }
+      >
+        {change ? "以此范围开启新对话" : "应用范围"}
+      </button>
+    </>
+  );
+}
+
+function ModelEditor() {
+  const { options, setOptions, catalog, local } = useWorkspace();
+  const [compare, setCompare] = useState(options.model_ids.length > 1);
+  const targets = catalog?.models ?? [];
+  const ids = options.model_ids;
+  function select(key: string) {
+    const simple = key === "local";
+    const selected = compare && !simple && !local ? toggle(ids, key) : [key];
+    if (selected.length > 3 || !selected.length) return;
+    if (simple) setCompare(false);
+    setOptions({
+      ...options,
+      model_ids: selected,
+      ...(simple ? { persona_id: null, semantic: false, remember: false, effort: null } : {}),
+    });
+  }
+  return (
+    <>
+      {targets.filter((t) => t.id !== "local").length >= 2 && (
+        <label className="check-option">
+          <input
+            type="checkbox"
+            checked={compare}
+            onChange={(e) => {
+              setCompare(e.target.checked);
+              if (!e.target.checked) setOptions({ ...options, model_ids: ids.slice(0, 1) });
+            }}
+          />
+          并排对照 · 最多三个模型
+        </label>
+      )}
+      {targets.map((t) => (
+        <Choice
+          key={t.id}
+          label={t.name}
+          icon={t.id === "local" ? ScanText : Box}
+          hint={t.id === "local" ? "本机查找原文，不联网、不生成回答" : t.host}
+          active={ids.includes(t.id)}
+          click={() => select(t.id)}
+          disabled={compare && ids.length === 3 && !ids.includes(t.id) && t.id !== "local"}
+        />
+      ))}
+      {compare && (
+        <p className="control-hint">问题与同一批资料会发送给选中的每个模型。默认沿用首个成功的回答。</p>
+      )}
+      {!local && (
+        <label className="inline-select">
+          推理强度
+          <select
+            value={options.effort ?? ""}
+            onChange={(e) =>
+              setOptions({ ...options, effort: (e.target.value as Options["effort"]) || null })
+            }
+          >
+            <option value="">服务默认</option>
+            <option value="low">低</option>
+            <option value="medium">中</option>
+            <option value="high">高</option>
+          </select>
+        </label>
+      )}
+      {!local && <p className="control-hint">仅支持推理强度的模型可手动调整。</p>}
+    </>
+  );
+}
+
+export function ChatControls({
+  bound,
+  busy,
+  canTask,
+  attach,
+  schedule,
+  background,
+}: {
+  bound: boolean;
+  busy: boolean;
+  canTask: boolean;
+  attach: () => void;
+  schedule: () => void;
+  background: () => void;
+}) {
+  const { options: opts, setOptions, spaces, presets, catalog, local, open, navigate } = useWorkspace();
+  const scope = opts.scope;
+  const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "不可用");
+  const persona = presets.find((p) => p.id === opts.persona_id);
+  const canRemember = scope.space_ids.length === 1 && scope.edition === "current" && !local;
+  return (
+    <div className="chat-controls">
+      <Menu icon={Plus} title="添加与操作" disabled={busy} style="add-control">
+        {(close) => (
+          <>
+            {scope.mode !== "none" && (
+              <>
+                {scope.mode !== "conversation" && (
+                  <Choice
+                    icon={FilePlus2}
+                    label="导入资料"
+                    hint={scope.mode === "spaces" ? "加入本轮选中的项目" : "保存到资料库，跨会话使用"}
+                    click={() => {
+                      close();
+                      open({ type: "add", mode: "upload", ids: scope.space_ids });
+                    }}
+                  />
+                )}
+                {(scope.mode === "universal" || scope.mode === "conversation") && (
+                  <Choice
+                    icon={ArrowDownToLine}
+                    label="仅附到当前对话"
+                    hint={
+                      opts.semantic
+                        ? "不加入资料库，提取的文本会发送至向量服务"
+                        : "不加入资料库，在本机建立关键词索引"
+                    }
+                    click={() => {
+                      close();
+                      attach();
+                    }}
+                  />
+                )}
+                {!local && (
+                  <Choice
+                    icon={Globe2}
+                    label="读取网页"
+                    hint="发送链接，确认工具后读取"
+                    click={() => {
+                      close();
+                      open({ type: "add", mode: "web", ids: scope.space_ids });
+                    }}
+                  />
+                )}
+              </>
+            )}
+            <Choice
+              icon={Wand2}
+              label="常用应用"
+              click={() => {
+                close();
+                navigate("workflows");
+              }}
+            />
+            <div className="menu-label">执行任务</div>
+            <Choice
+              icon={CalendarClock}
+              label="定时执行"
+              disabled={!canTask}
+              click={() => {
+                close();
+                schedule();
+              }}
+            />
+            <Choice
+              icon={ClipboardList}
+              label="后台执行"
+              disabled={!canTask}
+              click={() => {
+                close();
+                background();
+              }}
+            />
+            {!canTask && <p className="control-hint">输入任务后即可选择执行方式。</p>}
+          </>
+        )}
+      </Menu>
+      <Menu
+        icon={scope.mode === "none" ? ShieldOff : scope.mode === "spaces" ? Folder : Layers3}
+        label={spaceLabel(scope, spaces)}
+        style="scope-control"
+        title="记忆范围"
+        disabled={busy}
+      >
+        {(close) => <ScopeEditor bound={bound} close={close} />}
+      </Menu>
+      {!local && scope.mode !== "none" && (
+        <Menu
+          icon={persona ? UserRound : ListFilter}
+          label={persona?.name ?? "偏好"}
+          title="画像与记忆"
+          disabled={busy}
+          style="persona-control"
+        >
+          {(close) => (
+            <>
+              <Choice
+                icon={UserRound}
+                label="不使用画像"
+                active={!opts.persona_id}
+                click={() => setOptions({ ...opts, persona_id: null })}
+              />
+              {presets
+                .filter((p) => p.kind === "persona")
+                .map((p) => (
+                  <Choice
+                    key={p.id}
+                    label={p.name}
+                    hint={p.instructions.slice(0, 56)}
+                    active={opts.persona_id === p.id}
+                    click={() => setOptions({ ...opts, persona_id: p.id })}
+                  />
+                ))}
+              <Choice
+                label="管理画像"
+                icon={ArrowUpRight}
+                click={() => {
+                  close();
+                  navigate("personas");
+                }}
+              />
+              {canRemember && (
+                <label className="check-option">
+                  <input
+                    type="checkbox"
+                    checked={opts.remember}
+                    onChange={(e) => setOptions({ ...opts, remember: e.target.checked })}
+                  />
+                  在此空间自动保存问答
+                </label>
+              )}
+              {canRemember && (
+                <p className="control-hint">问题和主回答会成为可检索的记忆片段。删除源对话会一并删除。</p>
+              )}
+              {(catalog?.embedding_host || catalog?.rerank_host) && (
+                <>
+                  <label className="check-option">
+                    <input
+                      type="checkbox"
+                      checked={opts.semantic}
+                      onChange={(e) => setOptions({ ...opts, semantic: e.target.checked })}
+                    />
+                    启用语义检索
+                  </label>
+                  <p className="control-hint">
+                    {catalog.embedding_host && `问题向量化由 ${catalog.embedding_host} 处理。`}
+                    {catalog.rerank_host && `问题及候选片段由 ${catalog.rerank_host} 重排。`}
+                  </p>
+                </>
+              )}
+            </>
+          )}
+        </Menu>
+      )}
+      <Menu
+        icon={local ? ScanText : Sparkles}
+        title="选择模型"
+        label={models.join(" / ") || "选择模型"}
+        disabled={busy || !catalog}
+        style="model-control"
+      >
+        {() => <ModelEditor />}
+      </Menu>
+    </div>
+  );
+}
+
+export function RoutingHint() {
+  const { catalog, options, local, unavailable, loadError, refresh } = useWorkspace();
+  if (loadError)
+    return (
+      <button className="text-link inline-error" type="button" onClick={refresh}>
+        工作区未就绪，点击重试
+      </button>
+    );
+  if (!catalog) return <span>正在读取模型配置…</span>;
+  if (unavailable) return <span className="inline-error">所选空间、画像或模型已不可用，请重新选择。</span>;
+  const hosts = [...new Set(options.model_ids.map((id) => catalog.models.find((m) => m.id === id)?.host))];
+  if (local)
+    return (
+      <span>
+        {options.scope.mode === "none"
+          ? "无记忆已关闭本地检索，生成回答需要对话模型"
+          : "仅在本机查找原文，不调用模型或工具"}
+      </span>
+    );
+  const prefix = options.scope.mode === "none" ? "只发送当前问题" : "问题与相关上下文";
+  return (
+    <span>
+      {prefix} → {hosts.join("、")}
+      {options.remember && " · 自动保存问答"}
+      {options.semantic && " · 语义检索"}
+    </span>
+  );
+}
+
+export function AnswerBody({
+  message,
+  conversation,
+  busy,
+}: {
+  message: DraftMessage;
+  conversation: string | null;
+  busy: boolean;
+}) {
+  const { open, resume } = useWorkspace();
+  const action = useAction();
+  const meta = message.metadata ?? message.metadata_ ?? {};
+  const trace = meta.workspace as WorkspaceTrace | undefined;
+  const answers = (meta.answers ?? []) as Answer[];
+  const citations = (meta.citations ?? []) as Citation[];
+  const persistent = !busy && !message.id.startsWith("assistant-");
+  const branch = (answer_index?: number) =>
+    action.run(async () => {
+      const item = await workspaceApi<Conversation>(`history/${conversation}/continue`, "POST", {
+        message_id: message.id,
+        answer_index,
+      });
+      resume(item);
+    });
+  return (
+    <>
+      {answers.length > 1 ? (
+        <div className="comparison" style={{ "--answers": answers.length } as React.CSSProperties}>
+          {answers.map((answer, index) => (
+            <section key={answer.id}>
+              <header>
+                <Box size={16} />
+                <strong>{answer.name}</strong>
+                {answer.primary && <span>续聊中</span>}
+              </header>
+              {answer.error ? (
+                <p className="inline-error">{answer.error}</p>
+              ) : (
+                <>
+                  <MessageContent text={answer.content} />
+                  <div className="row-actions">
+                    <CopyButton text={answer.content} label="复制这份回答" />
+                    <button
+                      type="button"
+                      className="text-link"
+                      disabled={action.busy || !persistent}
+                      onClick={() => void branch(index)}
+                    >
+                      <GitFork size={14} />
+                      从此回答续聊
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+          ))}
+        </div>
+      ) : (
+        <MessageContent text={message.content} />
+      )}
+      {trace && (
+        <div className="trace-scope">
+          <Layers3 size={14} />
+          <span>{spaceLabel(trace.options.scope, trace.spaces)}</span>
+          {trace.persona && <span>{trace.persona}</span>}
+          <span>{trace.models.map((m) => m.name).join(" / ")}</span>
+          {trace.episode_id && (
+            <button
+              type="button"
+              className="text-link"
+              onClick={() => open({ type: "detail", id: trace.episode_id! })}
+            >
+              已保存为片段
+            </button>
+          )}
+          {trace.capture_failed && <span className="inline-error">片段未能自动保存</span>}
+        </div>
+      )}
+      {citations.length > 0 && (
+        <div className="citation-list">
+          {citations.map((c, i) => (
+            <details key={`${c.document_id}:${c.chunk_index}`}>
+              <summary>
+                <FileText size={15} />
+                <span>
+                  [{c.source_number ?? i + 1}] {c.title}
+                </span>
+                <small>
+                  {c.metadata?.version && `v${c.metadata.version} · `}第 {c.chunk_index + 1} 段
+                </small>
+                <ChevronDown size={15} />
+              </summary>
+              <pre>{c.content}</pre>
+              {c.metadata?.item_id && (
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() =>
+                    open({
+                      type: "detail",
+                      id: c.metadata!.item_id!,
+                      version: c.metadata?.version,
+                      start: c.metadata?.start_char,
+                      end: c.metadata?.end_char,
+                    })
+                  }
+                >
+                  <BookOpen size={15} />
+                  在原文中定位
+                </button>
+              )}
+            </details>
+          ))}
+        </div>
+      )}
+      {persistent && (
+        <div className="message-actions">
+          <CopyButton text={message.content} label="复制回答" />
+          <button
+            className="icon-button"
+            type="button"
+            aria-label="保存为记忆片段"
+            title="保存为记忆片段"
+            onClick={() =>
+              open({
+                type: "bookmark",
+                messageId: message.id,
+                preview: message.content,
+                ids: trace?.options.scope.space_ids ?? [],
+              })
+            }
+          >
+            <BookmarkPlus size={16} />
+          </button>
+          {conversation && (
+            <button
+              className="icon-button"
+              type="button"
+              aria-label="从这里续聊"
+              title="从这里续聊"
+              disabled={action.busy}
+              onClick={() => void branch()}
+            >
+              <MessagesSquare size={16} />
+            </button>
+          )}
+        </div>
+      )}
+      {action.error && (
+        <p role="alert" className="inline-error">
+          {action.error}
+        </p>
+      )}
+      {meta.last_imported === true && (
+        <div className="history-break">
+          <MessageSquare size={14} />
+          以上为带入的对话记录
+        </div>
+      )}
+    </>
+  );
+}

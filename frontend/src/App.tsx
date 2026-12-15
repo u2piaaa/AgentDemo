@@ -1,12 +1,10 @@
-import { FormEvent, KeyboardEvent, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Asterisk,
   ArrowDown,
   ArrowUp,
   AlertCircle,
   BookOpen,
-  Bot,
   CalendarClock,
   Check,
   CheckCircle2,
@@ -70,7 +68,11 @@ import {
   updateConversationTitle,
   uploadDocument
 } from "./api";
-import { CopyButton, MessageContent } from "./features/chat/MessageContent";
+import { useWorkspaceState, WorkspaceContext, type Workspace } from "./features/workspace/Workspace";
+import { freshOptions, type Options, type Page } from "./features/workspace/types";
+import { AnswerBody, ChatControls, RoutingHint } from "./features/workspace/ChatControls";
+import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/workspace/Navigation";
+import { Mark } from "./features/workspace/Shared";
 import { useModalLayer } from "./lib/useModalLayer";
 import { useMediaQuery } from "./lib/useMediaQuery";
 import { StreamScope } from "./lib/streamScope";
@@ -127,24 +129,6 @@ function countLabel(count: number, label: string): string {
 type Theme = "light" | "dark";
 type InspectorTab = "activity" | "context" | "tools";
 
-const QUICK_PROMPTS = [
-  {
-    title: "Plan the next milestone",
-    description: "Turn a broad goal into concrete, ordered work.",
-    prompt: "Review the current project context and propose the next high-impact milestone with an execution plan."
-  },
-  {
-    title: "Research with sources",
-    description: "Find current information and synthesize the evidence.",
-    prompt: "Research the latest practical patterns for reliable AI agents and summarize the findings with sources."
-  },
-  {
-    title: "Create a recurring check",
-    description: "Prepare a prompt that can run on a schedule.",
-    prompt: "Review project health, identify regressions or blocked work, and recommend the next actions."
-  }
-] as const;
-
 function initialTheme(): Theme {
   if (typeof window === "undefined") return "light";
     const stored = readBrowserStorage("agentdemo-theme");
@@ -164,7 +148,7 @@ export function App() {
   const [mcpError, setMcpError] = useState("");
   const [isLoadingMcp, setIsLoadingMcp] = useState(true);
   const [input, setInput] = useState("");
-  const [status, setStatus] = useState("Idle");
+  const [status, setStatus] = useState("就绪");
   const [isStreaming, setIsStreaming] = useState(false);
   const [citations, setCitations] = useState<Citation[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -204,7 +188,6 @@ export function App() {
   const [conversationToDelete, setConversationToDelete] = useState<Conversation | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
-  const [conversationQuery, setConversationQuery] = useState("");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("activity");
   const [executionTraces, setExecutionTraces] = useState<Record<string, ExecutionTrace>>({});
   const [confirmationDecisions, setConfirmationDecisions] = useState<Record<string, ConfirmationDecision>>({});
@@ -218,12 +201,11 @@ export function App() {
   const streamStopped = useRef(false);
   const followLatest = useRef(true);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
-  const [isCreatingConversation, setIsCreatingConversation] = useState(false);
+  const desk = useWorkspaceState(currentUser?.id);
   const compactLayout = useMediaQuery("(max-width: 1100px)");
   const sidebarRef = useModalLayer<HTMLElement>(compactLayout && isSidebarOpen, () => setIsSidebarOpen(false));
   const inspectorRef = useModalLayer<HTMLElement>(compactLayout && isInspectorOpen, () => setIsInspectorOpen(false), ".mobile-inspector-button");
   const deleteDialogRef = useModalLayer<HTMLDivElement>(Boolean(conversationToDelete), () => setConversationToDelete(null));
-  const conversationFilter = useDeferredValue(conversationQuery);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -283,7 +265,7 @@ export function App() {
   useEffect(() => {
     function expired() {
       resetWorkspace();
-      setAuthError("Session expired. Please sign in again.");
+      setAuthError("登录状态已过期，请重新登录。");
     }
     function accessRequired() {
       resetWorkspace();
@@ -314,6 +296,7 @@ export function App() {
       if (!active) return;
       setConversations(items);
       setActiveConversationId(items[0]?.id ?? null);
+      desk.setOptions(items[0]?.last_workspace ?? freshOptions());
     }).catch(failed);
     getTools().then((items) => { if (active) setTools(items); }).catch(failed);
     setIsLoadingMcp(true);
@@ -486,13 +469,7 @@ export function App() {
     [activeConversationId, conversations]
   );
 
-  const filteredConversations = useMemo(() => {
-    const query = conversationFilter.trim().toLocaleLowerCase();
-    if (!query) return conversations;
-    return conversations.filter((conversation) =>
-      conversation.title.toLocaleLowerCase().includes(query)
-    );
-  }, [conversationFilter, conversations]);
+  const filteredConversations = conversations;
 
   const toolHistory = useMemo(() => {
     const fromMessages = messages.flatMap((message) => traceFromMessage(message)?.toolCalls ?? []);
@@ -511,52 +488,93 @@ export function App() {
     setTitleDraft(activeConversation?.title ?? "");
   }, [activeConversation?.id, activeConversation?.title]);
 
-  async function handleNewConversation() {
-    if (isCreatingConversation) return;
-    setIsCreatingConversation(true);
+  function navigate(page: Page, id?: string) {
+    setIsSidebarOpen(false);
+    setIsInspectorOpen(false);
+    desk.go(page, id);
+  }
+
+  function compose(options: Options, draft = input) {
     streamScope.current.invalidate();
     streamStopped.current = false;
+    pendingConfirmationConversationRef.current = null;
     setIsStreaming(false);
-    try {
-    const conversation = await createConversation();
-    setConversations((current) => [conversation, ...current]);
-    setActiveConversationId(conversation.id);
+    setActiveConversationId(null);
     setMessages([]);
     setCitations([]);
     setDocuments([]);
     setTasks([]);
     setSchedules([]);
+    setIsScheduleComposerOpen(false);
     executionTraceRef.current = {};
     setExecutionTraces({});
     setConfirmationDecisions({});
-    setUploadStatus("No document uploaded in this chat.");
     setUploadError("");
-    setIsSidebarOpen(false);
     followLatest.current = true;
     setShowJumpToLatest(false);
-    setInput("");
-    setStatus("Ready");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Could not create conversation");
-    } finally {
-      setIsCreatingConversation(false);
-    }
+    setInput(draft);
+    setStatus("就绪");
+    desk.setOptions(options);
+    navigate("chat");
+    window.requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
-  function handleSelectConversation(conversationId: string) {
+  function handleNewConversation() {
+    compose(desk.unavailable ? freshOptions() : { ...desk.options, remember: false }, "");
+  }
+
+  function handleSelectConversation(conversationId: string, selected?: Conversation) {
     if (conversationId !== activeConversationId) {
       streamScope.current.invalidate();
       streamStopped.current = false;
+      pendingConfirmationConversationRef.current = null;
       setIsStreaming(false);
       setMessages([]);
+      setInput("");
+      setDocuments([]);
+      setCitations([]);
+      setIsScheduleComposerOpen(false);
       setUploadError("");
+      executionTraceRef.current = {};
+      setExecutionTraces({});
       followLatest.current = true;
       setShowJumpToLatest(false);
-      setStatus("Ready");
+      setStatus("就绪");
+      const chat = selected ?? conversations.find(c => c.id === conversationId);
+      desk.setOptions(chat?.last_workspace ?? freshOptions());
     }
     setActiveConversationId(conversationId);
-    setIsSidebarOpen(false);
+    navigate("chat");
   }
+
+  const workspace: Workspace = {
+    ...desk, navigate, compose, selectChat: handleSelectConversation,
+    resume(conversation) {
+      setConversations(items => [conversation, ...items.filter(c => c.id !== conversation.id)]);
+      handleSelectConversation(conversation.id, conversation);
+      desk.notify("已打开独立对话，原记录保留");
+    },
+    async refreshChats(deleted) {
+      const chats = await getConversations();
+      setConversations(chats);
+      if (deleted === activeConversationId) {
+        setActiveConversationId(null);
+        desk.setOptions(freshOptions());
+        setMessages([]);
+      }
+    },
+    usePreset(preset) {
+      if (preset.kind === "persona") {
+        if (desk.local || desk.options.scope.mode === "none") {
+          desk.notify("请先在对话中选择对话模型和可用的记忆范围");
+          return;
+        }
+        desk.setOptions({ ...desk.options, persona_id: preset.id ?? null });
+      } else setInput(old => old ? old + "\n\n" + preset.instructions : preset.instructions);
+      navigate("chat");
+      window.requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  };
 
   async function handleAccessSubmit(event: FormEvent) {
     event.preventDefault();
@@ -607,7 +625,7 @@ export function App() {
       setAuthPassword("");
     } catch (error) {
       clearAuthToken();
-      setAuthError(error instanceof Error ? error.message : "Authentication failed");
+      setAuthError(error instanceof Error ? error.message : "登录验证失败");
     } finally {
       setIsAuthenticating(false);
     }
@@ -627,7 +645,14 @@ export function App() {
   }
 
   function resetWorkspace() {
+    setAuthMode("login");
+    setAuthUsername("");
+    setAuthPassword("");
+    setAuthError("");
+    setConversationToDelete(null);
+    setIsScheduleComposerOpen(false);
     setUploadError("");
+    desk.go("chat");
     streamScope.current.invalidate();
     streamStopped.current = false;
     followLatest.current = true;
@@ -653,7 +678,7 @@ export function App() {
     setMcpResources([]);
     setMcpPrompts([]);
     setLogoutError("");
-    setStatus("Idle");
+    setStatus("就绪");
     setIsSidebarOpen(false);
     setIsInspectorOpen(false);
   }
@@ -669,6 +694,7 @@ export function App() {
     if (activeConversationId === deletedId) {
       const nextConversation = conversations.find((conversation) => conversation.id !== deletedId);
       setActiveConversationId(nextConversation?.id ?? null);
+      desk.setOptions(nextConversation?.last_workspace ?? freshOptions());
     }
   }
 
@@ -720,7 +746,7 @@ export function App() {
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
-        const conversation = await createConversation(text.slice(0, 80));
+        const conversation = await createConversation(text.slice(0, 80), desk.options);
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -756,7 +782,7 @@ export function App() {
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
-        const conversation = await createConversation(text.slice(0, 80));
+        const conversation = await createConversation(text.slice(0, 80), desk.options);
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -985,6 +1011,11 @@ export function App() {
       const awaitingConfirmation = hasPendingConfirmation(liveTrace);
       setActiveConversationId(conversationId);
       setCitations(event.data.citations);
+      if (event.data.workspace?.episode_id) desk.refresh();
+      setMessages(current => current.map(m => m.id === assistantMessageId ? {
+        ...m, metadata: { ...m.metadata, workspace: event.data.workspace,
+          answers: event.data.answers, citations: event.data.citations }
+      } : m));
       setStatus(awaitingConfirmation ? "Waiting for tool confirmation" : "Done");
       pendingConfirmationConversationRef.current = awaitingConfirmation ? conversationId : null;
       void getConversations().then(async (items) => {
@@ -1020,7 +1051,7 @@ export function App() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     const text = input.trim();
-    if (!text || isStreaming) return;
+    if (!text || isStreaming || !desk.catalog || desk.unavailable || isUploading) return;
     const run = streamScope.current.begin();
     streamStopped.current = false;
     followLatest.current = true;
@@ -1041,7 +1072,7 @@ export function App() {
     ]);
 
     try {
-      await streamChat(text, activeConversationId, (event) => handleRuntimeEvent(assistantMessageId, event, run.version), run.signal);
+      await streamChat(text, activeConversationId, (event) => handleRuntimeEvent(assistantMessageId, event, run.version), run.signal, desk.options);
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
       streamStopped.current = run.signal.aborted;
@@ -1077,21 +1108,15 @@ export function App() {
     }
   }
 
-  function handleQuickPrompt(prompt: string, openSchedule = false) {
-    setInput(prompt);
-    setIsScheduleComposerOpen(openSchedule);
-    window.requestAnimationFrame(() => textareaRef.current?.focus());
-  }
-
   async function handleUploadDocument(file: File | undefined) {
     if (!file || isUploading || isStreaming) return;
     setIsUploading(true);
     setUploadError("");
-    setUploadStatus(`Uploading ${file.name}...`);
+    setUploadStatus(`正在导入 ${file.name}…`);
     try {
       let conversationId = activeConversationId;
       if (!conversationId) {
-        const conversation = await createConversation(`Document: ${file.name}`);
+        const conversation = await createConversation(`附件 · ${file.name}`.slice(0, 180), desk.options);
         conversationId = conversation.id;
         setConversations((current) => [conversation, ...current]);
         setActiveConversationId(conversation.id);
@@ -1102,10 +1127,10 @@ export function App() {
         setExecutionTraces({});
         setConfirmationDecisions({});
       }
-      const document = await uploadDocument(file, conversationId);
+      const document = await uploadDocument(file, conversationId, desk.options.semantic);
       setDocuments((current) => [document, ...current]);
-      setUploadStatus(`${document.title} is ready in this chat.`);
-      setStatus("Document indexed");
+      setUploadStatus(`${document.title} 已就绪`);
+      setStatus("附件已就绪");
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : "Document upload failed");
     } finally {
@@ -1225,10 +1250,10 @@ export function App() {
     return (
       <main className="auth-screen">
         <div className="auth-panel">
-          <div className="auth-brandmark"><Bot size={28} aria-hidden="true" /></div>
-          <h1>Personal Agent</h1>
-          <p className="auth-lead">Preparing your private agent workspace.</p>
-          <p className="muted auth-loading"><Loader2 className="spin" size={15} aria-hidden="true" /> Checking session</p>
+          <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
+          <h1>个人记忆工作区</h1>
+          <p className="auth-lead">正在载入工作区。</p>
+          <p className="muted auth-loading"><Loader2 className="spin" size={15} aria-hidden="true" /> 检查登录状态…</p>
         </div>
       </main>
     );
@@ -1236,10 +1261,10 @@ export function App() {
 
   if (bootstrapError) {
     return <main className="auth-screen"><div className="auth-panel">
-      <h1>Workspace unavailable</h1>
-      <p className="auth-lead">Your saved sign-in is preserved. Retry when the service is available.</p>
+      <h1>工作区暂不可用</h1>
+      <p className="auth-lead">已保留登录状态，服务恢复后可重试。</p>
       <p className="auth-error" role="alert">{bootstrapError}</p>
-      <button className="primary-action" onClick={() => setAuthRetry((value) => value + 1)}>Retry connection</button>
+      <button className="primary-action" onClick={() => setAuthRetry((value) => value + 1)}>重新连接</button>
     </div></main>;
   }
 
@@ -1247,11 +1272,11 @@ export function App() {
     return (
       <main className="auth-screen">
         <form className="auth-panel" onSubmit={handleAccessSubmit}>
-          <div className="auth-brandmark"><Bot size={28} aria-hidden="true" /></div>
-          <p className="eyebrow">Private workspace</p>
-          <h1>Personal Agent</h1>
-          <p className="auth-lead">Enter the project token to continue to your local-first workspace.</p>
-          <label htmlFor="access-token">Access token</label>
+          <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
+
+          <h1>个人记忆工作区</h1>
+          <p className="auth-lead">请输入项目访问令牌。</p>
+          <label htmlFor="access-token">访问令牌</label>
           <input
             id="access-token"
             type="password"
@@ -1262,7 +1287,7 @@ export function App() {
           {accessError ? <p className="auth-error">{accessError}</p> : null}
           <button className="primary-action">
             <LogIn size={18} aria-hidden="true" />
-            Continue
+            继续
           </button>
         </form>
       </main>
@@ -1273,37 +1298,42 @@ export function App() {
     return (
       <main className="auth-screen">
         <form className="auth-panel" onSubmit={handleAuthSubmit}>
-          <div className="auth-brandmark"><Bot size={28} aria-hidden="true" /></div>
-          <p className="eyebrow">Local-first intelligence</p>
-          <h1>Personal Agent</h1>
-          <p className="auth-lead">Plan, research, use tools, and keep work moving in one focused workspace.</p>
-          <div className="auth-tabs" role="tablist" aria-label="Authentication mode">
+          <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
+          <h1>{authMode === "login" ? "登录工作区" : "创建本地账户"}</h1>
+          <p className="auth-lead">在对话中查找资料，接续上一次的工作。</p>
+          <div className="auth-tabs" role="group" aria-label="登录方式">
             <button
               className={authMode === "login" ? "auth-tab active" : "auth-tab"}
               type="button"
+              aria-pressed={authMode === "login"}
               onClick={() => {
                 setAuthMode("login");
                 setAuthError("");
               }}
             >
               <LogIn size={16} aria-hidden="true" />
-              Login
+              登录
             </button>
             <button
               className={authMode === "register" ? "auth-tab active" : "auth-tab"}
               type="button"
+              aria-pressed={authMode === "register"}
               onClick={() => {
                 setAuthMode("register");
                 setAuthError("");
               }}
             >
               <UserPlus size={16} aria-hidden="true" />
-              Register
+              注册
             </button>
           </div>
-          <label htmlFor="auth-username">Username</label>
+          <label htmlFor="auth-username">用户名</label>
           <input
             id="auth-username"
+            required
+            placeholder={authMode === "login" ? "输入用户名" : "3 至 40 个字符"}
+            pattern="[A-Za-z0-9_][A-Za-z0-9_.\-]{2,39}"
+            title="请用英文字母、数字或下划线开头，其余可包含点和短横线"
             type="text"
             value={authUsername}
             onChange={(event) => setAuthUsername(event.target.value)}
@@ -1311,9 +1341,12 @@ export function App() {
             minLength={3}
             maxLength={40}
           />
-          <label htmlFor="auth-password">Password</label>
+          {authMode === "register" && <p className="muted">使用英文字母、数字或下划线，首字符之后还可使用点和短横线。</p>}
+          <label htmlFor="auth-password">密码</label>
           <input
             id="auth-password"
+            required
+            placeholder="输入密码"
             type="password"
             value={authPassword}
             onChange={(event) => setAuthPassword(event.target.value)}
@@ -1321,11 +1354,11 @@ export function App() {
             minLength={authMode === "register" ? 15 : 4}
             maxLength={128}
           />
-          {authMode === "register" ? <p className="muted">Use a passphrase of at least 15 characters.</p> : null}
+          {authMode === "register" ? <p className="muted">密码至少需要 15 个字符，可使用长短语。</p> : null}
           {authError ? <p className="auth-error" role="alert">{authError}</p> : null}
           <button className="primary-action" disabled={isAuthenticating}>
             {authMode === "login" ? <LogIn size={18} aria-hidden="true" /> : <UserPlus size={18} aria-hidden="true" />}
-            {isAuthenticating ? "Signing in…" : authMode === "login" ? "Login" : "Create account"}
+            {isAuthenticating ? "正在验证…" : authMode === "login" ? "进入工作区" : "创建账户"}
           </button>
         </form>
       </main>
@@ -1333,57 +1366,45 @@ export function App() {
   }
 
   return (
+    <WorkspaceContext.Provider value={workspace}>
     <main className={isInspectorOpen ? "app-shell inspector-visible" : "app-shell"}>
-      <a className="skip-link" href="#chat-input">Skip to message composer</a>
+      <a className="skip-link" href="#chat-input">跳至输入框</a>
       <aside ref={sidebarRef} className={isSidebarOpen ? "sidebar mobile-open" : "sidebar"} aria-label="Conversations"
         role={compactLayout && isSidebarOpen ? "dialog" : undefined}
         aria-modal={compactLayout && isSidebarOpen ? true : undefined}
         inert={Boolean(conversationToDelete) || (compactLayout && !isSidebarOpen)}>
         <div className="brand">
-          <div className="brand-mark"><Asterisk size={29} strokeWidth={1.8} aria-hidden="true" /></div>
-          <div>
-            <h1>AgentDemo</h1>
-            <p>Your thinking space</p>
-          </div>
+          <Mark size={32}/>
+          <div><h1>AgentDemo</h1></div>
           <button
             className="icon-button sidebar-close"
             type="button"
             aria-label="Close conversations"
-            title="Close conversations"
+            title="关闭导航"
             onClick={() => setIsSidebarOpen(false)}
           >
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <button className="primary-action new-chat-action" onClick={handleNewConversation} disabled={isCreatingConversation}>
-          <MessageSquarePlus size={18} aria-hidden="true" />
-          New chat
+        <button className="primary-action new-chat-action" onClick={handleNewConversation}>
+          <MessageSquarePlus size={18} aria-hidden="true" />新对话
         </button>
-        <div className="conversation-search">
-          <Search size={16} aria-hidden="true" />
-          <label className="sr-only" htmlFor="conversation-search">Search conversations</label>
-          <input
-            id="conversation-search"
-            type="search"
-            value={conversationQuery}
-            onChange={(event) => setConversationQuery(event.target.value)}
-            placeholder="Search conversations"
-          />
-        </div>
-        <div className="sidebar-section-heading">
-          <span>Recent</span>
-          <span>{filteredConversations.length}</span>
-        </div>
+        <div className="sidebar-body">
+          <WorkspaceNav/>
+          <div className="sidebar-section-heading">
+            <span>最近对话</span>
+            <button className="icon-button" aria-label="查找最近对话" onClick={() => desk.open({ type: "search" })}><Search size={15}/></button>
+          </div>
         <nav className="conversation-list" aria-label="Recent conversations">
           {filteredConversations.length === 0 ? (
-            <p className="sidebar-empty">{conversationQuery ? "No matching conversations." : "Start a new chat to build your workspace."}</p>
+            <p className="sidebar-empty">还没有对话记录</p>
           ) : filteredConversations.map((conversation) => (
             <div
-              className={conversation.id === activeConversationId ? "conversation active" : "conversation"}
+              className={desk.page === "chat" && conversation.id === activeConversationId ? "conversation active" : "conversation"}
               key={conversation.id}
             >
               <button className="conversation-select" title={conversation.title}
-                aria-current={conversation.id === activeConversationId ? "page" : undefined}
+                aria-current={desk.page === "chat" && conversation.id === activeConversationId ? "page" : undefined}
                 onClick={() => handleSelectConversation(conversation.id)}>
                 <MessageSquare size={16} aria-hidden="true" />
                 <span>{conversation.title}</span>
@@ -1392,7 +1413,7 @@ export function App() {
                 className="conversation-delete"
                 type="button"
                 aria-label={`Delete ${conversation.title}`}
-                title="Delete conversation"
+                title="删除对话"
                 onClick={() => setConversationToDelete(conversation)}
                 disabled={isStreaming}
               >
@@ -1401,23 +1422,21 @@ export function App() {
             </div>
           ))}
         </nav>
+        </div>
+        {logoutError && <p className="inline-error" role="alert">{logoutError}</p>}
         <div className="sidebar-footer">
-          <button className="sidebar-logout sidebar-theme" type="button" onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}>
-            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
-            {theme === "dark" ? "Light appearance" : "Dark appearance"}
+          <button className="user-chip" title="工作区设置" onClick={() => navigate("settings")}>
+            <span className="initial">{currentUser.username.slice(0, 1).toUpperCase()}</span>
+            <strong>{currentUser.username}</strong><Settings2 size={16}/>
           </button>
-          <div className="user-chip" title={`Signed in as ${currentUser.username}`}>
-            <UserIcon size={17} aria-hidden="true" />
-            <div><span>Signed in as</span><strong>{currentUser.username}</strong></div>
-          </div>
-          {logoutError ? <p className="inline-error" role="alert">{logoutError}</p> : null}
-          <button className="sidebar-logout" type="button" onClick={handleLogout} disabled={isLoggingOut}>
-            <LogOut size={17} aria-hidden="true" />
-            {isLoggingOut ? "Signing out…" : "Log out"}
+          <button className="icon-button" aria-label="切换主题" title="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
+            {theme === "dark" ? <Sun size={17}/> : <Moon size={17}/>}
           </button>
+          <button className="icon-button" title="退出登录" aria-label="退出登录" onClick={handleLogout} disabled={isLoggingOut}><LogOut size={17}/></button>
         </div>
       </aside>
 
+      {desk.page !== "chat" ? <WorkspacePage showMenu={() => setIsSidebarOpen(true)} compact={compactLayout && isSidebarOpen}/> :
       <section className="workspace" aria-label="Chat workspace"
         inert={Boolean(conversationToDelete)}>
         <header className="topbar" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
@@ -1425,7 +1444,7 @@ export function App() {
             className="icon-button mobile-menu-button"
             type="button"
             aria-label="Open conversations"
-            title="Open conversations"
+            title="打开导航"
             onClick={() => {
               setIsInspectorOpen(false);
               setIsSidebarOpen(true);
@@ -1443,14 +1462,14 @@ export function App() {
                   maxLength={200}
                   autoFocus
                 />
-                <button className="icon-button" aria-label="Save title" title="Save title">
+                <button className="icon-button" aria-label="Save title" title="保存标题">
                   <Check size={18} aria-hidden="true" />
                 </button>
                 <button
                   className="icon-button"
                   type="button"
                   aria-label="Cancel title edit"
-                  title="Cancel title edit"
+                  title="取消编辑"
                   onClick={handleCancelTitleEdit}
                 >
                   <X size={18} aria-hidden="true" />
@@ -1458,13 +1477,13 @@ export function App() {
               </form>
             ) : (
               <div className="title-row">
-                <h2>{activeConversation?.title ?? "New conversation"}</h2>
+                <h2>{!activeConversation || activeConversation.title === "New conversation" ? "新对话" : activeConversation.title}</h2>
                 {activeConversation ? (
                   <button
                     className="icon-button"
                     type="button"
                     aria-label="Edit title"
-                    title="Edit title"
+                    title="编辑标题"
                     onClick={() => {
                       setTitleDraft(activeConversation.title);
                       setIsEditingTitle(true);
@@ -1477,20 +1496,14 @@ export function App() {
             )}
           </div>
           <div className="topbar-actions">
-            <button
-              className="icon-button theme-toggle"
-              type="button"
-              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-              title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-              onClick={() => setTheme((current) => current === "dark" ? "light" : "dark")}
-            >
-              {theme === "dark" ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+            <button className="icon-button app-shortcut" title="常用应用" aria-label="打开常用应用" onClick={() => navigate("workflows")}>
+              <Sparkles size={17}/>应用
             </button>
             <button
               className="icon-button mobile-inspector-button"
               type="button"
               aria-label={isInspectorOpen ? "Close runtime details" : "Open runtime details"}
-              title="Runtime, sources and tools"
+              title="查看运行详情、资料来源和工具"
               aria-expanded={isInspectorOpen}
               onClick={() => {
                 setIsSidebarOpen(false);
@@ -1498,7 +1511,7 @@ export function App() {
               }}
             >
               <Settings2 size={18} aria-hidden="true" />
-              <span className="runtime-button-label">Details</span>
+              <span className="runtime-button-label">运行详情</span>
             </button>
             <div className={isStreaming ? "runtime-state working" : "runtime-state"} aria-live="polite">
               {isStreaming ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <CircleDot size={16} />}
@@ -1508,7 +1521,7 @@ export function App() {
         </header>
 
         <div className="content-grid">
-          <section className="chat-panel" aria-label="Messages" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
+          <section className={`chat-panel${messages.length ? "" : " is-new"}${messages.some(m => Array.isArray(m.metadata?.answers) && m.metadata.answers.length > 1) ? " comparing" : ""}`} aria-label="Messages" inert={compactLayout && (isSidebarOpen || isInspectorOpen)}>
             <div className="message-list" ref={messageListRef} onScroll={(event) => {
               const list = event.currentTarget;
               const nearEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -1517,39 +1530,23 @@ export function App() {
             }}>
               {messages.length === 0 ? (
                 <div className="empty-state">
-                  <div className="empty-state-mark"><Asterisk size={52} strokeWidth={1.4} aria-hidden="true" /></div>
-                  <p className="eyebrow">A little space to think</p>
-                  <h3>What would you like<br />to work on?</h3>
-                  <p>Bring a question, a document, or an idea.<br />We’ll take it from here, together.</p>
-                  <div className="quick-prompts" aria-label="Suggested prompts">
-                    {QUICK_PROMPTS.map((item, index) => (
-                      <button
-                        className="quick-prompt"
-                        type="button"
-                        key={item.title}
-                        onClick={() => handleQuickPrompt(item.prompt, index === 2)}
-                      >
-                        <span>{item.title}</span>
-                        <small>{item.description}</small>
-                      </button>
-                    ))}
-                  </div>
+                  <div className="welcome-mark"><Mark size={46}/></div>
+                  <h3>{desk.options.scope.mode === "none" ? "开始一次独立提问" :
+                    desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" : "今天想聊点什么？"}</h3>
                 </div>
               ) : (
                 messages.map((message) => (
                   <article className={`message ${message.role}`} key={message.id}>
                     <div className="message-header">
                       <span className="message-avatar" aria-hidden="true">
-                        {message.role === "assistant" ? <Asterisk size={23} /> : <UserIcon size={15} />}
+                        {message.role === "assistant" ? <Mark size={24} /> : <UserIcon size={15} />}
                       </span>
-                      <div className="message-role">{message.role === "assistant" ? "Agent" : "You"}</div>
+                      <div className="message-role">{message.role === "assistant" ? "AgentDemo" : "你"}</div>
                     </div>
                     {message.role === "assistant" ? renderExecutionTrace(message) : null}
                     {message.content ? message.role === "assistant"
-                      ? <MessageContent text={message.content} />
+                      ? <AnswerBody message={message} conversation={activeConversationId} busy={isStreaming}/>
                       : <p className="user-message-text">{message.content}</p> : null}
-                    {message.role === "assistant" && message.content && !isStreaming
-                      ? <div className="message-actions"><CopyButton text={message.content} /></div> : null}
                   </article>
                 ))
               )}
@@ -1569,12 +1566,9 @@ export function App() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleComposerKeyDown}
-                  placeholder="How can I help you today?"
+                  placeholder={desk.local ? "输入关键词，查找资料原文…" : "输入问题，或从资料中寻找答案…"}
                   rows={2}
                 />
-                <div className="composer-hint" aria-hidden="true">
-                  <span>Enter to send · Shift + Enter for a new line</span>
-                </div>
               </div>
               <ScheduleComposer
                 open={isScheduleComposerOpen}
@@ -1585,59 +1579,30 @@ export function App() {
                 onCreate={handleCreateSchedule}
               />
               <div className="composer-toolbar">
-                <div className="upload-row">
-                  <input
-                    ref={fileInputRef}
-                    id="document-upload"
-                    type="file"
-                    disabled={isUploading || isStreaming}
-                    accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf"
-                    onChange={(event) => handleUploadDocument(event.target.files?.[0])}
-                  />
-                  <label className="upload-button" htmlFor="document-upload" title="Attach a document">
-                    <FileUp size={18} aria-hidden="true" />
-                    {isUploading ? "Indexing..." : "Attach"}
-                  </label>
-                </div>
+                <input ref={fileInputRef} id="document-upload" type="file" hidden disabled={isUploading || isStreaming}
+                  accept=".txt,.md,.pdf,.docx,text/plain,text/markdown,application/pdf"
+                  onChange={(event) => handleUploadDocument(event.target.files?.[0])}/>
+                <ChatControls bound={!!messages.length || !!activeConversation?.memory_scope}
+                  busy={isStreaming || isUploading} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
+                  attach={() => fileInputRef.current?.click()} schedule={() => setIsScheduleComposerOpen(current => !current)}
+                  background={() => void handleCreateBackgroundTask()}/>
                 <div className="composer-actions">
-                  <button
-                    className="background-task-button"
-                    type="button"
-                    aria-expanded={isScheduleComposerOpen}
-                    disabled={isStreaming || isCreatingTask || !input.trim()}
-                    onClick={() => setIsScheduleComposerOpen((current) => !current)}
-                  >
-                    <CalendarClock size={18} aria-hidden="true" />
-                    Schedule
-                  </button>
-                  <button
-                    className="background-task-button"
-                    type="button"
-                    disabled={isStreaming || isCreatingTask || !input.trim()}
-                    onClick={() => void handleCreateBackgroundTask()}
-                  >
-                    {isCreatingTask ? (
-                      <Loader2 className="spin" size={18} aria-hidden="true" />
-                    ) : (
-                      <ClipboardList size={18} aria-hidden="true" />
-                    )}
-                    {isCreatingTask ? "Queueing" : "Background"}
-                  </button>
                   {isStreaming ? <button className="send-button stop-button" type="button" aria-label="Stop generating"
-                    title="Stop generating" onClick={() => streamScope.current.stop()}><Square size={17} fill="currentColor" /></button>
-                    : <button className="send-button" aria-label="Send" title="Send message" disabled={isCreatingTask || !input.trim()}>
+                    title="停止生成" onClick={() => streamScope.current.stop()}><Square size={17} fill="currentColor" /></button>
+                    : <button className="send-button" aria-label="Send" title="发送消息" disabled={isCreatingTask || isUploading || !input.trim() || !desk.catalog || desk.unavailable}>
                       <ArrowUp size={21} aria-hidden="true" />
                     </button>}
                 </div>
               </div>
               <div className="composer-footer">
-                <span role="status">{isUploading ? uploadStatus : documents.length ? `${documents.length} document${documents.length === 1 ? "" : "s"} attached` : "Your workspace, your context."}</span>
+                {isUploading ? <span role="status">{uploadStatus}</span> : <RoutingHint/>}
                 {(documents.length > 0 || citations.length > 0) && <button className="text-link" type="button" onClick={() => {
                   setInspectorTab("context"); setIsInspectorOpen(true); setIsSidebarOpen(false);
-                }}>View sources <BookOpen size={14} /></button>}
+                }}>来源{documents.length ? ` · ${documents.length} 份附件` : ""}<BookOpen size={14} /></button>}
               </div>
               {uploadError ? <p className="inline-error" role="alert">{uploadError}</p> : null}
             </form>
+            {!messages.length && <QuickStart/>}
           </section>
 
           <aside ref={inspectorRef} className={isInspectorOpen ? "inspector mobile-open" : "inspector"} aria-label="Runtime inspector"
@@ -1646,8 +1611,7 @@ export function App() {
             inert={!isInspectorOpen || Boolean(conversationToDelete)}>
             <div className="inspector-header">
               <div>
-                <p className="eyebrow">Behind the conversation</p>
-                <h2>Workspace details</h2>
+                <h2>运行详情</h2>
               </div>
               <button
                 className="icon-button inspector-close"
@@ -1660,7 +1624,7 @@ export function App() {
               </button>
             </div>
             <div className="inspector-overview" aria-label="Runtime summary">
-              <div><span>State</span><strong>{isStreaming ? "Working" : "Ready"}</strong></div>
+              <div><span>State</span><strong>{isStreaming ? "Working" : "就绪"}</strong></div>
               <div><span>Tasks</span><strong>{tasks.length}</strong></div>
               <div><span>Tools</span><strong>{tools.length}</strong></div>
             </div>
@@ -1892,7 +1856,7 @@ export function App() {
             </section>
           </aside>
         </div>
-      </section>
+      </section>}
       {isSidebarOpen || isInspectorOpen ? (
         <button
           className="mobile-scrim"
@@ -1926,6 +1890,8 @@ export function App() {
           </div>
         </div>
       ) : null}
+      <Sheets/>
     </main>
+    </WorkspaceContext.Provider>
   );
 }

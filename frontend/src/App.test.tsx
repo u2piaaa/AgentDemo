@@ -7,6 +7,8 @@ import type { StreamEvent } from "./types";
 
 vi.mock("./api", async (importOriginal) => ({
   ...await importOriginal<typeof import("./api")>(),
+  workspaceApi: vi.fn(async (path: string) => path === "models"
+    ? { models: [{ id: "default", name: "Test", host: "fixture.local" }], default_id: "default" } : []),
   getAuthStatus: vi.fn().mockResolvedValue({ required: false }),
   getCurrentUser: vi.fn().mockResolvedValue({ id: "u1", username: "fixture" }),
   getConversations: vi.fn().mockResolvedValue([

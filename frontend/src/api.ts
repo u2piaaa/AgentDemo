@@ -17,6 +17,8 @@ import type {
 } from "./types";
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from "./lib/browserStorage";
 
+import type { Options, WorkspaceTrace, Answer } from "./features/workspace/types";
+
 const jsonHeaders = { "Content-Type": "application/json" };
 let authToken = readBrowserStorage("agent_auth_token");
 let accessToken = readBrowserStorage("agent_access_token");
@@ -183,11 +185,11 @@ export async function getDocuments(conversationId: string | null): Promise<Knowl
   return response.json();
 }
 
-export async function createConversation(title = "New conversation"): Promise<Conversation> {
+export async function createConversation(title = "New conversation", workspace?: Options): Promise<Conversation> {
   const response = await request("/api/conversations", {
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ title })
+    body: JSON.stringify({ title, workspace })
   });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to create conversation"));
   return response.json();
@@ -216,10 +218,12 @@ export async function deleteConversation(conversationId: string): Promise<void> 
 
 export async function uploadDocument(
   file: File,
-  conversationId: string | null
+  conversationId: string | null,
+  embed = true
 ): Promise<KnowledgeDocument> {
   const form = new FormData();
   form.append("file", file);
+  form.append("embed", String(embed));
   if (conversationId) {
     form.append("conversation_id", conversationId);
   }
@@ -317,13 +321,14 @@ export async function streamChat(
   message: string,
   conversationId: string | null,
   onEvent: (event: StreamEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  workspace?: Options
 ): Promise<void> {
   const response = await request("/api/conversations/chat/stream", {
     signal,
     method: "POST",
     headers: jsonAuthHeaders(),
-    body: JSON.stringify({ message, conversation_id: conversationId })
+    body: JSON.stringify({ message, conversation_id: conversationId, workspace })
   });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "Failed to start chat stream"));
   if (!response.body) throw new Error("Failed to start chat stream: empty response body");
@@ -506,7 +511,9 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
           mcp_resources: Array.isArray(data.mcp_resources) ? (data.mcp_resources as McpResource[]) : undefined,
           mcp_prompts: Array.isArray(data.mcp_prompts) ? (data.mcp_prompts as McpPrompt[]) : undefined,
           trace_id: stringOrUndefined(data.trace_id),
-          model_route: isRecord(data.model_route) ? data.model_route : undefined
+          model_route: isRecord(data.model_route) ? data.model_route : undefined,
+          workspace: isRecord(data.workspace) ? data.workspace as WorkspaceTrace : undefined,
+          answers: Array.isArray(data.answers) ? data.answers as Answer[] : undefined
         }
       }
     ];
@@ -541,4 +548,15 @@ function stringOrNull(value: unknown): string | null {
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
+}
+
+/** Reuse authentication, request invalidation and the normal session-expiry path. */
+export async function workspaceApi<T>(path: string, method = "GET", data?: unknown, signal?: AbortSignal): Promise<T> {
+  const form = data instanceof FormData;
+  const response = await request(`/api/workspace/${path}`, {
+    method, signal, headers: form || data === undefined ? authHeaders() : jsonAuthHeaders(),
+    body: form ? data : data === undefined ? undefined : JSON.stringify(data),
+  });
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "请求失败，请重试"));
+  return response.status === 204 ? undefined as T : response.json();
 }

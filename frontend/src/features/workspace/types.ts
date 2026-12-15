@@ -1,0 +1,150 @@
+import type { Conversation } from "../../types";
+
+export type MemoryScope = {
+  mode: "universal" | "conversation" | "spaces" | "none";
+  space_ids: string[];
+  edition: "current" | "first";
+};
+
+export type Options = {
+  scope: MemoryScope;
+  persona_id: string | null;
+  model_ids: string[];
+  effort: "low" | "medium" | "high" | null;
+  semantic: boolean;
+  remember: boolean;
+};
+
+export type Appearance = { color: string; icon: string };
+export type Space = Appearance & {
+  id: string;
+  name: string;
+  description: string;
+  keywords: string[];
+  documents: number;
+  episodes: number;
+  updated_at: string;
+  revision: number;
+};
+export type Preset = Appearance & {
+  id: string;
+  name: string;
+  kind: "persona" | "workflow";
+  instructions: string;
+  traits: { label: string; enabled: boolean }[];
+};
+export type Model = { id: string; name: string; provider: string; host: string };
+export type Catalog = {
+  models: Model[];
+  default_id: string;
+  embedding_host: string | null;
+  rerank_host: string | null;
+};
+export type WorkspaceTrace = {
+  options: Options;
+  models: Model[];
+  spaces: Pick<Space, "name" | "id">[];
+  persona: string | null;
+  history_count?: number;
+  episode_id?: string;
+  capture_failed?: boolean;
+};
+export type Answer = Model & { content: string; primary?: boolean; error?: string };
+export type Page = "chat" | "library" | "history" | "spaces" | "personas" | "workflows" | "settings";
+export type Kind = "document" | "episode";
+export type Item = {
+  id: string;
+  kind: Kind;
+  title: string;
+  tags: string[];
+  version: number;
+  updated_at: string;
+  preview: string;
+  document_id: string;
+  source_type: string;
+  source_uri: string | null;
+  retrieval_mode: string;
+  chunk_count: number;
+  message_id: string | null;
+  conversation_id: string | null;
+  space_ids: string[];
+  automatic_ids: string[];
+  excluded_ids: string[];
+};
+export type ItemDetail = {
+  item: Item;
+  content: string;
+  version: number;
+  versions: { id: string; title: string; version: number; created_at: string; digest: string }[];
+};
+export type HistoryRow = Pick<Conversation, "id" | "title" | "updated_at"> & {
+  original_title: string | null;
+  platform: string;
+  archived: boolean;
+  snippet: string;
+  count: number;
+};
+export type Paged<T> = { total: number; items: T[] };
+export type Sheet =
+  | { type: "space"; space?: Space }
+  | { type: "preset"; kind: Preset["kind"]; preset?: Preset }
+  | {
+      type: "add";
+      mode: "upload" | "note" | "episode" | "web";
+      ids?: string[];
+      content?: string;
+      url?: string;
+    }
+  | { type: "detail"; id: string; version?: number; start?: number; end?: number }
+  | { type: "bookmark"; messageId: string; preview: string; ids: string[] }
+  | { type: "import" }
+  | { type: "search" };
+
+export const freshOptions = (): Options => ({
+  scope: { mode: "universal", space_ids: [], edition: "current" },
+  model_ids: [],
+  effort: null,
+  semantic: false,
+  remember: false,
+  persona_id: null,
+});
+
+export function sameScope(a: MemoryScope, b: MemoryScope) {
+  return (
+    a.mode === b.mode &&
+    a.edition === b.edition &&
+    [...a.space_ids].sort().join() === [...b.space_ids].sort().join()
+  );
+}
+
+export function spaceLabel(scope: MemoryScope, spaces: { id: string; name: string }[]) {
+  if (scope.mode === "none") return "无记忆";
+  if (scope.mode === "conversation") return "仅本对话";
+  const label =
+    scope.mode === "universal"
+      ? "通用"
+      : scope.space_ids.map((id) => spaces.find((s) => id === s.id)?.name ?? "空间不可用").join(" / ");
+  return label + (scope.edition === "first" ? " · 初版" : "");
+}
+
+export function toggle(values: string[], key: string) {
+  return values.includes(key) ? values.filter((id) => id !== key) : [...values, key];
+}
+export const dateLabel = (time: string) =>
+  new Date(time).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : "操作失败，请重试");
+export const splitTags = (text: string) => [
+  ...new Set(
+    text
+      .split(/[,，、\n]/)
+      .map((t) => t.trim())
+      .filter(Boolean),
+  ),
+];

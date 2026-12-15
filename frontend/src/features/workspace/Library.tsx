@@ -1,0 +1,517 @@
+import { useEffect, useState } from "react";
+import {
+  Archive,
+  ArrowRight,
+  Bookmark,
+  Check,
+  ChevronRight,
+  CirclePlus,
+  FilePlus2,
+  Files,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Globe2,
+  History,
+  Layers3,
+  MessageSquarePlus,
+  NotebookPen,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  SquarePen,
+  Tags,
+  type LucideIcon,
+} from "lucide-react";
+import { workspaceApi } from "../../api";
+import { dateLabel, toggle, type Item, type Kind, type Paged, type Space } from "./types";
+import { useAction, useResource, useWorkspace } from "./Workspace";
+import { Emblem, Empty, Pages, SearchBox, Status } from "./Shared";
+
+export function PageHeading({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="page-heading">
+      <div>
+        <h2>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+      <div className="row-actions">{children}</div>
+    </div>
+  );
+}
+export function SourceActions({ ids = [] }: { ids?: string[] }) {
+  const { open } = useWorkspace();
+  return (
+    <>
+      <button className="secondary-action" onClick={() => open({ type: "add", mode: "note", ids })}>
+        <NotebookPen size={16} />
+        写笔记
+      </button>
+      <button className="primary-action" onClick={() => open({ type: "add", mode: "upload", ids })}>
+        <Plus size={17} />
+        导入资料
+      </button>
+    </>
+  );
+}
+
+const typeLabels: Record<string, string> = {
+  note: "笔记",
+  text: "TXT",
+  markdown: "Markdown",
+  conversation: "对话收藏",
+  dialogue: "问答",
+  web: "网页",
+  import: "导入",
+};
+export function SourceCard({
+  item,
+  checked,
+  select,
+}: {
+  item: Item;
+  checked?: boolean;
+  select?: () => void;
+}) {
+  const { open, spaces } = useWorkspace();
+  const Icon = item.kind === "episode" ? Bookmark : item.source_type === "web" ? Globe2 : FileText;
+  return (
+    <article className={`source-card${checked ? " selected" : ""}`}>
+      {select && (
+        <label className="pick-source">
+          <input type="checkbox" checked={!!checked} onChange={select} aria-label={`选择 ${item.title}`} />
+        </label>
+      )}
+      <button className="source-open" onClick={() => open({ type: "detail", id: item.id })}>
+        <span className="source-heading">
+          <span className={`file-icon ${item.kind}`}>
+            <Icon size={19} />
+          </span>
+          <span className="file-name">
+            <strong>{item.title}</strong>
+            <small>
+              {typeLabels[item.source_type] ?? item.source_type.toUpperCase()} · {dateLabel(item.updated_at)}
+            </small>
+          </span>
+          <ChevronRight size={16} />
+        </span>
+        <span className="excerpt">{item.preview}</span>
+        <span className="source-tags">
+          {spaces
+            .filter((s) => item.space_ids.includes(s.id))
+            .map((s) => (
+              <span key={s.id} className="mini-label" data-hue={s.color}>
+                {item.automatic_ids.includes(s.id) && <Tags size={12} />}
+                {s.name}
+              </span>
+            ))}
+          {item.tags.map((t) => (
+            <span key={t} className="mini-label">
+              #{t}
+            </span>
+          ))}
+        </span>
+        <span className="source-tail">
+          <span>
+            <Check size={13} />
+            {item.retrieval_mode === "hybrid" ? "混合索引" : "可检索"}
+          </span>
+          {item.chunk_count} 段 · v{item.version}
+        </span>
+      </button>
+    </article>
+  );
+}
+
+const filters: { value: "" | Kind; title: string; icon: LucideIcon }[] = [
+  { value: "", title: "全部资料", icon: Layers3 },
+  { value: "document", title: "文档", icon: Files },
+  { value: "episode", title: "记忆片段", icon: Bookmark },
+];
+const step = 24;
+export function Library({
+  space,
+  initialKind = "",
+  initialQuery = "",
+}: {
+  space?: Space;
+  initialKind?: Kind | "";
+  initialQuery?: string;
+}) {
+  const { revision, refresh, spaces, notify, open } = useWorkspace();
+  const [kind, setKind] = useState<Kind | "">(initialKind);
+  const [query, setQuery] = useState(initialQuery);
+  const [scope, setScope] = useState(space?.id ?? "");
+  const [selected, pick] = useState<string[]>([]);
+  const [target, setTarget] = useState(space?.id ?? "");
+  const [offset, setOffset] = useState(0);
+  const action = useAction();
+  const params = new URLSearchParams({ q: query, limit: String(step), offset: String(offset) });
+  if (kind) params.set("kind", kind);
+  if (scope === "unfiled") params.set("unfiled", "true");
+  else if (scope) params.set("space_id", scope);
+  const { data, loading, error } = useResource<Paged<Item>>("items?" + params, revision, query ? 220 : 0);
+  const page = (value: number) => {
+    setOffset(value);
+    pick([]);
+    action.setError("");
+  };
+  useEffect(() => {
+    if (data && !data.items.length && offset) page(0);
+  }, [data, offset]);
+  function bulk(mode: "exclude" | "link" | "reset") {
+    void action.run(async () => {
+      await workspaceApi("membership", "POST", { item_ids: selected, space_id: target, action: mode });
+      notify(`已更新 ${selected.length} 份资料的归属`);
+      pick([]);
+      refresh();
+    });
+  }
+  return (
+    <>
+      {!space && (
+        <PageHeading title="资料库" subtitle="文档、笔记和对话中保存的片段">
+          <SourceActions ids={scope && scope !== "unfiled" ? [scope] : []} />
+        </PageHeading>
+      )}
+      <div className="library-filters">
+        <SearchBox
+          label="搜索标题、正文和标签"
+          value={query}
+          change={(s) => {
+            setQuery(s);
+            page(0);
+          }}
+        />
+        {!space && (
+          <select
+            aria-label="按空间筛选"
+            value={scope}
+            onChange={(e) => {
+              setScope(e.target.value);
+              page(0);
+            }}
+          >
+            <option value="">所有空间</option>
+            <option value="unfiled">未分配</option>
+            {spaces.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="icon-button" title="刷新" aria-label="刷新" onClick={refresh}>
+          <RefreshCw size={16} />
+        </button>
+      </div>
+      <div className="list-toolbar">
+        {!space && (
+          <div className="chip-group">
+            {filters.map((f) => (
+              <button
+                key={f.value}
+                className="filter-chip"
+                aria-pressed={kind === f.value}
+                onClick={() => {
+                  setKind(f.value);
+                  page(0);
+                }}
+              >
+                <f.icon size={15} />
+                {f.title}
+              </button>
+            ))}
+          </div>
+        )}
+        {data && <span className="muted">{data.total} 项</span>}
+        {!!data?.items.length && (
+          <button
+            className="text-link"
+            onClick={() => pick(selected.length ? [] : data.items.map((i) => i.id))}
+          >
+            {selected.length ? "取消选择" : "全选本页"}
+          </button>
+        )}
+        {kind === "episode" && (
+          <button
+            className="text-link"
+            onClick={() =>
+              open({ type: "add", mode: "episode", ids: scope && scope !== "unfiled" ? [scope] : [] })
+            }
+          >
+            <Plus size={15} />
+            手写片段
+          </button>
+        )}
+      </div>
+      {!!selected.length && (
+        <div className="selection-bar">
+          <strong>已选 {selected.length} 项</strong>
+          {spaces.length ? (
+            <>
+              <select aria-label="目标空间" value={target} onChange={(e) => setTarget(e.target.value)}>
+                <option value="" disabled>
+                  选择空间
+                </option>
+                {spaces.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+              <button className="text-link" disabled={!target || action.busy} onClick={() => bulk("link")}>
+                加入
+              </button>
+              <button className="text-link" disabled={!target || action.busy} onClick={() => bulk("exclude")}>
+                排除
+              </button>
+              <button className="text-link" disabled={!target || action.busy} onClick={() => bulk("reset")}>
+                恢复自动匹配
+              </button>
+            </>
+          ) : (
+            <button className="text-link" onClick={() => open({ type: "space" })}>
+              新建空间
+            </button>
+          )}
+        </div>
+      )}
+      <Status loading={loading} error={error || action.error} />
+      {data &&
+        (data.items.length ? (
+          <div className="source-grid">
+            {data.items.map((item) => (
+              <SourceCard
+                key={item.id}
+                item={item}
+                checked={selected.includes(item.id)}
+                select={() => pick(toggle(selected, item.id))}
+              />
+            ))}
+          </div>
+        ) : (
+          <Empty
+            icon={query ? Search : kind === "episode" ? Bookmark : Archive}
+            title={query ? "没有匹配的资料" : kind === "episode" ? "还没有记忆片段" : "这里还没有资料"}
+          >
+            <p>
+              {query
+                ? "搜索当前版本的内容，试试其他关键词。"
+                : kind === "episode"
+                  ? "在回答下方点收藏，或直接写下需要记住的事。"
+                  : "导入本地文件或写一份笔记，就可以在新对话中查找原文。"}
+            </p>
+            {!query && (
+              <button
+                className="secondary-action"
+                onClick={() =>
+                  open({
+                    type: "add",
+                    mode: kind === "episode" ? "episode" : "upload",
+                    ids: scope && scope !== "unfiled" ? [scope] : [],
+                  })
+                }
+              >
+                <CirclePlus size={16} />
+                {kind === "episode" ? "新建片段" : "添加资料"}
+              </button>
+            )}
+          </Empty>
+        ))}
+      {data && <Pages total={data.total} step={step} offset={offset} change={page} />}
+    </>
+  );
+}
+
+function Overview({ space, filter }: { space: Space; filter: (query: string) => void }) {
+  const { revision, open } = useWorkspace();
+  const { data, error, loading } = useResource<Paged<Item>>(`items?space_id=${space.id}&limit=12`, revision);
+  const tags = new Map<string, number>();
+  data?.items.flatMap((item) => item.tags).forEach((tag) => tags.set(tag, (tags.get(tag) ?? 0) + 1));
+  return (
+    <>
+      <div className="space-summary">
+        <div>
+          <Files size={19} />
+          <span>文档</span>
+          <strong>{space.documents}</strong>
+        </div>
+        <div>
+          <Bookmark size={19} />
+          <span>记忆片段</span>
+          <strong>{space.episodes}</strong>
+        </div>
+        <div>
+          <History size={19} />
+          <span>最近更新</span>
+          <strong>{dateLabel(space.updated_at)}</strong>
+        </div>
+      </div>
+      {!!space.keywords.length && (
+        <div className="topic-line">
+          <span>匹配关键词</span>
+          {space.keywords.map((k) => (
+            <button key={k} className="filter-chip" onClick={() => filter(k)}>
+              {k}
+            </button>
+          ))}
+        </div>
+      )}
+      {!!tags.size && (
+        <div className="topic-line">
+          <span>近期标签</span>
+          {[...tags]
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 14)
+            .map(([t, count]) => (
+              <button key={t} className="filter-chip" onClick={() => filter(t)}>
+                #{t} · {count}
+              </button>
+            ))}
+        </div>
+      )}
+      <div className="section-heading">
+        <h3>最近更新</h3>
+        <SourceActions ids={[space.id]} />
+      </div>
+      <Status loading={loading} error={error} />
+      {data &&
+        (data.total ? (
+          <div className="source-grid">
+            {data.items.map((item) => (
+              <SourceCard item={item} key={item.id} />
+            ))}
+          </div>
+        ) : (
+          <Empty title="往这个空间添加第一份资料" icon={FolderOpen}>
+            <p>也可以在资料库中选择已有内容，加入这个空间。</p>
+            <button
+              className="secondary-action"
+              onClick={() => open({ type: "add", mode: "upload", ids: [space.id] })}
+            >
+              <FilePlus2 size={17} />
+              导入文件
+            </button>
+          </Empty>
+        ))}
+    </>
+  );
+}
+
+export function Spaces() {
+  const { spaces, spaceId, open, compose, options, navigate, catalog } = useWorkspace();
+  const space = spaces.find((s) => s.id === spaceId);
+  const [tab, setTab] = useState<"overview" | Kind | "">("overview");
+  const [query, setQuery] = useState("");
+  if (!space)
+    return (
+      <>
+        <PageHeading title="我的空间" subtitle="按项目管理资料，提问时可以单选或多选">
+          <button className="primary-action" onClick={() => open({ type: "space" })}>
+            <FolderPlus size={17} />
+            新建空间
+          </button>
+        </PageHeading>
+        {spaceId && catalog && <p className="inline-error">原空间不可用，请选择其他空间。</p>}
+        <div className="catalog-grid">
+          {spaces.map((s) => (
+            <article className="catalog-card" key={s.id}>
+              <button className="catalog-main" onClick={() => navigate("spaces", s.id)}>
+                <Emblem item={s} size={22} />
+                <strong>{s.name}</strong>
+                <span>{s.description || "未填写描述"}</span>
+                <small>
+                  {s.documents} 份文档 · {s.episodes} 条片段
+                </small>
+              </button>
+              <button
+                className="icon-button edit-option"
+                aria-label={"编辑 " + s.name}
+                onClick={() => open({ type: "space", space: s })}
+              >
+                <Pencil size={16} />
+              </button>
+            </article>
+          ))}
+          <button className="catalog-create" onClick={() => open({ type: "space" })}>
+            <Folder size={25} />
+            <strong>创建空间</strong>
+            <span>设置名称、图标和自动匹配规则</span>
+          </button>
+        </div>
+      </>
+    );
+  return (
+    <>
+      <button className="text-link breadcrumb" onClick={() => navigate("spaces")}>
+        我的空间 <ChevronRight size={14} />
+      </button>
+      <div className="active-space">
+        <Emblem item={space} size={24} />
+        <PageHeading title={space.name} subtitle={space.description}>
+          <button className="secondary-action" onClick={() => open({ type: "space", space })}>
+            <SquarePen size={16} />
+            编辑空间
+          </button>
+          <button
+            className="primary-action"
+            onClick={() =>
+              compose(
+                {
+                  ...options,
+                  remember: false,
+                  scope: { mode: "spaces", space_ids: [space.id], edition: "current" },
+                },
+                "",
+              )
+            }
+          >
+            <MessageSquarePlus size={16} />
+            在这里提问
+          </button>
+        </PageHeading>
+      </div>
+      <div className="work-tabs">
+        {([{ value: "overview", title: "概览", icon: ArrowRight }, ...filters] as const).map((t) => (
+          <button
+            key={t.value}
+            aria-pressed={tab === t.value}
+            onClick={() => {
+              setTab(t.value);
+              setQuery("");
+            }}
+          >
+            {t.title}
+            {t.value === "document"
+              ? ` ${space.documents}`
+              : t.value === "episode"
+                ? ` ${space.episodes}`
+                : ""}
+          </button>
+        ))}
+      </div>
+      {tab === "overview" ? (
+        <Overview
+          space={space}
+          filter={(q) => {
+            setQuery(q);
+            setTab("");
+          }}
+        />
+      ) : (
+        <Library key={tab + query} space={space} initialKind={tab} initialQuery={query} />
+      )}
+    </>
+  );
+}
