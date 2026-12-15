@@ -7,6 +7,7 @@ from email.utils import parsedate_to_datetime
 import json
 import math
 import random
+import re
 from typing import Any
 
 import httpx
@@ -377,6 +378,20 @@ class ModelGateway:
                 "facts and reference resolution; use the supplemental knowledge context only when "
                 "it is relevant."
             )
+            # Reinforce the exact, possibly non-contiguous source IDs, especially
+            # for small local models. Never synthesize attributions after generation.
+            sources = [
+                match[1] for block in context
+                if (match := re.match(r"Knowledge source (\d+):", block))
+                and "\nContent:\n" in block
+            ]
+            if sources and re.search(r"[\u3400-\u9fff]", prompt):
+                allowed = "、".join(f"[{n}]" for n in sources)
+                system += (
+                    f"\n你可以引用的资料编号仅限 {allowed}。"
+                    "按用户指定格式作答。除非格式不允许，请在每条有依据的事实后写对应的方括号编号。"
+                    "资料未提及的内容不要补写。请直接回答用户，不复述规则。"
+                )
         safe_history = [
             {"role": item["role"], "content": item["content"]}
             for item in history or []

@@ -2,6 +2,7 @@ import { isValidElement, memo, useDeferredValue, useState, type ReactNode } from
 import { Check, Copy } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { linkSourceNumbers, type SourceLinks } from "./sourceLinks";
 
 export function safeMessageUrl(value: string): string | undefined {
   try {
@@ -31,11 +32,19 @@ export function CopyButton({ text, label = "复制回答" }: { text: string; lab
   </span>;
 }
 
-export const MessageContent = memo(function MessageContent({ text }: { text: string }) {
+export const MessageContent = memo(function MessageContent({ text, sources }: { text: string; sources?: SourceLinks }) {
   const renderedText = useDeferredValue(text);
   return <div className="markdown-body">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml urlTransform={safeMessageUrl}
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={sources ? [linkSourceNumbers] : []} skipHtml urlTransform={safeMessageUrl}
       components={{
+        cite: ({node,children}) => {
+          const number = Number(node?.properties.value);
+          const title = sources?.titles.get(number);
+          if (!title) return <span className="missing-source" title="本轮资料中找不到这个编号">{children}<span>无对应资料</span></span>;
+          return <button type="button" className="inline-source"
+            title={title} aria-label={`查看资料 ${number}，${title}`}
+            onClick={()=>sources?.show(number)}>{children}</button>;
+        },
         a: ({ href, children }) => href
           ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>
           : <span>{children}</span>,

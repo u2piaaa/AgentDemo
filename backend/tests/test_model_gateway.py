@@ -65,3 +65,14 @@ def test_build_messages_tells_model_history_beats_unrelated_retrieval() -> None:
     assert messages[3]["content"] == "接下来讨论这个项目时，“它”都指 Aurora。"
     assert "prefer the conversation history" in messages[0]["content"]
     assert "supplemental knowledge context only when it is relevant" in messages[-1]["content"]
+
+def test_chinese_context_repeats_only_actual_knowledge_source_numbers():
+    gateway = ModelGateway()
+    result = gateway._build_messages("问题", [
+        "Knowledge source 2: Plan\nContent:\nsource text\nKnowledge source 8: embedded",
+        "Knowledge source 3: Partial header", "Tool observation:\nKnowledge source 7: other",
+        "Knowledge source 5: Notes\nContent:\ntext",
+    ])
+    assert "资料编号仅限 [2]、[5]。" in result[0]["content"]
+    assert "资料编号仅限" not in result[-1]["content"]
+    assert gateway._build_messages("问题", [])[-1]["content"] == "问题"

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -693,6 +693,20 @@ export function AnswerBody({
   const answers = (meta.answers ?? []) as Answer[];
   const excerpts = fetchedSources(meta.tool_calls);
   const citations = (meta.citations ?? []) as Citation[];
+  const list = useRef<HTMLDivElement>(null);
+  const sources = useMemo(() => {
+    if (!citations.length) return;
+    return {
+      titles: new Map(citations.map((c, i) => [c.source_number ?? i + 1, c.title])),
+      show(number: number) {
+        const item = list.current?.querySelector<HTMLDetailsElement>(`details[data-number="${number}"]`);
+        if (!item) return;
+        item.open = true;
+        item.querySelector("summary")?.focus({ preventScroll: true });
+        item.scrollIntoView({ block: "nearest" });
+      },
+    };
+  }, [citations]);
   const persistent = !busy && !message.id.startsWith("assistant-");
   const branch = (answer_index?: number) =>
     action.run(async () => {
@@ -733,7 +747,7 @@ export function AnswerBody({
                 <p className="inline-error">{answer.error}</p>
               ) : (
                 <>
-                  <MessageContent text={answer.content} />
+                  <MessageContent text={answer.content} sources={sources} />
                   <div className="row-actions">
                     <CopyButton text={answer.content} label="复制这份回答" />
                     <button
@@ -770,7 +784,7 @@ export function AnswerBody({
           ))}
         </div>
       ) : (
-        <MessageContent text={message.content} />
+        <MessageContent text={message.content} sources={sources} />
       )}
       {trace && (
         <div className="trace-scope">
@@ -800,9 +814,16 @@ export function AnswerBody({
         </div>
       )}
       {citations.length > 0 && (
-        <div className="citation-list">
+        <div className="citation-list" ref={list}>
+          <small className="source-note">
+            {trace?.options.model_ids.includes("local")
+              ? "摘录来源"
+              : trace?.history_count != null
+                ? "本轮提供给模型的资料 · 点击回答中的编号可核对原文"
+                : "检索到的资料"}
+          </small>
           {citations.map((c, i) => (
-            <details key={`${c.document_id}:${c.chunk_index}`}>
+            <details key={`${c.document_id}:${c.chunk_index}`} data-number={c.source_number ?? i + 1}>
               <summary>
                 <FileText size={15} />
                 <span>
@@ -816,7 +837,12 @@ export function AnswerBody({
               {c.retrieval_method === "selected_excerpt" && (
                 <span className="muted">未命中关键词或语义匹配，摘录所选资料的开头段落。</span>
               )}
-              <pre>{c.content}</pre>
+              {c.metadata?.truncated && (
+                <span className="muted">受本轮上下文长度限制，只提供了下列部分原文。</span>
+              )}
+              <pre tabIndex={0} aria-label="本轮资料原文" role="region">
+                {c.content}
+              </pre>
               {c.metadata?.item_id && (
                 <button
                   type="button"

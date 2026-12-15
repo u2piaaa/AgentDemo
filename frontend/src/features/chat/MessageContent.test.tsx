@@ -40,3 +40,15 @@ describe("answer rendering", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("请手动选择文字"));
   });
 });
+
+it("links available citation numbers only in prose and leaves Markdown code and links intact", () => {
+  const show=vi.fn();
+  const text="**Facts [1]** and [2] and [9].\n\n`code [1]`\n\n> source [2]\n\n[external [2]](https://example.org/)\n\n```py\ndata[1]\n```";
+  const {container}=render(<MessageContent text={text} sources={{titles:new Map([[1,"Library"],[2,"Notes"]]),show}} />);
+  expect(container.querySelectorAll(".inline-source")).toHaveLength(2);
+  expect(container.querySelector(".missing-source")?.textContent).toBe("[9]无对应资料");
+  expect(container.querySelector("pre")?.textContent).toContain("data[1]");
+  expect(container.querySelector("a button, blockquote button")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"查看资料 2，Notes"}));
+  expect(show).toHaveBeenCalledWith(2);
+});

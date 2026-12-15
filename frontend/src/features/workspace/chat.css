@@ -198,3 +198,11 @@
 .preview-notice { margin:8px 0 14px; color:var(--text-soft); font-size:13px; }
 .comparison header strong { overflow-wrap:anywhere; }
 .execution-trace summary span { overflow-wrap:anywhere; }
+
+.citation-list .source-note { margin:0 0 3px; line-height:1.65; }
+.markdown-body .inline-source { margin-inline:3px; padding:0 6px; min-height:24px; font:600 12px/1.5 var(--font); border:0; border-radius:6px; background:var(--primary-soft); color:var(--primary-strong); }
+.markdown-body .inline-source:hover { text-decoration:underline; }
+@media(max-width:650px) { .citation-list summary { min-height:44px; } .markdown-body .inline-source { min-width:36px; min-height:32px; } }
+
+.markdown-body .missing-source { display:inline; margin-inline:2px; color:var(--danger); font-size:.9em; }
+.markdown-body .missing-source > span { font-size:12px; margin-left:3px; }

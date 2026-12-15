@@ -72,6 +72,7 @@ export type Citation = {
     end_char?: number;
     retrieval_context?: string;
     selection_method?: string;
+    truncated?: boolean;
     reranker?: string;
     rerank_status?: string;
   };
