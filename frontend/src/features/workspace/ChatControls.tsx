@@ -825,7 +825,10 @@ export function AnswerBody({
     <>
       {!!meta.preview && (!!meta.interrupted || !busy) && (
         <p className="preview-notice">
-          对照未完成，以下为临时预览。可先复制需要的内容，保存情况请以对话历史为准。
+          回答未完成，以下为临时预览。可先复制需要的内容，保存情况请以对话历史为准。
+          {answers.length < 2 && !!message.content && (
+            <CopyButton text={message.content} label="复制未完成的回答" />
+          )}
         </p>
       )}
       {answers.length > 1 ? (
@@ -838,16 +841,22 @@ export function AnswerBody({
                 {answer.primary && <span>续聊中</span>}
               </header>
               {answer.pending ? (
-                <p className="busy-line">
-                  {meta.interrupted || !busy ? (
-                    "未收到完整回答"
-                  ) : (
-                    <>
-                      <LoaderCircle className="spin" size={15} />
-                      正在回答…
-                    </>
+                <>
+                  {answer.content && <MessageContent text={answer.content} />}
+                  <p className="busy-line">
+                    {meta.interrupted || !busy ? (
+                      "未收到完整回答"
+                    ) : (
+                      <>
+                        <LoaderCircle className="spin" size={15} />
+                        正在回答…
+                      </>
+                    )}
+                  </p>
+                  {(!!meta.interrupted || !busy) && !!answer.content && (
+                    <CopyButton text={answer.content} label="复制未完成的回答" />
                   )}
-                </p>
+                </>
               ) : answer.error ? (
                 <p className="inline-error">{answer.error}</p>
               ) : (

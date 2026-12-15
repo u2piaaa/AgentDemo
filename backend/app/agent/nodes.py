@@ -167,17 +167,11 @@ class AgentGraphNodes:
             )
         tool_failure_answer = self.runtime._tool_failure_answer(execution_state)
 
-        if execution_state.final_answer:
+        prepared = execution_state.final_answer or tool_availability_answer or tool_failure_answer
+        if prepared:
             emit_event("status", {"label": "generating", "model": "runtime"})
+            execution_state.final_answer = self.runtime._sanitize_model_answer(prepared, execution_state)
             emit_event("token", {"text": execution_state.final_answer})
-        elif tool_availability_answer is not None:
-            emit_event("status", {"label": "generating", "model": "runtime"})
-            execution_state.final_answer = tool_availability_answer
-            emit_event("token", {"text": tool_availability_answer})
-        elif tool_failure_answer is not None:
-            emit_event("status", {"label": "generating", "model": "runtime"})
-            execution_state.final_answer = tool_failure_answer
-            emit_event("token", {"text": tool_failure_answer})
         else:
             emit_event("status", {"label": "generating", "model": route.model_name})
             async for token in self.runtime._generate_answer(execution_state, route.model_name):

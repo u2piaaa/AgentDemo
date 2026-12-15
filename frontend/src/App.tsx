@@ -200,6 +200,7 @@ export function App() {
   const taskStatusRef = useRef<Record<string, string>>({});
   const streamScope = useRef(new StreamScope());
   const streamStopped = useRef(false);
+  const visiblePreview = useRef<string | null>(null);
   const threadEpoch = useRef(0);
   const attachmentRevision = useRef(0);
   const drafts = useRef(new Map<string, string>());
@@ -1047,10 +1048,12 @@ export function App() {
       }
       const step = event.data.comparison;
       if (step) {
+        if (step.delta || step.result?.content) visiblePreview.current = assistantMessageId;
         setMessages(current => current.map(m => m.id === assistantMessageId ? {
           ...m, metadata: { ...m.metadata, preview: true, answers: mergeComparison(m.metadata?.answers, step) }
         } : m));
       }
+      if (step?.delta) return;
       const label = step
         ? `并排回答 · 已返回 ${step.completed}/${step.models.length}${step.result ? " · " + step.result.name : ""}`
         : runtimeStatusLabel(event.data.label, event.data.model);
@@ -1100,10 +1103,11 @@ export function App() {
       throw new Error(displayLabel(event.data.message));
     }
     if (event.event === "token") {
+      visiblePreview.current = assistantMessageId;
       setMessages((current) =>
         current.map((message) =>
           message.id === assistantMessageId
-            ? { ...message, content: message.content + event.data.text }
+            ? { ...message, content: message.content + event.data.text, metadata: {...message.metadata, preview: true} }
             : message
         )
       );
@@ -1184,7 +1188,7 @@ export function App() {
       await streamChat(text, activeConversationId, (event) => handleRuntimeEvent(assistantMessageId, event, run.version), run.signal, desk.options);
     } catch (error) {
       if (!streamScope.current.isCurrent(run.version)) return;
-      streamStopped.current = run.signal.aborted;
+      streamStopped.current = run.signal.aborted || visiblePreview.current === assistantMessageId;
       setMessages(current => current.map(item => item.id === assistantMessageId && item.metadata?.preview
         ? {...item, metadata: {...item.metadata, interrupted:true}} : item));
       const message = run.signal.aborted ? "生成已停止" : error instanceof Error ? displayLabel(error.message) : "请求失败";

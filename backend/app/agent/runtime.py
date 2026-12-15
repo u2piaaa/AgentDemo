@@ -25,7 +25,7 @@ from app.agent.constants import (
     MCP_HUGGINGFACE_SERVER_NAME,
     WEB_SEARCH_TOOL_NAME,
 )
-from app.agent.response_policy import AgentResponsePolicy
+from app.agent.response_policy import AgentResponsePolicy, AnswerStream
 from app.agent.state import AgentGraphState
 from app.core.config import get_settings
 from app.core.mcp_security import McpIdentity
@@ -419,7 +419,6 @@ class AgentRuntime(AgentResponsePolicy):
     async def _generate_answer(
         self, state: AgentExecutionState, model_name: str
     ) -> AsyncIterator[str]:
-        response_parts: list[str] = []
         earlier = await self._earlier_match(state)
         base_context = self._answer_context(state)
         history, context, state.context_budget = fit_context(
@@ -477,10 +476,13 @@ class AgentRuntime(AgentResponsePolicy):
             if len(self.turn.gateways) > 1:
                 models = self.turn.snapshot["models"]
 
-                def report(completed, result):
+                def report(completed, result, delta=None):
                     emit_event("status", {
                         "label": "comparing",
-                        "comparison": {"models": models, "completed": completed, "result": result},
+                        "comparison": {
+                            "models": models, "completed": completed, "result": result,
+                            **({"delta": delta} if delta else {}),
+                        },
                     })
 
                 answer, state.answers, route = await self.turn.compare(
@@ -493,18 +495,20 @@ class AgentRuntime(AgentResponsePolicy):
                 state.final_answer = answer
                 yield answer
                 return
+        stream = AnswerStream()
         async for token in self.model_gateway.stream_reply(
             model_name=model_name,
             prompt=state.message,
             context=context,
             history=history,
         ):
-            response_parts.append(token)
-        raw_answer = "".join(response_parts)
-        state.final_answer = self._sanitize_model_answer(raw_answer, state)
+            if visible := stream.push(token):
+                yield visible
+        state.final_answer = stream.finish(lambda answer: self._sanitize_model_answer(answer, state))
         if not state.final_answer.strip():
             raise ModelResponseError("Empty answer")
-        yield state.final_answer
+        if suffix := state.final_answer[stream.sent:]:
+            yield suffix
 
     def _answer_context(self, state: AgentExecutionState) -> list[str]:
         if self.turn and self.turn.stateless:

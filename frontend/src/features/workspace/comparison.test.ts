@@ -27,3 +27,24 @@ it("rejects malformed route previews", () => {
   expect(parseComparison({ models: [models[0], models[0]], completed: 0, result: null })).toBeUndefined();
   expect(parseComparison({ models, completed: 4, result: null })).toBeUndefined();
 });
+
+it("streams distinct previews, discards failed partials and ignores late fragments", () => {
+  const update = (id: string, text: string) =>
+    parseComparison({ models, completed: 0, result: null, delta: { id, text } })!;
+  let answers = mergeComparison([], update("slow", "first "));
+  answers = mergeComparison(answers, update("fast", "other"));
+  answers = mergeComparison(answers, update("slow", "second"));
+  expect(answers.map((a) => a.content)).toEqual(["first second", "other"]);
+  expect(answers.every((a) => a.pending)).toBe(true);
+  answers = mergeComparison(answers, {
+    models,
+    completed: 1,
+    result: { ...models[0], content: "", error: "lost" },
+  });
+  answers = mergeComparison(answers, update("slow", "late"));
+  expect(answers[0].content).toBe("");
+  expect(answers[0].error).toBe("lost");
+  expect(answers[1].content).toBe("other");
+  expect(update("bad", "text")).toBeUndefined();
+  expect(update("fast", "")).toBeUndefined();
+});

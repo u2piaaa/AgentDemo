@@ -850,3 +850,44 @@ async def test_frozen_auto_route_keeps_both_candidates_and_does_not_switch_on_re
         with pytest.raises(HTTPException) as exc:
             await resolve_turn(db, ws.owner, settings, opts, snapshot)
         assert exc.value.status_code == 409
+
+
+async def test_each_model_streams_private_drafts_without_protocol_or_failed_text_in_storage(
+    ws, gateway, monkeypatch
+):
+    async def reply(self, model_name, prompt, context, history):
+        yield model_name + " draft-" + "字" * 260
+        if model_name == "slow":
+            raise RuntimeError("private detail")
+        for char in "<｜DSML｜invoke>secret</｜DSML｜invoke>done":
+            yield char
+
+    monkeypatch.setattr(ModelGateway, "stream_reply", reply)
+    slow = (await ws.client.get("models")).json()["models"][1]["id"]
+    response = await ws.client.post(
+        CHAT + "stream", json={"message": "hello", "workspace": {"model_ids": [slow, "default"]}}
+    )
+    events, done = sse(response)
+    deltas = [
+        data["comparison"]["delta"]
+        for name, data in events
+        if name == "status" and "delta" in data.get("comparison", {})
+    ]
+    assert {delta["id"] for delta in deltas} == {slow, "default"}
+    assert all(
+        delta["text"].startswith("fast" if delta["id"] == "default" else "slow") for delta in deltas
+    )
+    assert all(word not in response.text for word in ("secret", "DSML", "invoke", "private detail"))
+    assert done["answers"][1]["primary"] and done["answers"][1]["content"].endswith("done")
+    assert done["answers"][0]["error"] and not done["answers"][0]["content"]
+    assert [data["text"] for name, data in events if name == "token"] == [
+        done["answers"][1]["content"]
+    ]
+    async with ws.sessions() as db:
+        stored = await db.scalar(
+            select(Message).where(
+                Message.role == "assistant",
+                Message.conversation_id == UUID(done["conversation_id"]),
+            )
+        )
+        assert "slow draft" not in stored.content + json.dumps(stored.metadata_)

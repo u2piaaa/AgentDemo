@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agent.response_policy import AgentResponsePolicy, RAW_TOOL_PROTOCOL_RE
+from app.agent.response_policy import visible_text
 from app.models import Conversation, Message
 from app.models.base import utc_now
 from app.services.file_import import zip_member
@@ -83,14 +83,7 @@ def message_text(record: dict) -> tuple[str, str] | None:
     if not isinstance(content, str) or len(content) > 1_000_000 or "\x00" in content:
         raise ValueError("Invalid content")
     if role == "assistant":
-        policy = AgentResponsePolicy()
-        content = RAW_TOOL_PROTOCOL_RE.sub("", content)
-        if policy._contains_raw_tool_protocol(content):
-            content = "\n".join(
-                line
-                for line in content.splitlines()
-                if not policy._contains_raw_tool_protocol(line)
-            )
+        content = visible_text(content)
     if not content.strip():
         return None
     return role, content.strip()

@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.response_policy import AnswerStream
 from app.core.config import Settings
 from app.models import (
     Conversation,
@@ -229,7 +230,11 @@ class WorkspaceTurn:
 
         async def generate(gateway, target):
             try:
-                parts = []
+                stream = AnswerStream()
+                batch = []
+                flushed = 0
+                clock = asyncio.get_running_loop().time
+                update_at = clock() + 0.12
                 async with asyncio.timeout_at(deadline):
                     async for token in gateway.stream_reply(
                         model_name=target["name"],
@@ -237,8 +242,18 @@ class WorkspaceTurn:
                         context=context,
                         history=history,
                     ):
-                        parts.append(token)
-                result = sanitize("".join(parts))
+                        chunk = stream.push(token)
+                        if not chunk or not report:
+                            continue
+                        batch.append(chunk)
+                        # Report differences only. The full result replaces this draft
+                        # on success or failure, and only a successful result is saved.
+                        if stream.sent >= 16 and (clock() >= update_at or stream.sent - flushed >= 256):
+                            report(finished, None, {"id": target["id"], "text": "".join(batch)})
+                            batch.clear()
+                            flushed = stream.sent
+                            update_at = clock() + 0.12
+                result = stream.finish(sanitize)
                 if not result.strip():
                     raise ValueError("Empty answer")
                 return {**target, "content": result}
@@ -252,8 +267,7 @@ class WorkspaceTurn:
                     ),
                 }
 
-        # A lane is visible only after sanitizing its complete output. Report in
-        # completion order, but determine the continuation in the user's order.
+        # Show each model as it generates. Choose the continuation in selection order.
         finished = 0
 
         async def lane(gateway, target):

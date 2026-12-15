@@ -5,29 +5,73 @@ from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from app.schemas import AgentExecutionState
 
 _DSML = r"(?:[|｜]*DSML[|｜]*\s*)?"
+_TOOL_TAG = r"(?:tool[_▁]calls?|invoke|function_calls?|tool_use|tool_response)"
 RAW_TOOL_PROTOCOL_RE = re.compile(
-    rf"<\s*{_DSML}(?P<tag>tool_calls?|invoke)\b[^<>]*>.*?"
+    rf"<\s*{_DSML}(?P<tag>{_TOOL_TAG})\b[^<>]*>.*?"
     rf"(?:<\s*/\s*{_DSML}(?P=tag)\s*>|$)",
     re.IGNORECASE | re.DOTALL,
 )
 PROTOCOL_TAG_RE = re.compile(
-    r"<\s*/?\s*(?:[|｜]*DSML|tool_calls?\b|invoke\b)|\binvoke\s+name\s*=",
+    rf"<\s*/?\s*[|｜]*(?:DSML|{_TOOL_TAG}(?:\b|[_▁]))|[|｜]DSML|\binvoke\s+name\s*=",
     re.IGNORECASE,
 )
+
+# The first possible control sequence fences off the rest of the stream.
+# Before that point we only hold a possible split prefix across network chunks.
+# Keep these starts in sync with PROTOCOL_TAG_RE. No browser rollback is needed.
+_FENCE = re.compile(r"<|invoke|[|｜]DSML", re.IGNORECASE)
+_PARTIAL = re.compile(r"(?:i|in|inv|invo|invok|[|｜](?:d|ds|dsm)?)\Z", re.IGNORECASE)
+
+
+def visible_text(text: str) -> str:
+    if not PROTOCOL_TAG_RE.search(text):
+        return text
+    cleaned = RAW_TOOL_PROTOCOL_RE.sub("", text)
+    # Unknown, malformed or unclosed tags may carry arguments on later lines.
+    remaining = PROTOCOL_TAG_RE.search(cleaned)
+    return cleaned[:remaining.start()] if remaining else cleaned
+
+
+class AnswerStream:
+    """Release ordinary text immediately and defer suspicious markup until EOF."""
+
+    def __init__(self):
+        self._raw: list[str] = []
+        self._hold = ""
+        self._fenced = False
+        self.sent = 0
+
+    def push(self, part: str) -> str:
+        self._raw.append(part)
+        if self._fenced:
+            return ""
+        text = self._hold + part
+        fence = _FENCE.search(text)
+        self._fenced = fence is not None
+        cut = fence or _PARTIAL.search(text)
+        chunk = text[:cut.start()] if cut else text
+        self._hold = text[len(chunk):]
+        if not self.sent and not chunk.strip():
+            self._hold = text
+            return ""
+        self.sent += len(chunk)
+        return chunk
+
+    def finish(self, sanitize) -> str:
+        raw = "".join(self._raw)
+        answer = sanitize(raw)
+        if not answer.startswith(raw[:self.sent]):
+            raise ValueError("Final text disagrees with visible stream prefix")
+        return answer
 
 
 class AgentResponsePolicy:
     """User-visible response safety, inventory answers, and degraded search output."""
 
     def _sanitize_model_answer(self, answer: str, state: AgentExecutionState) -> str:
-        if not self._contains_raw_tool_protocol(answer):
-            return answer
-        cleaned = RAW_TOOL_PROTOCOL_RE.sub("", answer)
-        cleaned = "\n".join(
-            line for line in cleaned.splitlines() if not self._contains_raw_tool_protocol(line)
-        ).strip()
-        if cleaned:
-            return cleaned + ("\n" if answer.endswith("\n") else "")
+        cleaned = visible_text(answer)
+        if cleaned.strip() or cleaned == answer:
+            return cleaned
         return self._fallback_answer_after_protocol_strip(state)
 
     def _contains_raw_tool_protocol(self, text: str) -> bool:
@@ -35,8 +79,8 @@ class AgentResponsePolicy:
 
     def _fallback_answer_after_protocol_strip(self, state: AgentExecutionState) -> str:
         tool_answer = self._successful_tool_fallback_answer(state)
-        if tool_answer is not None:
-            return tool_answer
+        if tool_answer is not None and visible_text(tool_answer).strip():
+            return visible_text(tool_answer)
 
         message = state.message
         lowered = message.lower()
@@ -50,7 +94,7 @@ class AgentResponsePolicy:
                 "前端还会展示计划、工具历史和最终回答，方便用户确认系统每一步做了什么。"
             )
         if self._message_has_cjk(message):
-            return "我拦截了模型生成的内部工具调用标记；请换一种方式重试这个请求。"
+            return "我拦截了模型生成的内部工具调用标记。请换一种方式重试这个请求。"
         return "I blocked internal tool-call markup from the model response. Please retry the request."
 
     def _successful_tool_fallback_answer(self, state: AgentExecutionState) -> str | None:

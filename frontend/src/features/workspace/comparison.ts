@@ -14,7 +14,7 @@ function model(v: unknown): v is Model {
 }
 export function parseComparison(data: unknown): Comparison | undefined {
   if (!record(data)) return;
-  const { models, completed, result } = data;
+  const { models, completed, result, delta } = data;
   if (
     !Array.isArray(models) ||
     models.length < 2 ||
@@ -27,6 +27,19 @@ export function parseComparison(data: unknown): Comparison | undefined {
     completed > models.length
   )
     return;
+  if (delta !== undefined) {
+    if (
+      result !== null ||
+      completed === models.length ||
+      !record(delta) ||
+      typeof delta.id !== "string" ||
+      !models.some((m) => m.id === delta.id) ||
+      typeof delta.text !== "string" ||
+      !delta.text
+    )
+      return;
+    return { models, completed, result: null, delta: { id: delta.id, text: delta.text } };
+  }
   if (!completed && result === null) return { models, completed, result: null };
   if (
     !completed ||
@@ -42,9 +55,10 @@ export function parseComparison(data: unknown): Comparison | undefined {
 
 export function mergeComparison(previous: unknown, step: Comparison): Answer[] {
   const answers: Array<Answer> = Array.isArray(previous) ? previous : [];
-  return step.models.map((m) =>
-    step.result?.id === m.id
-      ? step.result
-      : (answers.find((a) => a.id === m.id) ?? { ...m, content: "", pending: true }),
-  );
+  return step.models.map((m) => {
+    if (step.result?.id === m.id) return step.result;
+    const last = answers.find((a) => a.id === m.id) ?? { ...m, content: "", pending: true };
+    if (last.pending && step.delta?.id === m.id) return { ...last, content: last.content + step.delta.text };
+    return last;
+  });
 }
