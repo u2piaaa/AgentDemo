@@ -164,3 +164,29 @@ def test_import_formats_and_invalid_input():
     for name in ("bad.txt", "bad.docx", "bad.pdf", "bad.exe"):
         with pytest.raises(HTTPException):
             extract_document(name, b"\x00\xff")
+
+
+async def test_local_attachment_keeps_text_off_the_embedding_service(ws, monkeypatch):
+    from app.services.rag import ModelGateway
+
+    requests = []
+
+    async def spy(self, texts):
+        requests.extend(texts)
+        return []
+
+    monkeypatch.setattr(ModelGateway, "embed_texts", spy)
+    c = ws.client
+    chat = (await c.post("http://fixture/api/conversations", json={"title": "附件"})).json()
+    url = "http://fixture/api/knowledge/documents/upload"
+    data = {"conversation_id": chat["id"], "embed": "false"}
+    file = {"file": ("clip.txt", b"private text", "text/plain")}
+    uploaded = await c.post(url, files=file, data=data)
+    assert uploaded.status_code == 200, uploaded.text
+    assert uploaded.json()["retrieval_mode"] == "keyword"
+    assert not requests
+    assert (await c.post(url, files={"file": ("bad.pdf", b"invalid")}, data=data)).status_code == 422
+    assert (await c.post(url, files=file, data={**data, "embed": "true"})).status_code == 200
+    assert any("private text" in text for text in requests)
+    ws.uid = ws.other
+    assert (await c.post(url, files=file, data=data)).status_code == 404

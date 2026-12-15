@@ -1,8 +1,7 @@
-from io import BytesIO
+import asyncio
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from pypdf import PdfReader
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,6 +10,7 @@ from app.db.database import get_session
 from app.models.conversation import Conversation
 from app.models.knowledge import KnowledgeDocument
 from app.schemas import KnowledgeDocumentCreate, KnowledgeDocumentRead, McpResourceImportRequest
+from app.services.file_import import extract_document, read_file
 from app.services.rag import RagService
 from app.mcp.resources import extract_mcp_resource_text
 
@@ -91,24 +91,23 @@ async def import_mcp_resource(
 async def upload_document(
     current_user: CurrentUser,
     file: UploadFile = File(...),
+    embed: bool = Form(default=True),
     conversation_id: UUID | None = Form(default=None),
     session: AsyncSession = Depends(get_session),
 ) -> KnowledgeDocumentRead:
     if conversation_id is not None:
         await require_owned_conversation(session, conversation_id, current_user.id)
-    raw = await file.read()
-    content = extract_text(file.filename or "uploaded-document", raw, file.content_type)
-    if not content.strip():
-        raise HTTPException(status_code=422, detail="No text could be extracted from the document")
+    name, raw = await read_file(file)
+    content, kind = await asyncio.to_thread(extract_document, name, raw)
     payload = KnowledgeDocumentCreate(
-        title=file.filename or "uploaded-document",
-        source_type=detect_source_type(file.filename or "", file.content_type),
-        source_uri=f"upload:{file.filename}",
+        title=name,
+        source_type=kind,
+        source_uri=f"upload:{name}",
         user_id=current_user.id,
         conversation_id=conversation_id,
         content=content,
     )
-    return await RagService(session, user_id=current_user.id).index_text(payload)
+    return await RagService(session, user_id=current_user.id, offline=not embed).index_text(payload)
 
 
 async def require_owned_conversation(
@@ -124,25 +123,3 @@ async def require_owned_conversation(
     )
     if result.scalar_one_or_none() is None:
         raise HTTPException(status_code=404, detail="Conversation not found")
-
-
-def detect_source_type(filename: str, content_type: str | None) -> str:
-    lower = filename.lower()
-    if lower.endswith(".pdf") or content_type == "application/pdf":
-        return "pdf"
-    if lower.endswith(".md"):
-        return "markdown"
-    return "text"
-
-
-def extract_text(filename: str, raw: bytes, content_type: str | None) -> str:
-    source_type = detect_source_type(filename, content_type)
-    if source_type == "pdf":
-        reader = PdfReader(BytesIO(raw))
-        return "\n".join(page.extract_text() or "" for page in reader.pages)
-    if source_type in {"markdown", "text"} or filename.lower().endswith((".txt", ".md")):
-        return raw.decode("utf-8-sig", errors="replace")
-    raise HTTPException(
-        status_code=415,
-        detail="Unsupported document type. Upload TXT, Markdown, or text-based PDF files.",
-    )
