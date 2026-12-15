@@ -10,6 +10,7 @@ type Report = {
   titles: string[];
   renamed: string[];
   skipped: string[];
+  available_links?: string[];
   documents: number;
   episodes: number;
   detached: number;
@@ -48,7 +49,7 @@ function Preview({ report, restored }: { report: Report; restored: boolean }) {
       <Breakdown label="沿用相同空间" entries={report.reused} />
       <Breakdown label="新增资料" entries={report.titles} />
       <Breakdown label="同名改名" entries={report.renamed} />
-      <Breakdown label="跳过已有资料及其映射" entries={report.skipped} />
+      <Breakdown label="保留本机已有资料" entries={report.skipped} />
       <Breakdown label="新增画像或应用" entries={report.presets} />
       <Breakdown label="新增特征（默认关闭）" entries={report.traits} />
       {report.detached > 0 && <p>{report.detached} 条对话片段会独立保存，无法跳转回原始对话。</p>}
@@ -65,13 +66,22 @@ export function Transfer() {
   const [file, setFile] = useState<File>();
   const [plan, setPlan] = useState<Report>();
   const [restored, setRestored] = useState(false);
+  const [restoreLinks, setRestoreLinks] = useState(false);
+  const links = plan?.available_links ?? [];
   const input = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   const { run, busy, error, setError } = useAction();
   const [progress, setProgress] = useState("");
   const changed =
-    plan && !!(plan.versions || plan.spaces.length || plan.presets.length || plan.traits.length);
+    plan &&
+    !!(
+      plan.versions ||
+      plan.spaces.length ||
+      plan.presets.length ||
+      plan.traits.length ||
+      (restoreLinks && links.length)
+    );
   function download() {
     run(async () => {
       setProgress("正在整理本机资料与历史版本…");
@@ -91,6 +101,7 @@ export function Transfer() {
   function preview(selected: File) {
     setFile(selected);
     setRestored(false);
+    setRestoreLinks(false);
     setPlan(undefined);
     run(async () => {
       if (selected.size > 64 * 1024 * 1024) throw new Error("单份文件不能超过 64 MiB");
@@ -107,6 +118,7 @@ export function Transfer() {
       const form = new FormData();
       form.append("file", file);
       form.append("stamp", plan.stamp);
+      if (restoreLinks && links.length) form.append("restore_links", "true");
       setPlan(await workspaceApi<Report>("transfer/import", "POST", form));
       setRestored(true);
       setFile(undefined);
@@ -187,6 +199,34 @@ export function Transfer() {
       {plan && (
         <div className="transfer-preview">
           <Preview report={plan} restored={restored} />
+          {links.length > 0 && (
+            <>
+              <Breakdown
+                label={
+                  restored ? (restoreLinks ? "已补齐的空间归属" : "未补齐的空间归属") : "可补齐的空间归属"
+                }
+                entries={links}
+              />
+              {!restored && (
+                <>
+                  <p>
+                    分批导入的同一份资料可以加入其他空间。请先核对上方清单。补齐后，这些空间的提问也可以检索到它。现有归属与手动排除保持不变。
+                  </p>
+                  <div className="transfer-options">
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={restoreLinks}
+                        disabled={busy}
+                        onChange={(e) => setRestoreLinks(e.target.checked)}
+                      />
+                      补齐这 {links.length} 条空间归属
+                    </label>
+                  </div>
+                </>
+              )}
+            </>
+          )}
           <div className="transfer-options">
             {restored ? (
               <button className="text-link" onClick={() => navigate("library")}>
@@ -198,7 +238,7 @@ export function Transfer() {
                 确认迁入
               </button>
             ) : (
-              <span>没有需要新增的内容</span>
+              <span>{links.length ? "仅有可选的空间归属" : "没有需要新增的内容"}</span>
             )}
             <button
               className="text-link"

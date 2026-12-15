@@ -177,3 +177,82 @@ async def test_interrupted_transfer_rolls_back_every_change(ws, monkeypatch):
     assert (await read(c, raw, plan["stamp"])).status_code == 503
     assert not (await c.get("spaces")).json()
     assert not (await c.get("items")).json()["total"]
+
+
+async def test_two_space_archives_can_reconnect_only_identical_unmodified_imports(ws):
+    c = ws.client
+    parts = [(await c.post("spaces", json={"name": name})).json()["id"] for name in ("Sun", "Sea")]
+    for title in ("same", "revised", "excluded"):
+        item = (
+            await c.post(
+                "items",
+                json={
+                    "title": title,
+                    "content": "initial " + title,
+                    "space_ids": parts,
+                },
+            )
+        ).json()
+        assert (
+            await c.post(
+                "items/" + item["id"] + "/versions",
+                json={
+                    "content": title + " shared",
+                    "expected_version": 1,
+                },
+            )
+        ).status_code < 300
+    first, second = [(await c.get(f"transfer/export?space_id={s}")).content for s in parts]
+
+    async def confirm(raw, plan, *, reconnect=False):
+        return await c.post(
+            "transfer/import",
+            files={"file": ("archive.json", raw)},
+            data={"stamp": plan["stamp"], "restore_links": str(reconnect).lower()},
+        )
+
+    ws.uid = ws.other
+    assert (await confirm(first, (await read(c, first)).json())).is_success
+    plan = (await read(c, second)).json()
+    assert len(plan["available_links"]) == 3 and plan["versions"] == 0
+    assert (await confirm(second, plan)).is_success  # Default never changes an existing item.
+    spaces = {s["name"]: s["id"] for s in (await c.get("spaces")).json()}
+    assert (await c.get("items", params={"space_id": spaces["Sea"]})).json()["total"] == 0
+    rows = {r["title"]: r["id"] for r in (await c.get("items")).json()["items"]}
+    stale = (await read(c, second)).json()
+    assert (
+        await c.post(
+            "items/" + rows["revised"] + "/versions",
+            json={
+                "content": "local correction",
+                "expected_version": 2,
+            },
+        )
+    ).is_success
+    assert (await confirm(second, stale, reconnect=True)).status_code == 409
+    assert (
+        await c.post(
+            "membership",
+            json={
+                "item_ids": [rows["excluded"]],
+                "space_id": spaces["Sea"],
+                "action": "exclude",
+            },
+        )
+    ).is_success
+    current = (await read(c, second)).json()
+    assert len(current["available_links"]) == 1
+    assert "same" in current["available_links"][0] and "Sea" in current["available_links"][0]
+    tampered = json.loads(second)
+    match = next(e for e in tampered["items"] if e["versions"][-1]["title"] == "same")
+    match["versions"][0]["content"] = "different past edition"
+    assert not (await read(c, json.dumps(tampered).encode())).json()["available_links"]
+    assert (await confirm(second, current, reconnect=True)).is_success
+    assert (await confirm(second, current, reconnect=True)).status_code == 409
+    assert not (await read(c, second)).json()["available_links"]
+    all_items = (await c.get("items")).json()
+    assert all_items["total"] == 3
+    items = {r["title"]: r for r in all_items["items"]}
+    assert items["same"]["version"] == 2 and set(items["same"]["space_ids"]) == set(spaces.values())
+    assert items["revised"]["version"] == 3 and items["revised"]["space_ids"] == [spaces["Sun"]]
+    assert items["excluded"]["excluded_ids"] == [spaces["Sea"]]

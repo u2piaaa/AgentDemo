@@ -203,8 +203,53 @@ async function desktop() {
   const preview = await q(".history-preview").innerText();
   assert.match(preview, /approved/);
   assert.doesNotMatch(preview, /hidden|original/);
-  await ctx.close();
   console.log("PASS archive pagination, search, export, earlier history, local JSONL review");
+  await page.goto(origin + "#settings");
+  const sharedKey = randomBytes(32).toString("hex");
+  async function importPart(name) {
+    const bundle = {
+      format: "AgentDemo.memory",
+      version: 1,
+      spaces: [{ name }],
+      items: [
+        {
+          key: sharedKey,
+          kind: "document",
+          source_type: "note",
+          tags: [],
+          location: null,
+          versions: [{ title: "合用纪要", content: "同一份正文", created_at: "2026-12-01T12:30:00Z" }],
+          links: { [name]: "manual" },
+        },
+      ],
+      presets: [],
+      traits: [],
+    };
+    await q(".transfer input[type=file]").setInputFiles(
+      file("project.json", JSON.stringify(bundle), "application/json"),
+    );
+    await b("确认迁入").waitFor();
+  }
+  await importPart("前站");
+  await b("确认迁入").click();
+  await b("查看资料库").waitFor();
+  await importPart("后站");
+  const checkbox = page.getByLabel("补齐这 1 条空间归属");
+  assert(!(await checkbox.isChecked()));
+  await q(".transfer-preview summary").filter({ hasText: "可补齐的空间归属" }).click();
+  await page.getByText(/合用纪要 → 后站/).waitFor();
+  await checkbox.check();
+  await scan("Cross-space transfer");
+  await b("确认迁入").click();
+  await page.getByText(/已补齐的空间归属/).waitFor();
+  const [archive] = await Promise.all([page.waitForEvent("download"), b("导出明文文件").click()]);
+  const exported = JSON.parse(readFileSync(await archive.path(), "utf8"));
+  const shared = exported.items.filter((item) => item.key === sharedKey);
+  assert.equal(shared.length, 1);
+  assert.deepEqual(shared[0].links, { 前站: "manual", 后站: "manual" });
+  assert.equal(calls().length, before);
+  await ctx.close();
+  console.log("PASS split library transfer, explicit membership recovery, round-trip export");
 }
 
 async function mobile() {

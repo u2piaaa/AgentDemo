@@ -45,11 +45,12 @@ async def restore(
     stamp: Annotated[str, Form(pattern="^[a-f0-9]{64}$")],
     user: CurrentUser,
     db: DB,
+    restore_links: Annotated[bool, Form()] = False,
 ):
     bundle, raw = await read_bundle(file)
     async with workspace_write(db, user.id):
         plan = await transfer.preview(db, user.id, bundle, raw)
         if plan.report["stamp"] != stamp:
             raise HTTPException(409, "文件或目标资料库已变化，请重新预览后确认")
-        await transfer.restore(db, user.id, plan)
+        await transfer.restore(db, user.id, plan, restore_links=restore_links)
     return plan.report

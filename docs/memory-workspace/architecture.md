@@ -87,6 +87,8 @@ flowchart TD
 | `/preferences`、`/preferences/sources/{id}`、`/presets` | 偏好、用户证据、画像及模板 | 偏好更新带修订号，证据来自本人用户消息 |
 | `/passages`、`/transfer/export`、`/transfer/preview`、`/transfer/import` | 原文选择与跨库迁移 | 明文文件。导入无远端索引请求，不覆盖已有资料 |
 
+按空间分别迁入时，`/transfer/preview` 的 `available_links` 列出可补齐的归属。仅匹配同一账号之前迁入的同源资料，逐版检查标题和正文摘要，校验来源、类别和标签。已有归属决定包括明确排除都优先。导入表单可显式传 `restore_links=true`，省略则跳过。判断结果与账号、输入文件和目标标识一起纳入 `stamp`，状态发生变化需重新预览。不会把本机未迁入过的资料按标题或相似度绑定到新空间。
+
 摘要的查询、修订、停用和删除继续使用 [`/api/memory/summaries`](../../backend/app/api/routes/memory.py)。后台作业沿用 `/api/tasks`。常规 4xx 错误需用户核对选择，409 冲突先获取新状态。运行中的 SSE 错误依事件处理，不能只看 HTTP 状态码。
 
 ## 存储与升级

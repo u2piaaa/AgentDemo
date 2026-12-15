@@ -269,6 +269,74 @@ def allocate_names(incoming, existing):
     return results
 
 
+@dataclass(frozen=True)
+class MissingLink:
+    item_id: UUID
+    source_space: str
+    decision: str
+    label: str
+
+
+async def missing_links(
+    db: AsyncSession,
+    uid: UUID,
+    matches: dict[UUID, Entry],
+    destinations: dict[str, MemorySpace],
+) -> list[MissingLink]:
+    """A second per-space export can carry the same item. Never replace a local decision."""
+    if not matches:
+        return []
+    editions = defaultdict(list)
+    rows = await db.execute(
+        select(
+            Doc.item_id,
+            Doc.version,
+            Doc.title,
+            Doc.metadata_["content_sha256"].astext,
+            Doc.source_type,
+            Doc.source_uri,
+            LibraryItem.kind,
+            LibraryItem.tags,
+            LibraryItem.version,
+        )
+        .join(LibraryItem, Doc.item_id == LibraryItem.id)
+        .where(Doc.user_id == uid, LibraryItem.user_id == uid, Doc.item_id.in_(matches))
+        .order_by(Doc.item_id, Doc.version)
+    )
+    for item_id, number, title, digest, source, uri, kind, tags, total in rows:
+        entry = matches[item_id]
+        if (
+            total == len(entry.versions)
+            and (source, uri) == (entry.source_type, entry.location)
+            and (kind, tags) == (entry.kind, entry.tags)
+        ):
+            editions[item_id].append((number, title, digest))
+    existing = set(
+        await db.execute(
+            select(SpaceLink.item_id, SpaceLink.space_id).where(
+                SpaceLink.item_id.in_(matches),
+                SpaceLink.space_id.in_([s.id for s in destinations.values() if s.id]),
+            )
+        )
+    )
+    missing = []
+    for item_id, entry in matches.items():
+        expected = [
+            (number, v.title, sha256(library.normalized(v.content).encode()).hexdigest())
+            for number, v in enumerate(entry.versions, 1)
+        ]
+        if editions[item_id] != expected:
+            continue
+        for name, decision in entry.links.items():
+            target = destinations[name]
+            if decision == "excluded" or (item_id, target.id) in existing:
+                continue
+            mode = "手动" if decision == "manual" else "自动"
+            label = f"{entry.versions[-1].title} → {target.name}（{mode}）"
+            missing.append(MissingLink(item_id, name, decision, label))
+    return missing
+
+
 @dataclass
 class Plan:
     report: dict
@@ -276,6 +344,7 @@ class Plan:
     presets: list[PresetInput]
     traits: list[str]
     items: list[Entry]
+    links: list[MissingLink]
 
 
 async def preview(db: AsyncSession, uid: UUID, bundle: Bundle, raw: bytes) -> Plan:
@@ -310,6 +379,8 @@ async def preview(db: AsyncSession, uid: UUID, bundle: Bundle, raw: bytes) -> Pl
     traits = traits[: max(0, 16 - len(labels))]
 
     keys, folders, items = set(), set(), []
+    imported: dict[str, UUID] = {}
+    matches: dict[UUID, Entry] = {}
     if bundle.items:
         for item_id, key, uri in await db.execute(
             select(Doc.item_id, Doc.metadata_["transfer_key"].astext, Doc.source_uri).where(
@@ -317,12 +388,16 @@ async def preview(db: AsyncSession, uid: UUID, bundle: Bundle, raw: bytes) -> Pl
             )
         ):
             keys.add(key or origin(item_id))
+            if key:
+                imported[key] = item_id
             if uri and uri.startswith("upload:") and "/" in uri:
                 folders.add(uri)
 
     skipped = []
     for entry in bundle.items:
         if entry.key in keys or entry.directory_key in folders:
+            if entry.key in imported and entry.links:
+                matches[imported[entry.key]] = entry
             reason = "已有记录" if entry.key in keys else "路径相同"
             skipped.append(f"{entry.versions[-1].title}（{reason}）")
             continue
@@ -330,7 +405,9 @@ async def preview(db: AsyncSession, uid: UUID, bundle: Bundle, raw: bytes) -> Pl
             folders.add(entry.directory_key)
         items.append(entry)
 
+    links = await missing_links(db, uid, matches, destinations)
     report = {
+        "available_links": [link.label for link in links],
         "spaces": [s.name for s in destinations.values() if not s.id],
         "reused": [s.name for s in destinations.values() if s.id],
         "renamed": renamed,
@@ -350,12 +427,13 @@ async def preview(db: AsyncSession, uid: UUID, bundle: Bundle, raw: bytes) -> Pl
     h.update(raw)
     h.update(str([(k, s.id, s.name) for k, s in destinations.items()]).encode())
     h.update(str([i.key for i in items]).encode())
+    h.update(str([(link.item_id, link.source_space, link.decision) for link in links]).encode())
     h.update(str(report).encode())
     report["stamp"] = h.hexdigest()
-    return Plan(report, destinations, presets, traits, items)
+    return Plan(report, destinations, presets, traits, items, links)
 
 
-async def restore(db: AsyncSession, uid: UUID, plan: Plan):
+async def restore(db: AsyncSession, uid: UUID, plan: Plan, *, restore_links: bool = False):
     db.add_all([s for s in plan.destinations.values() if not s.id])
     for preset in plan.presets:
         data = preset.model_dump(mode="json", exclude_none=True)
@@ -368,6 +446,17 @@ async def restore(db: AsyncSession, uid: UUID, plan: Plan):
         pref.traits = [*pref.traits, *({"label": label, "enabled": False} for label in plan.traits)]
         pref.revision += 1
     await db.flush()
+    if restore_links:
+        db.add_all(
+            [
+                SpaceLink(
+                    item_id=link.item_id,
+                    space_id=plan.destinations[link.source_space].id,
+                    decision=link.decision,
+                )
+                for link in plan.links
+            ]
+        )
     for entry in plan.items:
         item = LibraryItem(
             user_id=uid,
