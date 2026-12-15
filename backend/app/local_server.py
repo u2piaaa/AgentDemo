@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+import re
 import socket
 
 from fastapi import FastAPI
@@ -36,8 +37,14 @@ class WorkspaceFiles(StaticFiles):
 
 def create_local_app(dist: Path | None = None) -> FastAPI:
     root = dist or Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    if not (root / "index.html").is_file():
+    index = root / "index.html"
+    if not index.is_file():
         raise FileNotFoundError("请先在 frontend 目录执行 npm ci 和 npm run build。")
+    assets = re.findall(
+        r"""(?:src|href)=["']/assets/([a-zA-Z0-9._-]+)["']""", index.read_text(encoding="utf-8")
+    )
+    if not assets or any(not (root / "assets" / name).is_file() for name in assets):
+        raise FileNotFoundError("前端入口引用的构建文件不完整，请重新执行 npm run build。")
     app = create_app()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.mount("/", WorkspaceFiles(directory=root, html=True), name="workspace")
@@ -67,7 +74,7 @@ def listeners(*ports: int):
         yield sockets
 
 
-async def run(ui_port: int, api_port: int):
+async def run(ui_port: int, api_port: int, *, check: bool = False):
     app = create_local_app()
     with listeners(ui_port, api_port) as sockets:
         try:
@@ -75,6 +82,9 @@ async def run(ui_port: int, api_port: int):
                 ready = await readiness(session)
             if not isinstance(ready, dict) or ready.get("status") != "ready":
                 raise RuntimeError("请检查 PostgreSQL 服务、数据库连接和 Alembic 版本。")
+            if check:
+                print("AgentDemo  前端入口、本机端口、数据库与迁移版本检查通过。")
+                return
             config = uvicorn.Config(app, access_log=False, proxy_headers=False)
             server = uvicorn.Server(config)
             print(f"AgentDemo  http://127.0.0.1:{sockets[0].getsockname()[1]}/", flush=True)
@@ -87,9 +97,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-port", type=int, default=5173)
     parser.add_argument("--api-port", type=int, default=8000)
+    parser.add_argument("--check", action="store_true", help="检查配置与数据库后退出")
     args = parser.parse_args()
     try:
-        asyncio.run(run(args.ui_port, args.api_port))
+        asyncio.run(run(args.ui_port, args.api_port, check=args.check))
     except KeyboardInterrupt:
         pass
     except (OSError, RuntimeError, ValueError) as exc:

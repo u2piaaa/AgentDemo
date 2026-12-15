@@ -11,7 +11,9 @@ from app.api.routes.health import readiness
 
 
 def build_assets(root: Path):
-    (root / "index.html").write_text('<html lang="zh"><body>AgentDemo</body></html>')
+    (root / "index.html").write_text(
+        '<html lang="zh"><script src="/assets/app.js"></script><body>AgentDemo</body></html>'
+    )
     (root / "assets").mkdir()
     (root / "assets" / "app.js").write_text("export const test = 1")
 
@@ -45,6 +47,13 @@ def test_missing_build_has_actionable_instruction(tmp_path):
         local_server.create_local_app(tmp_path)
 
 
+def test_partially_built_frontend_is_rejected(tmp_path):
+    build_assets(tmp_path)
+    (tmp_path / "assets" / "app.js").unlink()
+    with pytest.raises(FileNotFoundError, match="npm run build"):
+        local_server.create_local_app(tmp_path)
+
+
 def test_duplicate_and_occupied_ports_never_start_another_listener():
     with local_server.listeners(0, 0) as sockets:
         assert len(sockets) == 1
@@ -72,6 +81,12 @@ async def test_preflight_happens_before_one_lifespan(monkeypatch, tmp_path, read
     monkeypatch.setattr(local_server.uvicorn.Server, "serve", serve)
     monkeypatch.setattr(local_server, "engine", type("Engine", (), {"dispose": dispose}))
     if ready:
+        await local_server.run(0, 0, check=True)
+        serve.assert_not_awaited()
+        probe.assert_awaited_once()
+        dispose.assert_awaited_once()
+        probe.reset_mock()
+        dispose.reset_mock()
         await local_server.run(0, 0)
         serve.assert_awaited_once()
         assert len(serve.await_args.kwargs["sockets"]) == 1

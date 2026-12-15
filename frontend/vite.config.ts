@@ -16,16 +16,15 @@ export default defineConfig(({ mode }) => {
       }
     },
     server: {
-      host: "0.0.0.0",
+      host: "127.0.0.1",
       port: 5173,
       strictPort: true,
-      allowedHosts: true,
       proxy: {
-        "/api": env.VITE_API_TARGET || "http://localhost:8000"
+        "/api": env.VITE_API_TARGET || "http://127.0.0.1:8000"
       }
     },
     preview: {
-      host: "0.0.0.0",
+      host: "127.0.0.1",
       port: 4173,
       strictPort: true
     }
