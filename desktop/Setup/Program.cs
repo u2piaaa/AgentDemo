@@ -78,7 +78,12 @@ namespace AgentDemo.Setup
             }
             catch (Exception e)
             {
-                if (silent) Console.Error.WriteLine(SetupMessage(e));
+                if (silent)
+                {
+                    // Diagnostics must never contain filesystem paths or profile contents.
+                    var code = e is SetupFailure failure ? failure.Message : e.GetType().Name;
+                    Console.Error.WriteLine($"AGENTDEMO_SETUP {code} {e.HResult:X8}");
+                }
                 else MessageBox.Show(SetupMessage(e), "AgentDemo", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return e is InvalidDataException ? 2 : e is SetupFailure ? 3 : 1;
             }
@@ -86,7 +91,7 @@ namespace AgentDemo.Setup
 
         internal static string SetupMessage(Exception error) => error switch {
             InvalidDataException => "安装包校验未通过。请重新获取完整的安装文件。",
-            UnauthorizedAccessException => "没有目录写入权限。请以当前 Windows 用户打开安装包，并检查个人文件夹权限。",
+            UnauthorizedAccessException => "无法写入程序目录。请先从托盘退出 AgentDemo，稍后重试，并检查个人文件夹权限。",
             IOException => "有文件正在使用，或磁盘空间不足。请从托盘退出 AgentDemo，检查可用空间后重试。",
             SetupFailure problem => problem.Message switch {
                 "ACTIVE" => "AgentDemo 正在运行。请先在系统托盘中右键选择「退出 AgentDemo」，再重试。",

@@ -109,6 +109,27 @@ namespace AgentDemo.Setup
             }
         }
 
+        // Windows can briefly keep a just-closed executable open. Retry only the rename
+        // before it takes effect. Never replay installation, registration or a partial removal.
+        private static void MoveProgram(string source, string destination)
+        {
+            for (int retry = 0; ; retry++)
+            {
+                try
+                {
+                    Directory.Move(source, destination);
+                    return;
+                }
+                catch (Exception error) when (
+                    retry < 7 && (error is IOException || error is UnauthorizedAccessException)
+                    && (error.HResult & 0xffff) is 5 or 32 or 33
+                    && Directory.Exists(source) && !Directory.Exists(destination))
+                {
+                    Thread.Sleep(100 * (retry + 1));
+                }
+            }
+        }
+
         private void Install(Workspace config, Installed previous, HashSet<string> oldFiles, Action<int> report)
         {
             PrivateFolders.Create(root);
@@ -127,11 +148,11 @@ namespace AgentDemo.Setup
                         Desktop = Desktop, Files = names }));
                 Workspace.Load(stage);
                 report(92);
-                if (previous != null) Directory.Move(app, backup);
+                if (previous != null) MoveProgram(app, backup);
                 bool swapped = false;
                 try
                 {
-                    Directory.Move(stage, app);
+                    MoveProgram(stage, app);
                     swapped = true;
                     integration?.Install(Desktop);
                     PrivateFolders.Create(profile);
@@ -142,10 +163,10 @@ namespace AgentDemo.Setup
                 }
                 catch
                 {
-                    if (swapped) Directory.Move(app, stage);
+                    if (swapped) MoveProgram(app, stage);
                     if (previous != null)
                     {
-                        Directory.Move(backup, app);
+                        MoveProgram(backup, app);
                         integration?.Install(previous.Desktop);
                     }
                     else integration?.Remove();
@@ -165,11 +186,11 @@ namespace AgentDemo.Setup
         {
             var old = Path.Combine(root, ".remove-" + Guid.NewGuid().ToString("N"));
             report(15);
-            Directory.Move(app, old);
+            MoveProgram(app, old);
             try { integration?.Remove(); }
             catch
             {
-                Directory.Move(old, app);
+                MoveProgram(old, app);
                 throw;
             }
             report(55);

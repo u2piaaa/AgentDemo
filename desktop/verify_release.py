@@ -1,7 +1,7 @@
 """Exercise the real installer and Windows host against an entirely disposable profile."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from hashlib import file_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -42,11 +42,29 @@ def inactive(port):
         return sock.connect_ex(("127.0.0.1", port)) != 0
 
 
-def install(setup, directory, listening, *args, expected=0):
-    result = subprocess.run([
+def install(setup, directory, listening, *args, expected=0, hold_executable=False):
+    command = [
         setup, "--quiet", "--sandbox", directory, "--ports", *map(str, listening), *args,
-    ], timeout=150, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
-    require(result.returncode == expected, f"Installer expected {expected}, returned {result.returncode}")
+    ]
+    # Reproduce a short-lived Windows file handle immediately after a real shutdown.
+    with (directory / "app/AgentDemo.exe").open("rb") if hold_executable else nullcontext():
+        proc = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        if hold_executable:
+            try:
+                proc.wait(timeout=1.2)
+            except subprocess.TimeoutExpired:
+                pass
+    try:
+        _, stderr = proc.communicate(timeout=150)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise
+    code = stderr.decode("ascii", "replace").strip()
+    detail = code if code.startswith("AGENTDEMO_SETUP ") else "no diagnostic code"
+    require(proc.returncode == expected,
+            f"Installer expected {expected}, returned {proc.returncode} ({detail})")
 
 
 @contextmanager
@@ -199,7 +217,7 @@ def test_install(setup, directory, browser=False):
         require([m["id"] for m in choices] == ["local"], "Model reset or clean environment failed")
         messages = api(ui, f"conversations/{chat_id}/messages", login["token"])
         require(len(messages) >= 2 and messages[-1]["role"] == "assistant", "Reinstall lost answers")
-    install(setup, root, listening, "--uninstall")
+    install(setup, root, listening, "--uninstall", hold_executable=True)
     require(all(inactive(p) for p in (*listening, pg_port)), "Uninstall left a listener")
     print("New install, isolated auth, MCP, chat, port fallback, corruption, upgrade, uninstall and restore passed.")
 
