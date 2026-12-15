@@ -364,6 +364,7 @@ function ModelEditor() {
 }
 
 export function ChatControls({
+  conversation,
   bound,
   busy,
   canTask,
@@ -371,6 +372,7 @@ export function ChatControls({
   schedule,
   background,
 }: {
+  conversation: string | null;
   bound: boolean;
   busy: boolean;
   canTask: boolean;
@@ -524,6 +526,30 @@ export function ChatControls({
                   navigate("personas");
                 }}
               />
+              <label className="check-option">
+                <input
+                  type="checkbox"
+                  checked={opts.summaries_enabled !== false}
+                  onChange={(e) => setOptions({ ...opts, summaries_enabled: e.target.checked })}
+                />
+                读取和更新会话摘要
+              </label>
+              <p className="control-hint">
+                长对话中，模型可把较早消息压缩为摘要。关闭后只保留近期消息与已选资料。重新开启时可继续整理较早消息。
+              </p>
+              {conversation && (
+                <button
+                  className="text-link"
+                  type="button"
+                  onClick={() => {
+                    close();
+                    open({ type: "summaries", id: conversation });
+                  }}
+                >
+                  管理会话摘要
+                  <ArrowUpRight size={15} />
+                </button>
+              )}
               {canRemember && (
                 <label className="check-option">
                   <input
@@ -796,6 +822,7 @@ export function AnswerBody({
             <span>本轮引用未覆盖所有选定资料</span>
           )}
           {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
+          {!!trace.summary_count && <span>会话摘要 {trace.summary_count} 条</span>}
           {trace.options.tools_enabled === false && trace.options.scope.mode !== "none" && (
             <span>工具关闭</span>
           )}

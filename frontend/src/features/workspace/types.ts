@@ -14,6 +14,7 @@ export type Options = {
   model_ids: string[];
   effort: "low" | "medium" | "high" | null;
   tools_enabled?: boolean | null;
+  summaries_enabled?: boolean;
   semantic: boolean;
   remember: boolean;
 };
@@ -54,6 +55,7 @@ export type WorkspaceTrace = {
   spaces: Pick<Space, "name" | "id">[];
   persona: string | null;
   history_count?: number;
+  summary_count?: number;
   global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;
@@ -100,6 +102,7 @@ export type Paged<T> = { total: number; items: T[] };
 export type Sheet =
   | { type: "space"; space?: Space }
   | { type: "traits" }
+  | { type: "summaries"; id: string }
   | { type: "preference"; messageId: string; preview: string }
   | { type: "preset"; kind: Preset["kind"]; preset?: Preset }
   | {

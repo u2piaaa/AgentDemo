@@ -134,6 +134,10 @@ class WorkspaceTurn:
         return self.options.model_ids == ["local"]
 
     @property
+    def summaries(self):
+        return self.options.summaries_enabled and not self.local and not self.stateless
+
+    @property
     def tools(self):
         if self.local or self.stateless:
             return False

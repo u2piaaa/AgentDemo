@@ -53,7 +53,7 @@ class AccessTokenMiddleware(BaseHTTPMiddleware):
 class AuthResponseHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
-        if request.url.path.startswith(("/api/auth/", "/api/workspace/")):
+        if request.url.path.startswith(("/api/auth/", "/api/workspace/", "/api/memory/")):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"

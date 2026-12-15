@@ -2,13 +2,16 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import AwareDatetime, Field
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.response_policy import PROTOCOL_TAG_RE
 from app.api.routes.auth import CurrentUser
 from app.db.database import get_session
 from app.models.conversation import Conversation, MemorySummary
 from app.schemas import MemorySummaryRead
+from app.workspace_schemas import StrictInput
 
 router = APIRouter(prefix="/memory", tags=["memory"])
 
@@ -42,15 +45,52 @@ async def get_memory_summary(
     return summary
 
 
+class SummaryCorrection(StrictInput):
+    summary: str = Field(min_length=1, max_length=8000)
+    expected_updated_at: AwareDatetime
+
+
+async def _for_change(session, summary_id, user_id, expected_updated_at):
+    result = await session.execute(
+        _owned_memory_statement(user_id, summary_id=summary_id, include_disabled=True)
+        .with_for_update(of=MemorySummary)
+        .execution_options(populate_existing=True)
+    )
+    row = result.scalar_one_or_none()
+    if not row:
+        raise HTTPException(404, "找不到这条摘要")
+    if expected_updated_at is not None and row.updated_at != expected_updated_at:
+        raise HTTPException(409, "摘要已更新，请重新加载并核对")
+    return row
+
+
+@router.patch("/summaries/{summary_id}", response_model=MemorySummaryRead)
+async def correct_summary(
+    summary_id: UUID,
+    payload: SummaryCorrection,
+    current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
+):
+    text = payload.summary.strip()
+    if not text or PROTOCOL_TAG_RE.search(text):
+        raise HTTPException(422, "请输入不含内部工具标记的有效摘要")
+    row = await _for_change(session, summary_id, current_user.id, payload.expected_updated_at)
+    if row.valid_to is not None:
+        raise HTTPException(409, "此摘要已停用")
+    row.summary = text
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
 @router.post("/summaries/{summary_id}/disable", response_model=MemorySummaryRead)
 async def disable_memory_summary(
     summary_id: UUID,
     current_user: CurrentUser,
     session: AsyncSession = Depends(get_session),
+    expected_updated_at: datetime | None = None,
 ) -> MemorySummary:
-    summary = await _get_owned_memory_summary(session, summary_id, current_user.id)
-    if summary is None:
-        raise HTTPException(status_code=404, detail="Memory summary not found")
+    summary = await _for_change(session, summary_id, current_user.id, expected_updated_at)
     if summary.valid_to is None:
         summary.valid_to = datetime.now(UTC)
     await session.commit()
@@ -63,6 +103,7 @@ async def delete_memory_summary(
     summary_id: UUID,
     current_user: CurrentUser,
     session: AsyncSession = Depends(get_session),
+    expected_updated_at: datetime | None = None,
 ) -> None:
     summary = await _get_owned_memory_summary(session, summary_id, current_user.id)
     if summary is None:
@@ -79,6 +120,7 @@ async def delete_memory_summary(
             .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
+    summary = await _for_change(session, summary_id, current_user.id, expected_updated_at)
     if conversation is not None and not (conversation.metadata_ or {}).get("memory_cursor"):
         conversation.metadata_ = {
             **(conversation.metadata_ or {}),

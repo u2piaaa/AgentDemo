@@ -567,6 +567,28 @@ function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+export type ConversationSummary = {
+  id:string; summary:string; disabled:boolean; updated_at:string; valid_to:string|null;
+};
+
+export async function getSummaries(conversation:string,signal:AbortSignal):Promise<ConversationSummary[]>{
+  const params = new URLSearchParams({conversation_id:conversation,include_disabled:"true"});
+  const result = await request("/api/memory/summaries?"+params,{headers:authHeaders(),signal});
+  if(!result.ok) throw new ApiError(result.status, await readError(result,"摘要加载失败"));
+  return result.json();
+}
+
+export async function changeSummary(row:ConversationSummary,mode:"edit"|"disable"|"delete",summary:string) {
+  const path="/api/memory/summaries/"+encodeURIComponent(row.id);
+  const stamp={expected_updated_at:row.updated_at};
+  const result= mode==="edit"
+    ? await request(path,{method:"PATCH",headers:jsonAuthHeaders(),body:JSON.stringify({...stamp, summary})})
+    : await request(path+(mode==="disable"?"/disable":"")+"?"+new URLSearchParams(stamp),{
+      method:mode==="disable"?"POST":"DELETE",headers:authHeaders(),
+    });
+  if(!result.ok)throw new ApiError(result.status,await readError(result,"摘要修改失败，请重新加载"));
+}
+
 /** Reuse authentication, request invalidation and the normal session-expiry path. */
 export class RevisionRequired extends ApiError {
   constructor(public itemId: string, public version: number, public title: string) {

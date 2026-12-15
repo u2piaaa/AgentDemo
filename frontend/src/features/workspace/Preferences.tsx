@@ -289,6 +289,7 @@ export function NewChatDefaults() {
       profile,
       opts.include_global && "通用特征",
       !toolsEnabled(opts) && "工具关闭",
+      opts.summaries_enabled === false && "会话摘要关闭",
     ]
       .filter(Boolean)
       .join(" · ");

@@ -403,6 +403,9 @@ class AgentRuntime(AgentResponsePolicy):
         )
         if self.turn:
             self.turn.snapshot["history_count"] = len(history)
+            self.turn.snapshot["summary_count"] = sum(
+                block.startswith("Memory summary:\n") for block in context
+            )
             state.workspace = self.turn.snapshot
             # Record only evidence that actually fit, including stable source numbering.
             kept = []
@@ -546,7 +549,9 @@ class AgentRuntime(AgentResponsePolicy):
                 "mcp_resources": state.mcp_resources,
                 "mcp_prompts": state.mcp_prompts,
                 "tool_calls": state.tool_calls,
-                "memory_summaries": state.memory_summaries,
+                # Personal turns expose the number used without copying the summary
+                # into another permanent message on every answer.
+                **({} if state.workspace else {"memory_summaries": state.memory_summaries}),
                 "trace_id": state.trace_id,
                 "model_route": asdict(route),
                 "context_budget": state.context_budget,

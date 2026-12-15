@@ -136,3 +136,11 @@
  .reader-controls .icon-button { min-width:44px; }
  .reader-controls .text-link { margin-left:auto; }
 }
+
+.summary-row { display:grid; gap:14px; }
+.summary-row + .summary-row { border-top:1px solid var(--line); padding-top:18px; }
+.summary-row .section-heading { margin:0; justify-content:space-between; }
+.summary-row textarea { width:100%; margin-top:7px; }
+.summary-review .text-link { min-height:40px; }
+.summary-review .destructive { color:var(--danger); margin-left:auto; }
+@media(max-width:650px){.summary-review .text-link { min-height:44px; }}

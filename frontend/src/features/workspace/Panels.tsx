@@ -17,6 +17,7 @@ import { GlobalSearch, History, ImportHistory } from "./History";
 import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
 import { Library, PageHeading, Spaces } from "./Library";
 import { Status } from "./Shared";
+import { SummaryManager } from "./SummaryManager";
 import { Transfer } from "./Transfer";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { labels, useWorkspace } from "./Workspace";
@@ -176,6 +177,7 @@ export function Editor() {
   return (
     <>
       {sheet?.type === "traits" && <GlobalTraits />}
+      {sheet?.type === "summaries" && <SummaryManager key={sheet.id} id={sheet.id} />}
       {sheet?.type === "preference" && <SavePreference sheet={sheet} />}
       {sheet?.type === "space" && <SpaceEditor space={sheet.space} />}
       {sheet?.type === "detail" && <SourceDetail sheet={sheet} />}

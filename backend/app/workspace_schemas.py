@@ -200,6 +200,7 @@ class WorkspaceOptions(StrictInput):
     model_ids: list[Name] = Field(default_factory=list, max_length=3)
     effort: Literal["low", "medium", "high"] | None = None
     tools_enabled: bool | None = None
+    summaries_enabled: bool = True
     semantic: bool = False
     remember: bool = False
 

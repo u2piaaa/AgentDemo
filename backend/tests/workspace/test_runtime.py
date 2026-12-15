@@ -620,3 +620,61 @@ async def test_can_use_own_model_or_disable_tools_without_losing_vault_context(
         assert "KK-113" in str(gateway[-1]) and "LL-992" not in str(gateway[-1])
     monkeypatch.setattr(settings, "local_llm_base_url", "http://127.0.0.1:8972/v1")
     assert route.key not in targets(settings)
+
+
+async def test_review_correct_disable_and_remove_summary_without_updating_history(
+    ws, gateway, monkeypatch
+):
+    c = ws.client
+    _, done = sse(await c.post(CHAT + "stream", json={"message": "intro", "workspace": {}}))
+    cid = done["conversation_id"]
+    async with ws.sessions() as db:
+        summary = MemorySummary(conversation_id=UUID(cid), summary="outdated marker")
+        db.add(summary)
+        await db.commit()
+        path = "http://fixture/api/memory/summaries/" + str(summary.id)
+    stamp = (await c.get(path)).json()["updated_at"]
+    patch = {"summary": "revised marker", "expected_updated_at": stamp}
+    ws.uid = ws.other
+    assert (await c.patch(path, json=patch)).status_code == 404
+    ws.uid = ws.owner
+    for bad in [" ", "<｜DSML｜invoke name='test'>", "x" * 8001]:
+        assert (await c.patch(path, json={**patch, "summary": bad})).status_code == 422
+    edited = await c.patch(path, json=patch)
+    assert edited.json()["summary"] == "revised marker"
+    assert (await c.patch(path, json=patch)).status_code == 409
+    opts = {"conversation_id": cid, "workspace": {}, "message": "follow up"}
+    _, after = sse(await c.post(CHAT + "stream", json=opts))
+    assert "revised marker" in gateway[-1][1][-1]["content"]
+    assert after["workspace"]["summary_count"] == 1
+    async with ws.sessions() as db:
+        messages = await db.scalars(select(Message).where(Message.conversation_id == UUID(cid)))
+        assert all("revised marker" not in str(m.metadata_) for m in messages)
+
+    async def blocked(*args, **kwargs):
+        pytest.fail("Disabled means neither read nor write")
+
+    with monkeypatch.context() as guard:
+        for name in ["_load_active_memory_summaries", "_maybe_update_memory_summary"]:
+            guard.setattr("app.agent.runtime.AgentRuntime." + name, blocked)
+        _, quiet = sse(
+            await c.post(CHAT + "stream", json={**opts, "workspace": {"summaries_enabled": False}})
+        )
+        assert quiet["workspace"]["summary_count"] == 0 and quiet["workspace"]["history_count"]
+        assert "revised marker" not in str(gateway[-1])
+    stale = {"expected_updated_at": stamp}
+    assert (await c.post(path + "/disable", params=stale)).status_code == 409
+    disabled = await c.post(
+        path + "/disable", params={"expected_updated_at": edited.json()["updated_at"]}
+    )
+    assert disabled.json()["disabled"]
+    assert (
+        await c.patch(path, json={**patch, "expected_updated_at": disabled.json()["updated_at"]})
+    ).status_code == 409
+    _, after = sse(await c.post(CHAT + "stream", json=opts))
+    assert after["workspace"]["summary_count"] == 0
+    assert (await c.delete(path, params=stale)).status_code == 409
+    assert (
+        await c.delete(path, params={"expected_updated_at": disabled.json()["updated_at"]})
+    ).status_code == 204
+    assert (await c.get(path)).status_code == 404

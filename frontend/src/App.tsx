@@ -1723,7 +1723,7 @@ export function App() {
                 <input ref={fileInputRef} id="document-upload" type="file" hidden disabled={isUploading || isStreaming}
                   accept=".txt,.md,.pdf,.docx,text/plain,text/markdown,application/pdf"
                   onChange={(event) => handleUploadDocument(event.target.files?.[0])}/>
-                <ChatControls bound={!!messages.length || !!activeConversation?.memory_scope}
+                <ChatControls conversation={activeConversationId} bound={!!messages.length || !!activeConversation?.memory_scope}
                   busy={cancellingApproval || isStreaming || isUploading || isCreatingSchedule || isCreatingTask} canTask={!isCreatingTask && !!input.trim() && !!desk.catalog && !desk.unavailable}
                   attach={() => fileInputRef.current?.click()} schedule={() => setIsScheduleComposerOpen(current => !current)}
                   background={() => void handleCreateBackgroundTask()}/>

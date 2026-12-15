@@ -8,6 +8,7 @@ import {
   FileUp,
   GitFork,
   History as HistoryIcon,
+  NotebookText,
   MessageCircle,
   Pencil,
   Search,
@@ -261,6 +262,16 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
         </div>
         {mode === "read" && (
           <div className="row-actions">
+            {!row.archived && (
+              <button
+                className="icon-button"
+                aria-label="管理会话摘要"
+                title="管理会话摘要"
+                onClick={() => open({ type: "summaries", id: row.id })}
+              >
+                <NotebookText size={16} />
+              </button>
+            )}
             <button
               className="icon-button"
               onClick={() => setMode("rename")}

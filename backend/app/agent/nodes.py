@@ -28,7 +28,8 @@ class AgentGraphNodes:
         history, memory_summaries = [], []
         if not self.runtime.turn or not self.runtime.turn.stateless:
             history = await self.runtime._load_recent_history(conversation_id)
-            memory_summaries = await self.runtime._load_active_memory_summaries(conversation_id)
+            if not self.runtime.turn or self.runtime.turn.summaries:
+                memory_summaries = await self.runtime._load_active_memory_summaries(conversation_id)
         conversation = state.get("conversation")
         if conversation is not None and state.get("save_user_message", True):
             await self.runtime._auto_title_conversation(conversation, state["message"], history)
@@ -198,7 +199,7 @@ class AgentGraphNodes:
         if conversation_id is None:
             raise RuntimeError("Cannot update memory summary without a conversation")
         turn = self.runtime.turn
-        if not turn or not (turn.local or turn.stateless):
+        if not turn or turn.summaries:
             await self.runtime._maybe_update_memory_summary(conversation_id)
         execution_state = graph_state_to_execution_state(state)
         emit_runtime_event(done_event(conversation_id, execution_state, state["route"]))
