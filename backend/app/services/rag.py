@@ -338,7 +338,8 @@ class RagService:
             for _, score, chunk, document in scored[:limit]
         ]
 
-    def _keyword_terms(self, query: str) -> list[str]:
+    @staticmethod
+    def _keyword_terms(query: str) -> list[str]:
         """Extract bounded Latin tokens and CJK n-grams for offline retrieval.
 
         Whitespace tokenization works for English but turns a Chinese question into one
@@ -408,6 +409,12 @@ class RagService:
             statement = statement.where(doc.item_id.is_(None))
         elif self.scope.mode == "none":
             return statement.where(False)
+        if self.scope and self.scope.mode == "conversation":
+            if conversation_id is None:
+                return statement.where(False)
+            return statement.where(
+                doc.conversation_id == conversation_id, doc.item_id.is_(None), doc.status == "indexed"
+            )
         if self.scope and self.scope.edition == "first":
             statement = statement.where(or_(
                 (doc.item_id.is_(None) & (doc.status == "indexed")),

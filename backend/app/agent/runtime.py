@@ -14,7 +14,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import build_agent_graph
-from app.agent.context_budget import fit_context
+from app.agent.context_budget import TRUNCATED, fit_context
 from app.agent.constants import (
     MCP_FETCH_TOOL_NAME,
     MCP_GITHUB_FILE_TOOL_IDS,
@@ -377,12 +377,25 @@ class AgentRuntime(AgentResponsePolicy):
             for idx, item in enumerate(state.citations, start=1):
                 prefix = f"Knowledge source {idx}: "
                 formatted = next((text for text in context if text.startswith(prefix)), None)
-                if formatted and "\nContent:\n" in formatted:
-                    kept.append({**item, "source_number": idx,
-                                 "content": formatted.split("\nContent:\n", 1)[1]})
+                if not formatted:
+                    continue
+                complete = self._format_citation_context(item, idx)
+                # Compute the boundary from the real chunk. A title or heading may contain
+                # the same delimiter as the prompt and must never appear in the quotation.
+                start = len(complete) - len(item["content"])
+                truncated = formatted != complete
+                excerpt = (formatted.removesuffix(TRUNCATED) if truncated else formatted)[start:]
+                if not excerpt:
+                    continue
+                meta = {**(item.get("metadata") or {})}
+                if truncated:
+                    meta["truncated"] = True
+                    if meta.get("start_char") is not None:
+                        meta["end_char"] = meta["start_char"] + len(excerpt)
+                kept.append({**item, "source_number": idx, "content": excerpt, "metadata": meta})
             state.citations = kept
             if self.turn.local:
-                answer = self.turn.local_answer(kept, history)
+                answer = self.turn.local_answer(state.message, kept, history)
                 state.final_answer = self._sanitize_model_answer(answer, state)
                 yield state.final_answer
                 return

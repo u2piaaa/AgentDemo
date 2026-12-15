@@ -18,6 +18,7 @@ from app.models import Conversation, Message
 from app.models.base import utc_now
 from app.services.file_import import zip_member
 from app.services.library import owned
+from app.workspace_schemas import MemoryScope, WorkspaceOptions
 
 MAX_HISTORY_BYTES = 64 * 1024 * 1024
 MAX_MESSAGES = 50_000
@@ -227,6 +228,9 @@ async def fork(
     )
     metadata = original.metadata_ or {}
     options = metadata.get("last_workspace")
+    if metadata.get("import_digest"):
+        # An imported archive should not implicitly query unrelated personal projects.
+        options = WorkspaceOptions(scope=MemoryScope(mode="conversation")).model_dump(mode="json")
     selected = None
     messages, evidence = [], []
     found = message_id is None
@@ -267,7 +271,9 @@ async def fork(
         metadata_={
             "fork_from": str(cid),
             "platform": "AgentDemo",
-            "memory_scope": metadata.get("memory_scope"),
+            "memory_scope": options["scope"]
+            if options and "scope" in options
+            else metadata.get("memory_scope"),
             "last_workspace": options,
         },
     )

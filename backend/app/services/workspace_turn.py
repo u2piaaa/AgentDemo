@@ -116,7 +116,7 @@ class WorkspaceTurn:
     def tools(self):
         return not self.stateless and not self.local
 
-    def local_answer(self, citations: list[dict], history: list[dict]) -> str:
+    def local_answer(self, query: str, citations: list[dict], history: list[dict]) -> str:
         if self.stateless:
             return "无记忆模式没有读取资料或历史。本地摘录仅查找原文，生成回答请选用对话模型。"
         if citations:
@@ -126,12 +126,30 @@ class WorkspaceTurn:
                 for i, c in enumerate(citations, 1)
             ]
             return "\n\n".join(blocks)
+        # A miss must not echo an arbitrary prior answer or recursively quote previous misses.
+        terms = set(RagService._keyword_terms(query)) - {"这个", "项目", "记录", "哪个", "的是"}
+        best, score = None, 0
         for message in reversed(history):
-            if message["role"] == "assistant" and not message["content"].startswith("**["):
-                return (
-                    "资料库没有匹配。上一条对话回答的原文如下。\n\n> " + message["content"][:1200]
+            text = message["content"]
+            if text.strip().casefold() == query.strip().casefold():
+                continue
+            if message["role"] == "assistant" and text.startswith(
+                ("**[", "在当前范围内没有找到", "匹配到本对话中的")
+            ):
+                continue
+            lowered = text.casefold()
+            matched = [term for term in terms if term in lowered]
+            rank = sum(map(len, matched))
+            if rank > score:
+                index = lowered.index(max(matched, key=len))
+                start = max(0, index - 400)
+                excerpt = text[start : start + 1200]
+                role = "提问" if message["role"] == "user" else "回答"
+                best = f"匹配到本对话中的{role}原文。\n\n" + "\n".join(
+                    "> " + line for line in excerpt.splitlines()
                 )
-        return "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料是否已加入所选空间。"
+                score = rank
+        return best or "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料范围。"
 
     async def compare(
         self, prompt, context, history, sanitize

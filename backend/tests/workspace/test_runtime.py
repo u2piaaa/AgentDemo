@@ -274,3 +274,38 @@ async def test_opt_in_persists_a_single_source_linked_episode(ws, gateway):
     assert (await c.get("items/" + eid)).status_code == 404
     opts["scope"]["space_ids"].append(b)
     assert (await c.post(url, json={"workspace": opts})).status_code == 422
+
+
+async def test_import_continuation_is_conversation_only_and_can_lookup_local_history(ws, gateway):
+    c = ws.client
+    await seed(c)
+    messages = [
+        {"role": "user", "content": "登记情况"},
+        {"role": "assistant", "content": "本项目登记号为 Q-847"},
+    ]
+    file = json.dumps({"title": "冬日", "messages": messages}, ensure_ascii=False).encode()
+    archive = (await c.post("history/import", files={"file": ("one.json", file)})).json()
+    fork = (await c.post("history/" + archive["created"][0] + "/continue", json={})).json()
+    assert fork["memory_scope"]["mode"] == "conversation"
+    assert fork["last_workspace"]["scope"] == fork["memory_scope"]
+    payload = {"conversation_id": fork["id"], "message": "这个项目的登记号是什么？"}
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    assert not done["citations"]
+    actual = str(gateway[0])
+    assert "Q-847" in actual and "KK-113" not in actual and "LL-992" not in actual
+    payload["workspace"] = {"scope": fork["memory_scope"], "model_ids": ["local"]}
+    first, _ = sse(await c.post(CHAT + "stream", json=payload))
+    assert "Q-847" in str(first)
+    payload["message"] = "ZX-8899"
+    miss, _ = sse(await c.post(CHAT + "stream", json=payload))
+    assert "Q-847" not in str(miss)
+    assert len(gateway) == 1
+    url = "http://fixture/api/knowledge/documents/upload"
+    response = await c.post(
+        url,
+        files={"file": ("private.txt", b"ZX-8899")},
+        data={"conversation_id": fork["id"], "embed": "false"},
+    )
+    assert response.status_code == 200
+    _, done = sse(await c.post(CHAT + "stream", json=payload))
+    assert [v["title"] for v in done["citations"]] == ["private.txt"]
