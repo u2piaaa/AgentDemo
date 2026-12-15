@@ -30,6 +30,7 @@ class LegacyStdioConnection:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             env=get_default_environment() | self.environment,
             limit=self.server.max_response_bytes,
         )

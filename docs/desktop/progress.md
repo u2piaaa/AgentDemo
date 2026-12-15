@@ -36,3 +36,11 @@ Windows 前端采用系统 [WebView2 Evergreen Runtime](https://learn.microsoft.
 - 每个工作区只接受一个桌面实例。新的启动请求通过当前 Windows 会话内的事件聚焦、打开网页或退出。关窗后驻留托盘，首次提示如何恢复。网页有独立会话，禁止桌面页进入外部地址、调用宿主对象或接收脚本消息。
 - 实机在隔离库启动，通过真实窗口观察到登录界面。关闭窗口后 5193 与 8023 仍由同一个测试进程提供服务，再次启动恢复同一窗口句柄与进程。退出后两个测试端口释放，原来 5173 和 8000 的服务继续运行。
 - Release 构建零警告。38 项 .NET 检查通过，覆盖跨语言 HMAC 向量、目录与配置约束、内外导航、单实例、非本应用端口不接触和不接管。
+
+## 离线运行环境与中文路径冷启动
+
+- 从 [EDB 下载页](https://www.enterprisedb.com/download-postgresql-binaries) 取得 16.16-4 Windows x64 发行包并核对 [SHA-256](https://get.enterprisedb.com/postgresql/postgresql-16.16-4-windows-x64-binaries.zip.sha256)。按 [pgvector 0.8.7 的 Windows 步骤](https://github.com/pgvector/pgvector/tree/v0.8.7#installation) 在临时目录编译，使用与项目 CI 相同的向量扩展版本。原电脑的 PostgreSQL 未更新或替换。
+- uv 提供隔离的 CPython 3.12.13，后端和 Fetch MCP 分别从锁文件导出，安装时强制校验轮子哈希。分发程序仅收录显式允许的应用文件、构建页面、依赖与通知。运行时清单会记录全部文件摘要，生成发布包前再核对。Windows 客户端创建的资料和浏览器目录使用单独的用户权限。
+- 新目录只在首次运行时初始化，先在临时子目录完成 initdb，再加入个人目录。只监听 127.0.0.1，启用 SCRAM，用独立随机口令区分管理员与普通应用账号。仅首次创建库和 vector 扩展使用管理员权限。普通账号创建表，后续打开只校验，已有其他版本的数据保留原状。退出仅停止本次启动的独立数据库。
+- 中文目录实测发现 [Python 3.12 对 Windows 私有临时目录的处理](https://docs.python.org/3.12/library/os.html#os.mkdir) 与 initdb 受限进程访问冲突。改为继承个人目录的用户权限，密码通过一次性文件传递。另一个问题是 initdb 将 Windows 本地编码的共享文件路径放进了建库 SQL。含非 ASCII 路径时使用单字节模板，再从 [template0 显式创建 UTF-8 数据库](https://www.postgresql.org/docs/16/sql-createdatabase.html)。中文、空格、表情符号均实测可读写。
+- 隔离安装完整启停两次，两个登录会话读写同一对话，退出后应用与数据库端口均已释放，重新双击后原会话内容仍在。查询证实 server_encoding 为 UTF8，agent 非超级用户，vector 0.8.7，结构 0014_episode_ranges。29 项启动与发布协议测试通过。

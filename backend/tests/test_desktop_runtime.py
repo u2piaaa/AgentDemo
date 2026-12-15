@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from app import desktop_runtime as host
+from app import desktop_database as db, desktop_runtime as host
 
 
 def cluster(tmp_path):
@@ -27,23 +27,23 @@ def test_starts_existing_stopped_cluster_only_when_needed(tmp_path, monkeypatch)
         calls.append((bin_path, data, action, options))
         return next(states)
 
-    monkeypatch.setattr(host, "pg_control", control)
-    monkeypatch.setattr(host, "reachable", lambda *args: False)
-    assert host.ensure_database(tmp_path, binary, URL)
-    assert not host.ensure_database(tmp_path, binary, URL)
+    monkeypatch.setattr(db, "pg_control", control)
+    monkeypatch.setattr(db, "reachable", lambda *args: False)
+    assert db.ensure_database(tmp_path, binary, URL)
+    assert not db.ensure_database(tmp_path, binary, URL)
     assert [c[2] for c in calls] == ["status", "start", "status"]
     assert "-w" in calls[1][3] and "-l" in calls[1][3]
     assert all(c[1] == tmp_path / ".local/postgres/data" for c in calls)
 
 
 def test_do_not_claim_another_installation_or_reinitialize(tmp_path, monkeypatch):
-    monkeypatch.setattr(host, "pg_control", lambda *args: pytest.fail("must not touch a cluster"))
-    assert not host.ensure_database(tmp_path, tmp_path, URL)
+    monkeypatch.setattr(db, "pg_control", lambda *args: pytest.fail("must not touch a cluster"))
+    assert not db.ensure_database(tmp_path, tmp_path, URL)
     binary = cluster(tmp_path)
-    assert not host.ensure_database(tmp_path, binary, URL.replace("5432", "5433"))
-    assert not host.ensure_database(tmp_path, binary, URL.replace("127.0.0.1", "db.example"))
-    with pytest.raises(host.StartupError, match="PROFILE"):
-        host.ensure_database(tmp_path, tmp_path, URL, required=True)
+    assert not db.ensure_database(tmp_path, binary, URL.replace("5432", "5433"))
+    assert not db.ensure_database(tmp_path, binary, URL.replace("127.0.0.1", "db.example"))
+    with pytest.raises(db.StartupError, match="PROFILE"):
+        db.ensure_database(tmp_path, tmp_path, URL, required=True)
 
 
 @pytest.mark.parametrize("state,occupied,code", [(3, True, "PGPORT"), (4, False, "DATABASE")])
@@ -52,15 +52,15 @@ def test_other_server_or_unreadable_cluster_never_starts(
 ):
     binary = cluster(tmp_path)
     actions = []
-    monkeypatch.setattr(host, "reachable", lambda *args: occupied)
+    monkeypatch.setattr(db, "reachable", lambda *args: occupied)
 
     def control(*args):
         actions.append(args[2])
         return state
 
-    monkeypatch.setattr(host, "pg_control", control)
-    with pytest.raises(host.StartupError, match=code):
-        host.ensure_database(tmp_path, binary, URL)
+    monkeypatch.setattr(db, "pg_control", control)
+    with pytest.raises(db.StartupError, match=code):
+        db.ensure_database(tmp_path, binary, URL)
     assert actions == ["status"]
 
 

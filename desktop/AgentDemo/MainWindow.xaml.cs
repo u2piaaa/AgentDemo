@@ -153,6 +153,7 @@ namespace AgentDemo
                 }
                 if (Browser.CoreWebView2 == null)
                 {
+                    PrivateFolders.Create(config.Profile);
                     var environment = await CoreWebView2Environment.CreateAsync(null,
                         Path.Combine(config.Profile, "WebView2"));
                     if (exiting) return;

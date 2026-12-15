@@ -36,7 +36,11 @@ namespace AgentDemo
             if (!File.Exists(config.Python)
                 || !File.Exists(Path.Combine(config.Root, @"backend\app\desktop_runtime.py")))
                 throw new LaunchFailure("MISSING");
-            if (config.Packaged) Directory.CreateDirectory(backend);
+            if (config.Packaged)
+            {
+                PrivateFolders.Create(config.Home);
+                Directory.CreateDirectory(backend);
+            }
             var info = new ProcessStartInfo {
                 FileName = config.Python, WorkingDirectory = backend,
                 Arguments = (config.Packaged ? "-I" : "-E -s") +

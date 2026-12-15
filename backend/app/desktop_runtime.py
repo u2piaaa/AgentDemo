@@ -4,76 +4,11 @@ import argparse
 import asyncio
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 
-from sqlalchemy.engine import make_url
-
+from app.desktop_database import StartupError, ensure_database, report
 from app.desktop_protocol import ROOT
-
-
-class StartupError(RuntimeError):
-    """Stable, non-sensitive error identifier for the native startup panel."""
-
-
-def report(code: str):
-    print("AGENTDEMO:" + code, flush=True)
-
-
-def pg_control(pg_bin: Path, data: Path, action: str, *options: str, timeout: int = 45):
-    try:
-        return subprocess.run(
-            [str(pg_bin / "pg_ctl.exe"), action, "-D", str(data), "-s", *options],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            timeout=timeout,
-            check=False,
-        ).returncode
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise StartupError("DATABASE") from exc
-
-
-def reachable(host: str, port: int) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=0.3):
-            return True
-    except OSError:
-        return False
-
-
-def ensure_database(home: Path, pg_bin: Path, url: str, *, required=False) -> bool:
-    """Start only the cluster associated with this profile. Never initialize an existing one."""
-    db = make_url(url)
-    cluster = home / ".local" / "postgres"
-    data = cluster / "data"
-    if (
-        db.host not in {"localhost", "127.0.0.1", "::1"}
-        or not (pg_bin / "pg_ctl.exe").is_file()
-        or not (data / "PG_VERSION").is_file()
-    ):
-        if required:
-            raise StartupError("PROFILE")
-        return False
-    metadata = cluster / "desktop-port"
-    expected = int(metadata.read_text(encoding="ascii")) if metadata.is_file() else 5432
-    if (db.port or 5432) != expected:
-        if required:
-            raise StartupError("PROFILE")
-        return False
-    state = pg_control(pg_bin, data, "status")
-    if state == 0:
-        return False
-    if state != 3:
-        raise StartupError("DATABASE")
-    if reachable("127.0.0.1", expected):
-        raise StartupError("PGPORT")
-    state = pg_control(pg_bin, data, "start", "-w", "-t", "35", "-l", str(cluster / "postgres.log"))
-    if state != 0:
-        raise StartupError("DATABASE")
-    return True
 
 
 def load_github_cli():
@@ -101,10 +36,17 @@ def load_github_cli():
 
 
 def desktop(args):
-    home = ROOT
     report("CHECKING")
     if not (ROOT / "frontend" / "dist" / "index.html").is_file():
         raise StartupError("ASSETS")
+    if args.packaged:
+        from app.desktop_profile import personal_database
+
+        home = Path.cwd().parent
+        with personal_database(home, ROOT):
+            serve(args, home)
+        return
+    home = ROOT
     if args.github_cli:
         load_github_cli()
     report("POSTGRES")
@@ -112,6 +54,10 @@ def desktop(args):
 
     settings = get_settings()
     ensure_database(home, home / ".local" / "postgres" / "pgsql" / "bin", settings.database_url)
+    serve(args, home)
+
+
+def serve(args, home):
     report("WORKSPACE")
     from app.local_server import run
 
@@ -130,6 +76,7 @@ def main():
     parser.add_argument("--ui-port", type=int, default=5173)
     parser.add_argument("--api-port", type=int, default=8000)
     parser.add_argument("--github-cli", action="store_true")
+    parser.add_argument("--packaged", action="store_true")
     args = parser.parse_args()
     if any(not 0 < port <= 65535 for port in (args.api_port, args.ui_port)):
         parser.error("Invalid port")

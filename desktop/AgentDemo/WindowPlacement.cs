@@ -56,7 +56,7 @@ namespace AgentDemo
                 Y = rect.Y;
                 if (window.WindowState != WindowState.Minimized)
                     Maximized = window.WindowState == WindowState.Maximized;
-                Directory.CreateDirectory(profile);
+                PrivateFolders.Create(profile);
                 File.WriteAllText(Path.Combine(profile, "window.json"), new JavaScriptSerializer().Serialize(this));
             }
             catch (Exception) { /* Saving window geometry must never prevent shutdown. */ }
