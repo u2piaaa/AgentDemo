@@ -175,3 +175,8 @@
   .selected-sources button { min-height:44px; }
   .selected-sources button span { max-width:50cqw; }
 }
+
+.fetched-sources { margin-top: 12px; display:flex; flex-wrap:wrap; }
+.fetched-sources button { word-break: break-word; text-align:left; }
+.fetched-sources svg { flex:none; }
+@container canvas (max-width: 650px) { .fetched-sources button { min-height: 44px; } }

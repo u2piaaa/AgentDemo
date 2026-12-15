@@ -193,3 +193,16 @@ async def test_local_attachment_keeps_text_off_the_embedding_service(ws, monkeyp
     assert any("private text" in text for text in requests)
     ws.uid = ws.other
     assert (await c.post(url, files=file, data=data)).status_code == 404
+
+
+async def test_identical_pages_keep_distinct_provenance_and_reimport_is_idempotent(ws):
+    doc = {"title": "same", "content": "same", "source_url": "https://example.org/first"}
+    first = (await ws.client.post("items", json=doc)).json()
+    repeated = (await ws.client.post("items", json=doc)).json()
+    assert repeated["id"] == first["id"]
+    doc["source_url"] = "https://example.org/second"
+    second = (await ws.client.post("items", json=doc)).json()
+    assert second["id"] != first["id"]
+    assert second["source_uri"] == doc["source_url"]
+    doc["source_url"] = "https://user:pw@example.org/private"
+    assert (await ws.client.post("items", json=doc)).status_code == 422

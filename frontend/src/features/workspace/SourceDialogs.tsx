@@ -255,7 +255,7 @@ function FileQueue({
 export function AddSource({ sheet }: { sheet: AddSheet }) {
   const { open, refresh, notify, catalog, options, compose } = useWorkspace();
   const [mode, setMode] = useState(sheet.mode);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(() => (sheet.url ? new URL(sheet.url).hostname.slice(0, 260) : ""));
   const [url, setUrl] = useState(sheet.url ?? "");
   const [content, setContent] = useState(sheet.content ?? "");
   const [tags, setTags] = useState("");
@@ -283,7 +283,7 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
             {
               ...options,
               remember: false,
-              scope: { mode: ids.length ? "spaces" : "universal", space_ids: ids, edition: "current" },
+              scope: { mode: ids.length ? "spaces" : "conversation", space_ids: ids, edition: "current" },
             },
             `请读取并总结这个网页，保留来源链接和关键事实。\n${parsed.href}`,
           );
@@ -351,7 +351,11 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
                 />
               </label>
               <p className="muted">
-                可直接粘贴正文保存。若留空，会在新对话准备网页读取请求，发送并确认工具后，可将结果保存为片段。
+                {sheet.content
+                  ? "正文来自本次网页工具返回的段落，可能已截断。请检查链接参数与内容，保存时不会再次访问网页。"
+                  : addWeb
+                    ? "可粘贴正文直接入库。留空会在新对话中准备请求，发送并确认后才会读取网页。未选空间时仅使用本对话。"
+                    : "将用这段正文和来源链接创建资料，不会访问网页。"}
               </p>
             </>
           )}

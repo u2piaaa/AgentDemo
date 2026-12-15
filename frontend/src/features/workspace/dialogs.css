@@ -101,3 +101,16 @@
   .drop-zone .row-actions { gap: 6px; }
   .drop-zone .row-actions button { padding-inline: 10px; }
 }
+
+/* Keep both the action and the edited field reachable when a mobile keyboard opens. */
+.workspace-dialog { scroll-padding-block: 84px 100px; }
+@media (min-height: 460px) {
+  .workspace-dialog .work-form > .dialog-actions:last-child {
+    position: sticky; bottom: 0; z-index: 1; background: var(--surface-elevated);
+    margin: 4px calc(-1 * var(--inset)) calc(-1 * var(--inset));
+    padding: 13px var(--inset) max(14px, env(safe-area-inset-bottom));
+  }
+}
+@media (max-width:640px) {
+  .source-meta .text-link, .source-meta a { min-height:44px; display:inline-flex; align-items:center; }
+}

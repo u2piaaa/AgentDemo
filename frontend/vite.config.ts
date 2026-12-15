@@ -6,6 +6,15 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }]
+          }
+        }
+      }
+    },
     server: {
       host: "0.0.0.0",
       port: 5173,

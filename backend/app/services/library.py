@@ -254,6 +254,7 @@ async def add_item(
                 LibraryItem.user_id == user_id,
                 LibraryItem.kind == kind,
                 LibraryItem.title == data.title,
+                Doc.source_uri == uri,
                 Doc.status == "indexed",
                 Doc.metadata_["content_sha256"].astext == digest,
             )

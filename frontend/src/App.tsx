@@ -1028,7 +1028,7 @@ export function App() {
       if (event.data.workspace?.episode_id) desk.refresh();
       setMessages(current => current.map(m => m.id === assistantMessageId ? {
         ...m, metadata: { ...m.metadata, workspace: event.data.workspace,
-          answers: event.data.answers, citations: event.data.citations }
+          answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls }
       } : m));
       setStatus(awaitingConfirmation ? "等待工具确认" : "已完成");
       pendingConfirmationConversationRef.current = awaitingConfirmation ? conversationId : null;

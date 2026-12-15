@@ -35,6 +35,7 @@ import type { Citation, Conversation } from "../../types";
 import type { DraftMessage } from "../runtime/runtimeTrace";
 import { CopyButton, MessageContent } from "../chat/MessageContent";
 import { Emblem } from "./Shared";
+import { fetchedSources } from "./fetchedSources";
 import { useAction, useWorkspace } from "./Workspace";
 import {
   freshOptions,
@@ -599,11 +600,12 @@ export function AnswerBody({
   conversation: string | null;
   busy: boolean;
 }) {
-  const { open, resume } = useWorkspace();
+  const { open, resume, spaces } = useWorkspace();
   const action = useAction();
   const meta = message.metadata ?? message.metadata_ ?? {};
   const trace = meta.workspace as WorkspaceTrace | undefined;
   const answers = (meta.answers ?? []) as Answer[];
+  const excerpts = fetchedSources(meta.tool_calls);
   const citations = (meta.citations ?? []) as Citation[];
   const persistent = !busy && !message.id.startsWith("assistant-");
   const branch = (answer_index?: number) =>
@@ -710,6 +712,32 @@ export function AnswerBody({
                 </button>
               )}
             </details>
+          ))}
+        </div>
+      )}
+      {persistent && !!excerpts.length && (
+        <div className="row-actions fetched-sources">
+          {excerpts.map(({ url, content, host }, i) => (
+            <button
+              key={i}
+              className="text-link"
+              type="button"
+              title={url}
+              onClick={() =>
+                open({
+                  type: "add",
+                  mode: "web",
+                  url,
+                  content,
+                  ids:
+                    trace?.options.scope.space_ids.filter((id) => spaces.some((space) => space.id === id)) ??
+                    [],
+                })
+              }
+            >
+              <Globe2 size={15} /> 保存网页内容 · {host}
+              {excerpts.length > 1 ? ` (${i + 1})` : ""}
+            </button>
           ))}
         </div>
       )}
