@@ -43,7 +43,7 @@ def desktop(args):
         from app.desktop_profile import personal_database
 
         home = Path.cwd().parent
-        with personal_database(home, ROOT):
+        with personal_database(home, ROOT, (args.ui_port, args.api_port)):
             serve(args, home)
         return
     home = Path.cwd().parent if args.linked else ROOT

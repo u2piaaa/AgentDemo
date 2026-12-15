@@ -56,10 +56,12 @@ def serve(directory, first=False):
     proc = subprocess.Popen([CHECKS, "--host", app], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     stages = []
+    ready = False
     try:
         for line in proc.stdout:
             step = line.strip().decode("ascii", "replace")
             if step == "READY":
+                ready = True
                 break
             stages.append(step)
         else:
@@ -69,7 +71,9 @@ def serve(directory, first=False):
         yield
     finally:
         proc.stdin.close()  # Simulate losing the launching terminal.
-        require(proc.wait(timeout=90) == 0, "Failed to close the native host")
+        code = proc.wait(timeout=90)
+        if ready:
+            require(code == 0, f"Failed to close the native host ({code})")
 
 
 def api(port, path, token="", data=None, stream=False):
@@ -84,7 +88,7 @@ def api(port, path, token="", data=None, stream=False):
 
 
 @contextmanager
-def test_model(app):
+def test_model(app, port):
     calls = []
 
     class Model(BaseHTTPRequestHandler):
@@ -100,7 +104,8 @@ def test_model(app):
             event = {"choices": [{"delta": {"content": "Local-Cedar-291"}}]}
             self.wfile.write(("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode())
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+    # Deliberately hold the preferred PostgreSQL port across an upgrade and restart.
+    with ThreadingHTTPServer(("127.0.0.1", port), Model) as server:
         command = [CHECKS, "--sandbox-model", app]
         subprocess.run([*command, f"http://127.0.0.1:{server.server_port}/v1"], check=True)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -168,7 +173,9 @@ def test_install(setup, directory, browser=False):
     unexpected.unlink()
     install(setup, root, listening)
     require(digest(personal / "connection.json") == identity, "Upgrade changed data")
-    with test_model(app), serve(root):
+    with test_model(app, pg_port), serve(root):
+        active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
+        require(active != pg_port, "Managed cluster did not use a temporary port")
         session = api(ui, "auth/login", data=account)
         token = session["token"]
         require(api(ui, "conversations", token)[0]["id"] == chat_id, "Upgrade lost history")
@@ -179,10 +186,14 @@ def test_install(setup, directory, browser=False):
             "message": "请问候", "workspace": {"model_ids": [model["id"]], "tools_enabled": False},
         }, stream=True)
         require("Local-Cedar-291" in answer and "event: done" in answer, "Loopback answer missing")
+    require(inactive(active), "Temporary database listener survived shutdown")
+    require(digest(personal / "connection.json") == identity, "Temporary port changed saved credentials")
     install(setup, root, listening, "--uninstall")
     require(not app.exists() and digest(personal / "connection.json") == identity, "Uninstall state")
     install(setup, root, listening)
     with serve(root):
+        restored = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
+        require(restored == pg_port, "Preferred port was not reused")
         login = api(ui, "auth/login", data=account)
         choices = api(ui, "workspace/models", login["token"])["models"]
         require([m["id"] for m in choices] == ["local"], "Model reset or clean environment failed")
@@ -190,7 +201,7 @@ def test_install(setup, directory, browser=False):
         require(len(messages) >= 2 and messages[-1]["role"] == "assistant", "Reinstall lost answers")
     install(setup, root, listening, "--uninstall")
     require(all(inactive(p) for p in (*listening, pg_port)), "Uninstall left a listener")
-    print("New install, isolated auth, MCP, chat, conflict, corruption, upgrade, uninstall and restore passed.")
+    print("New install, isolated auth, MCP, chat, port fallback, corruption, upgrade, uninstall and restore passed.")
 
 
 def main():

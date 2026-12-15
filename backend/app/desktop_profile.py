@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ import subprocess
 
 import asyncpg
 
-from app.desktop_database import StartupError, ensure_database, pg_control, report
+from app.desktop_database import StartupError, pg_control, report
 
 
 @dataclass(frozen=True)
@@ -41,12 +41,65 @@ def write_atomic(path: Path, text: str):
         temp.unlink(missing_ok=True)
 
 
-def free_port() -> int:
-    with socket.socket() as sock:
-        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def available(port: int) -> bool:
+    # Test an exclusive bind. An outbound socket may own this port without listening.
+    # Never send startup traffic or credentials to an unknown process.
+    try:
+        with socket.socket() as sock:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            sock.bind(("127.0.0.1", port))
+            return True
+    except OSError:
+        return False
+
+
+def free_port(excluded=()) -> int:
+    # Do not persist a port from the OS pool allocated to transient outbound connections.
+    for _ in range(32):
+        port = 20000 + secrets.randbelow(25000)
+        if port not in excluded and available(port):
+            return port
+    raise StartupError("PGPORT")
+
+
+def start_private_cluster(pg: Path, cluster: Path, preferred: int, reserved: tuple[int, ...]):
+    data = cluster / "data"
+    state = pg_control(pg, data, "status")
+    if state == 0:
+        # A previous host may have closed before its database, including on a fallback port.
+        try:
+            port = int((data / "postmaster.pid").read_bytes().splitlines()[3])
+        except (OSError, ValueError, IndexError) as exc:
+            raise StartupError("DATABASE") from exc
+        if not 1024 <= port <= 65535 or port in reserved:
+            raise StartupError("PGPORT")
+        return False, port
+    if state != 3:
+        raise StartupError("DATABASE")
+
+    log = cluster / "postgres.log"
+    port = preferred
+    for _ in range(2):
+        if port in reserved or not available(port):
+            port = free_port((*reserved, port))
+        offset = log.stat().st_size if log.exists() else 0
+        result = pg_control(
+            pg, data, "start", "-w", "-t", "35", "-l", str(log),
+            "-o", f"-h 127.0.0.1 -p {port}",
+        )
+        if result == 0:
+            return True, port
+        # There is still a race between releasing our test socket and PostgreSQL binding.
+        # Only retry a confirmed bind failure from this attempt, never a damaged cluster.
+        if pg_control(pg, data, "status") != 3 or not log.is_file():
+            raise StartupError("DATABASE")
+        with log.open("rb") as stream:
+            stream.seek(offset)
+            if b"could not bind IPv4 address" not in stream.read(16384):
+                raise StartupError("DATABASE")
+        reserved = (*reserved, port)
+    raise StartupError("PGPORT")
 
 
 def load_profile(cluster: Path) -> Profile:
@@ -179,7 +232,7 @@ def migrate(root: Path):
 
 
 @contextmanager
-def personal_database(home: Path, root: Path):
+def personal_database(home: Path, root: Path, reserved: tuple[int, ...] = ()):
     pg = root / "runtime/postgres/bin"
     cluster = home / ".local/postgres"
     if not (pg / "initdb.exe").is_file() or not (pg / "pg_ctl.exe").is_file():
@@ -192,14 +245,18 @@ def personal_database(home: Path, root: Path):
     metadata = cluster / "desktop-port"
     if not metadata.exists():
         write_atomic(metadata, str(profile.port))
+    elif metadata.read_bytes().strip() != str(profile.port).encode("ascii"):
+        raise StartupError("PROFILE")
     report("POSTGRES")
-    owned = ensure_database(home, pg, profile.url, required=True)
+    owned, port = start_private_cluster(pg, cluster, profile.port, reserved)
     try:
-        configure(home, root, profile)
+        # A temporary port applies only to this process. Keep the preferred port and secrets intact.
+        current = replace(profile, port=port)
+        configure(home, root, current)
         if not profile.initialized:
             report("MIGRATIONS")
             try:
-                asyncio.run(create_database(profile))
+                asyncio.run(create_database(current))
                 migrate(root)
             except Exception as exc:
                 raise StartupError("SCHEMA") from exc

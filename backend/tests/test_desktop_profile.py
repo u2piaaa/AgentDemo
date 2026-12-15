@@ -100,7 +100,7 @@ def test_first_run_migrates_once_and_only_stops_owned_process(tmp_path, owned, m
 
     monkeypatch.setattr(desktop, "init_cluster", lambda *a: None)
     monkeypatch.setattr(desktop, "configure", lambda *a: None)
-    monkeypatch.setattr(desktop, "ensure_database", lambda *a, **kw: owned)
+    monkeypatch.setattr(desktop, "start_private_cluster", lambda pg, root, port, reserved: (owned, port))
     monkeypatch.setattr(desktop, "pg_control", lambda *a: actions.append(a[2]) or 0)
     monkeypatch.setattr(desktop, "create_database", create_db)
     monkeypatch.setattr(desktop, "migrate", lambda *a: actions.append("migrate"))
@@ -122,3 +122,75 @@ def test_untrusted_password_field_is_rejected(tmp_path):
     file.write_text(json.dumps({**asdict(profile), "password": "'"}))
     with pytest.raises(StartupError, match="PROFILE"):
         desktop.load_profile(tmp_path)
+
+
+def test_port_choice_skips_reserved_and_occupied_sockets(monkeypatch):
+    ports = iter([11, 12, 13])
+    monkeypatch.setattr(desktop.secrets, "randbelow", lambda limit: next(ports))
+    monkeypatch.setattr(desktop, "available", lambda p: p != 20012)
+    assert desktop.free_port((20011,)) == 20013
+    monkeypatch.setattr(desktop.secrets, "randbelow", lambda limit: 12)
+    with pytest.raises(StartupError, match="PGPORT"):
+        desktop.free_port()
+
+
+def test_bound_but_not_listening_is_not_a_free_database_port():
+    with desktop.socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        assert not desktop.available(sock.getsockname()[1])
+
+
+@pytest.mark.parametrize("busy", ["web", "socket", "race"])
+def test_private_db_retries_conflict_only_on_loopback(tmp_path, busy, monkeypatch):
+    calls = []
+
+    def control(pg, data, action, *options):
+        if action == "status":
+            return 3
+        assert action == "start" and "-o" in options
+        calls.append(options[options.index("-o") + 1])
+        if busy == "race" and len(calls) == 1:
+            (tmp_path / "postgres.log").write_bytes(b"could not bind IPv4 address")
+            return 1
+        return 0
+
+    monkeypatch.setattr(desktop, "pg_control", control)
+    monkeypatch.setattr(desktop, "available", lambda port: busy != "socket" or port != 22100)
+    monkeypatch.setattr(desktop, "free_port", lambda excluded: 22111 if 22100 in excluded else 22100)
+    reserved = (22100,) if busy == "web" else ()
+    assert desktop.start_private_cluster(tmp_path, tmp_path, 22100, reserved) == (True, 22111)
+    assert calls[-1] == "-h 127.0.0.1 -p 22111"
+    assert len(calls) == (2 if busy == "race" else 1)
+
+
+def test_old_bind_error_does_not_trigger_retry_after_unrelated_failure(tmp_path, monkeypatch):
+    log = tmp_path / "postgres.log"
+    log.write_bytes(b"could not bind IPv4 address\n")
+    calls = []
+
+    def control(pg, data, action, *options):
+        calls.append(action)
+        if action == "status":
+            return 3
+        with log.open("ab") as f:
+            f.write(b"FATAL: missing control file")
+        return 1
+
+    monkeypatch.setattr(desktop, "pg_control", control)
+    monkeypatch.setattr(desktop, "available", lambda port: True)
+    with pytest.raises(StartupError, match="DATABASE"):
+        desktop.start_private_cluster(tmp_path, tmp_path, 22200, ())
+    assert calls == ["status", "start", "status"]
+
+
+def test_already_running_private_cluster_keeps_ownership_and_actual_port(tmp_path, monkeypatch):
+    monkeypatch.setattr(desktop, "pg_control", lambda *args: 0)
+    data = tmp_path / "data"
+    data.mkdir()
+    pid = data / "postmaster.pid"
+    with pytest.raises(StartupError, match="DATABASE"):
+        desktop.start_private_cluster(tmp_path, tmp_path, 27000, ())
+    pid.write_bytes(b"123\nprofile\n1000000000\n27001\n")
+    assert desktop.start_private_cluster(tmp_path, tmp_path, 27000, ()) == (False, 27001)
+    with pytest.raises(StartupError, match="PGPORT"):
+        desktop.start_private_cluster(tmp_path, tmp_path, 27000, (27001,))
