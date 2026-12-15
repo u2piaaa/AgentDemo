@@ -410,7 +410,7 @@ export function GlobalSearch() {
         {!!items.data?.total && (
           <div className="source-grid">
             {items.data.items.map((item) => (
-              <SourceCard key={item.id} item={item} />
+              <SourceCard key={item.id} item={item} query={q} />
             ))}
           </div>
         )}

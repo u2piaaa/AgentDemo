@@ -494,8 +494,14 @@ async def library_page(
             .order_by(child)
         )
         folders = dict(folder_counts.all())
+    preview = func.left(Doc.library_text, 280)
+    if q.strip():
+        # PostgreSQL counts code points and uses one-based positions. Keep the
+        # original head for title/tag-only hits, and bound reads for long files.
+        position = func.strpos(func.lower(Doc.library_text), q.strip().lower())
+        preview = func.substr(Doc.library_text, func.greatest(1, position - 28), 280)
     query = (
-        select(LibraryItem, Doc, func.left(Doc.library_text, 280), Message.conversation_id)
+        select(LibraryItem, Doc, preview, Message.conversation_id)
         .join(Doc, LibraryItem.id == Doc.item_id)
         .outerjoin(Message, Message.id == LibraryItem.message_id)
         .where(*filters)

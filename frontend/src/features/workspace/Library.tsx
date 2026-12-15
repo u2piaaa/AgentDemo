@@ -28,6 +28,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { workspaceApi } from "../../api";
+import { SearchPreview } from "./DocumentReader";
 import { SpaceTopics, Timeline } from "./SpaceTopics";
 import { FolderPath, ManageSelection, type Facets } from "./LibraryTools";
 import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
@@ -81,10 +82,12 @@ const typeLabels: Record<string, string> = {
 };
 export function SourceCard({
   item,
+  query = "",
   checked,
   select,
 }: {
   item: Item;
+  query?: string;
   checked?: boolean;
   select?: () => void;
 }) {
@@ -97,7 +100,10 @@ export function SourceCard({
           <input type="checkbox" checked={!!checked} onChange={select} aria-label={`选择 ${item.title}`} />
         </label>
       )}
-      <button className="source-open" onClick={() => open({ type: "detail", id: item.id })}>
+      <button
+        className="source-open"
+        onClick={() => open({ type: "detail", id: item.id, query: query.trim() })}
+      >
         <span className="source-heading">
           <span className={`file-icon ${item.kind}`}>
             <Icon size={19} />
@@ -116,7 +122,9 @@ export function SourceCard({
             <span>{item.source_uri.slice(7, item.source_uri.lastIndexOf("/"))}</span>
           </span>
         )}
-        <span className="excerpt">{item.preview}</span>
+        <span className="excerpt">
+          <SearchPreview text={item.preview} query={query} />
+        </span>
         <span className="source-tags">
           {spaces
             .filter((s) => item.space_ids.includes(s.id))
@@ -355,6 +363,7 @@ export function Library({
               <SourceCard
                 key={item.id}
                 item={item}
+                query={query}
                 checked={selected.includes(item.id)}
                 select={() => pick(toggle(selected, item.id))}
               />

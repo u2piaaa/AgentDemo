@@ -188,7 +188,9 @@ async def test_local_attachment_keeps_text_off_the_embedding_service(ws, monkeyp
     endpoint = "http://fixture/api/knowledge/documents/" + uploaded.json()["id"] + "/reindex"
     assert (await c.post(endpoint, params={"embed": False})).status_code == 200
     assert not requests
-    assert (await c.post(url, files={"file": ("bad.pdf", b"invalid")}, data=data)).status_code == 422
+    assert (
+        await c.post(url, files={"file": ("bad.pdf", b"invalid")}, data=data)
+    ).status_code == 422
     assert (await c.post(url, files=file, data={**data, "embed": "true"})).status_code == 200
     assert any("private text" in text for text in requests)
     ws.uid = ws.other
@@ -206,3 +208,17 @@ async def test_identical_pages_keep_distinct_provenance_and_reimport_is_idempote
     assert second["source_uri"] == doc["source_url"]
     doc["source_url"] = "https://user:pw@example.org/private"
     assert (await ws.client.post("items", json=doc)).status_code == 422
+
+
+async def test_literal_search_keeps_the_matching_passage_in_the_bounded_preview(ws):
+    c = ws.client
+    start = "😺" * 400
+    middle = "found %_Q1" + "!" * 800
+    for name, text in (("alpha", start + middle), ("beta", "found abQ1")):
+        await c.post("items", json={"title": name, "content": text})
+    results = (await c.get("items", params={"q": " %_q1 "})).json()
+    assert results["total"] == 1
+    snippet = results["items"][0]["preview"]
+    assert len(snippet) == 280 and "found %_Q1" in snippet
+    title_hit = (await c.get("items", params={"q": "alpha"})).json()
+    assert title_hit["items"][0]["preview"] == start[:280]

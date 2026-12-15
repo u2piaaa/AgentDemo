@@ -123,3 +123,16 @@
 .clip-preview p { white-space:pre-wrap; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
 .clip-preview small { font-size:12px; color:var(--text-muted); }
 .work-form label > select { min-width:0; width:100%; text-overflow:ellipsis; }
+
+.document-reader { min-width:0; }
+.reader-controls { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-bottom:10px; }
+.reader-controls .work-search { margin-right:6px; min-width:100px; }
+.reader-controls .text-link { margin-left:6px; }
+.reader-controls small { font-variant-numeric:tabular-nums; margin-inline:4px; }
+.excerpt mark { background:#ffe29a; color:#322914; }
+@media(max-width:650px){
+ .reader-controls .work-search { flex-basis:100%; margin-right:0; }
+ .reader-controls button { min-height:44px; }
+ .reader-controls .icon-button { min-width:44px; }
+ .reader-controls .text-link { margin-left:auto; }
+}

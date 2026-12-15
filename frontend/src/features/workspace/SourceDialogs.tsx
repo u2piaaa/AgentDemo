@@ -28,6 +28,7 @@ import {
   type ItemDetail,
   type Sheet,
 } from "./types";
+import { DocumentReader } from "./DocumentReader";
 import { Modal, SpaceChecks, Status, downloadText } from "./Shared";
 
 const accepted =
@@ -565,6 +566,7 @@ export function BookmarkSource({ sheet }: { sheet: Extract<Sheet, { type: "bookm
 export function SourceDetail({ sheet }: { sheet: DetailSheet }) {
   const { open, revision } = useWorkspace();
   const [version, setVersion] = useState(sheet.version);
+  const [query, setQuery] = useState(sheet.query ?? "");
   const [busy, setBusy] = useState(false);
   const { data, loading, error } = useResource<ItemDetail>(
     `items/${sheet.id}${version ? "?version=" + version : ""}`,
@@ -579,6 +581,8 @@ export function SourceDetail({ sheet }: { sheet: DetailSheet }) {
           sheet={sheet}
           detail={data}
           select={setVersion}
+          query={query}
+          setQuery={setQuery}
           lock={setBusy}
         />
       )}
@@ -590,10 +594,14 @@ function SourceEditor({
   detail,
   sheet,
   select,
+  query,
+  setQuery,
   lock,
 }: {
   detail: ItemDetail;
   sheet: DetailSheet;
+  query: string;
+  setQuery: (query: string) => void;
   select: (n?: number) => void;
   lock: (busy: boolean) => void;
 }) {
@@ -607,12 +615,6 @@ function SourceEditor({
   const [embed, setEmbed] = useState(false);
   const [mode, setMode] = useState<"read" | "edit" | "delete" | "version" | "index">("read");
   const action = useAction();
-  const mark = useRef<HTMLElement>(null);
-  const locate = sheet.start != null && sheet.end != null && version === sheet.version;
-  const chars = locate ? Array.from(content) : [];
-  useEffect(() => {
-    if (locate) mark.current?.scrollIntoView?.({ block: "center" });
-  }, [locate]);
   const base = "items/" + item.id;
   function run(work: () => Promise<void>) {
     void action.run(async () => {
@@ -660,7 +662,7 @@ function SourceEditor({
       }}
     >
       <div className="detail-title">
-        <h3>{item.title}</h3>
+        <h3>{versions.find((v) => v.version === version)?.title ?? item.title}</h3>
         {mode === "read" && (
           <select aria-label="查阅版本" value={version} onChange={(e) => select(Number(e.target.value))}>
             {versions.map((v) => (
@@ -753,17 +755,7 @@ function SourceEditor({
                   ))
               : "未分配"}
           </div>
-          <pre className="document-text">
-            {locate ? (
-              <>
-                {chars.slice(0, sheet.start).join("")}
-                <mark ref={mark}>{chars.slice(sheet.start, sheet.end).join("")}</mark>
-                {chars.slice(sheet.end).join("")}
-              </>
-            ) : (
-              content
-            )}
-          </pre>
+          <DocumentReader sheet={sheet} version={version} query={query} update={setQuery} text={content} />
           <div className="dialog-actions split">
             <button
               type="button"
@@ -776,7 +768,15 @@ function SourceEditor({
             <button
               type="button"
               className="secondary-action"
-              onClick={() => downloadText(item.title + ".v" + version + ".txt", content)}
+              onClick={() =>
+                downloadText(
+                  (versions.find((v) => v.version === version)?.title ?? item.title) +
+                    ".v" +
+                    version +
+                    ".txt",
+                  content,
+                )
+              }
             >
               <Download size={16} />
               导出
