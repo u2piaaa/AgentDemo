@@ -5,6 +5,8 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Clock3,
+  LayoutGrid,
   CirclePlus,
   FilePlus2,
   Files,
@@ -26,6 +28,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { workspaceApi } from "../../api";
+import { SpaceTopics, Timeline } from "./SpaceTopics";
 import { FolderPath, ManageSelection, type Facets } from "./LibraryTools";
 import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
 import { useAction, useResource, useWorkspace } from "./Workspace";
@@ -399,7 +402,8 @@ export function Library({
 
 function Overview({ space, filter }: { space: Space; filter: (query: string) => void }) {
   const { revision, open } = useWorkspace();
-  const { data, error, loading } = useResource<Paged<Item>>(`items?space_id=${space.id}&limit=12`, revision);
+  const [timeline, setTimeline] = useState(false);
+  const { data, error, loading } = useResource<Paged<Item>>(`items?space_id=${space.id}&limit=60`, revision);
   const tags = new Map<string, number>();
   data?.items.flatMap((item) => item.tags).forEach((tag) => tags.set(tag, (tags.get(tag) ?? 0) + 1));
   return (
@@ -444,18 +448,38 @@ function Overview({ space, filter }: { space: Space; filter: (query: string) => 
             ))}
         </div>
       )}
+      {data && <SpaceTopics items={data.items} space={space} filter={filter} />}
       <div className="section-heading">
         <h3>最近更新</h3>
+        {!!data?.total && (
+          <button className="text-link timeline-toggle" onClick={() => setTimeline(!timeline)}>
+            {timeline ? (
+              <>
+                <LayoutGrid size={16} />
+                卡片视图
+              </>
+            ) : (
+              <>
+                <Clock3 size={16} />
+                时间线
+              </>
+            )}
+          </button>
+        )}
         <SourceActions ids={[space.id]} />
       </div>
       <Status loading={loading} error={error} />
       {data &&
         (data.total ? (
-          <div className="source-grid">
-            {data.items.map((item) => (
-              <SourceCard item={item} key={item.id} />
-            ))}
-          </div>
+          timeline ? (
+            <Timeline items={data.items} />
+          ) : (
+            <div className="source-grid">
+              {data.items.slice(0, 12).map((item) => (
+                <SourceCard item={item} key={item.id} />
+              ))}
+            </div>
+          )
         ) : (
           <Empty title="往这个空间添加第一份资料" icon={FolderOpen}>
             <p>也可以在资料库中选择已有内容，加入这个空间。</p>
@@ -468,6 +492,11 @@ function Overview({ space, filter }: { space: Space; filter: (query: string) => 
             </button>
           </Empty>
         ))}
+      {data && data.total > (timeline ? 60 : 12) && (
+        <button className="text-link more-sources" onClick={() => filter("")}>
+          查看全部 {data.total} 项 <ArrowRight size={15} />
+        </button>
+      )}
     </>
   );
 }

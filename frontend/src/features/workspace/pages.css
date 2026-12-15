@@ -257,3 +257,28 @@
 .transfer-preview ul { max-height:220px; overflow:auto; padding-left:1.5em; margin:3px 0; }
 .transfer-preview .transfer-options { margin-top:12px; }
 @media(max-width:650px){ .transfer-options button, .transfer-options select, .transfer-preview summary { min-height:44px; } }
+
+.space-topics { margin-top:26px; }
+.space-topics > div:first-child, .topic-cloud { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.topic-cloud { margin-top:13px; gap:9px; }
+.topic-cloud button { display:flex; align-items:center; gap:8px; border:1px solid transparent; border-radius:10px; color:var(--ink); background:var(--wash); font-weight:500; font-size:14px; padding:5px 13px; min-height:37px; }
+.topic-cloud button:hover { border-color:var(--ink); }
+.topic-cloud button[data-weight="1"] { font-size:16px; }
+.topic-cloud button[data-weight="2"] { font-size:18px; }
+.topic-cloud button[data-weight="3"] { font-size:20px; font-weight:600; }
+.topic-cloud button span { font-size:12px; font-weight:500; }
+.space-timeline h4 { font-size:13px; color:var(--text-muted); margin:16px 0 6px; font-weight:500; }
+.space-timeline section { margin-bottom:22px; }
+.space-timeline button { display:grid; align-items:center; gap:14px; grid-template-columns:auto auto minmax(0,1fr) auto auto; background:transparent; text-align:left; padding:12px; width:100%; border:0; border-bottom:1px solid var(--line); }
+.space-timeline button:hover { background:var(--surface-soft); }
+.space-timeline time, .space-timeline button > span > span { font-size:13px; color:var(--text-muted); }
+.space-timeline button > span > * { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.space-timeline svg { color:var(--primary); }
+.more-sources { margin:18px auto 0; }
+@media(max-width:650px){
+ .timeline-toggle, .topic-cloud button, .more-sources { min-height:44px; }
+ .space-timeline button { gap:8px; padding-inline:0; }
+ .topic-cloud { gap:6px; }
+ .topic-cloud button { padding-inline:10px; }
+ .section-heading:has(.timeline-toggle) h3 { flex-basis:55%; }
+}
