@@ -121,6 +121,7 @@ async def require_session_token(
 
 
 async def get_current_user(
+    request: Request,
     token: Annotated[str, Depends(require_session_token)],
     session: AsyncSession = Depends(get_session),
 ) -> User:
@@ -135,7 +136,9 @@ async def get_current_user(
     if row is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     user, user_session = row
-    if user_session.last_seen_at < now - timedelta(seconds=60):
+    request.state.workspace_actor = user.id
+    passive = request.url.path == "/api/workspace/changes"
+    if not passive and user_session.last_seen_at < now - timedelta(seconds=60):
         # Conditional write cannot resurrect a session concurrently revoked by logout.
         await session.execute(update(UserSession).where(
             UserSession.id == user_session.id, UserSession.revoked_at.is_(None),

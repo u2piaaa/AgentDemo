@@ -196,3 +196,43 @@ async def test_current_schema_readiness_uses_real_database(auth_app):
     client, _, _, _ = auth_app
     response = await client.get("/api/health/ready")
     assert response.status_code == 200 and response.json()["schema"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_workspace_changes_are_scoped_to_the_signed_in_owner_and_other_views(auth_app):
+    client, sessions, credentials, _ = auth_app
+    url = "/api/workspace/changes"
+    assert (await client.get(url)).status_code == 401
+    data = credentials()
+    first = await client.post("/api/auth/register", json=data)
+    second = await client.post("/api/auth/login", json=data)
+    other = await client.post("/api/auth/register", json=credentials("_other"))
+    left = {**bearer(first), "x-agentdemo-view": uuid4().hex}
+    right = {**bearer(second), "x-agentdemo-view": uuid4().hex}
+    stranger = {**bearer(other), "x-agentdemo-view": uuid4().hex}
+
+    async def check(headers, after=None):
+        r = await client.get(url, headers=headers, params={"after": after} if after else {})
+        assert r.status_code == 200 and "no-store" in r.headers["cache-control"]
+        assert set(r.json()) == {"cursor", "chats", "library"}
+        return r.json()
+
+    start = (await check(right))["cursor"]
+    unrelated = await check(stranger)
+    r = await client.post("/api/conversations", json={"title": ""}, headers=left)
+    assert r.status_code == 422 and (await check(right, start))["cursor"] == start
+    r = await client.post("/api/conversations", json={"title": "Private history"}, headers=left)
+    assert r.status_code == 200
+    changed = await check(right, start)
+    assert changed["chats"] and not changed["library"] and changed["cursor"] != start
+    assert not (await check(left, start))["chats"]
+    assert await check(stranger, unrelated["cursor"]) == unrelated
+    async with sessions() as db:
+        old = datetime.now(UTC) - timedelta(minutes=5)
+        key = hash_session_token(second.json()["token"])
+        await db.execute(update(UserSession).where(UserSession.token_hash == key).values(last_seen_at=old))
+        await db.commit()
+        assert not (await check(right, changed["cursor"]))["chats"]
+        assert await db.scalar(select(UserSession.last_seen_at).where(UserSession.token_hash == key)) == old
+    await client.post("/api/auth/logout", headers=right)
+    assert (await client.get(url, headers=right)).status_code == 401

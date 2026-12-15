@@ -4,13 +4,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.api.routes.auth import CurrentUser
 from app.core.config import get_settings
+from app.services.workspace_changes import view_id
 from app.services.workspace_turn import model_catalog, resolve_turn
 from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspacePreset
@@ -43,6 +44,15 @@ from app.workspace_schemas import (
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 DB = Annotated[AsyncSession, Depends(get_session)]
+
+
+@router.get("/changes")
+async def changes(
+    user: CurrentUser, request: Request, response: Response,
+    after: Annotated[str | None, Query(pattern="^[a-f0-9]{32}$")] = None,
+):
+    response.headers["Cache-Control"] = "no-store"
+    return request.app.state.changes.check(user.id, view_id(request.headers), after)
 
 
 @router.get("/models")
