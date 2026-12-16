@@ -13,7 +13,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
 from app.workspace_schemas import MemoryScope
-from app.services import local_encoder
+from app.services import local_encoder, memory_query
 from app.services.model_gateway import ModelGateway
 from app.services.retrieval_reranker import RetrievalReranker, diverse_indices
 
@@ -54,6 +54,10 @@ LATIN_KEYWORD_STOP_TERMS = {
     "with",
     "would",
 }
+# Context words remain searchable on their own and inside precise phrases.
+# As a single isolated bigram they can otherwise give an unrelated document
+# a second vote in fusion simply for mentioning a company or project.
+CONTEXT_NOUNS = {"公司", "项目", "当前", "之前", "现在", "资料", "文档", "内容", "本次", "记录", "有关"}
 CJK_KEYWORD_STOP_TERMS = {
     "一下",
     "什么",
@@ -366,13 +370,55 @@ class RagService:
             margin = self._vector_score(rows[0][2]) - self._vector_score(rows[1][2])
             if margin >= 0.035:
                 threshold = 0.42
-        hits = []
+        hits, ids = [], []
+        # Borderline paraphrases require a second signal from the actual
+        # passage. Only the single best scoped passage can qualify this way.
+        if threshold <= 0.47 and len(rows) >= 4:
+            best = rows[0]
+            score = self._vector_score(best[2])
+            if 0.38 <= score < threshold and memory_query.grounded_concept(
+                memory_query.intents(query), best[0].content,
+            ):
+                return [self._citation(best[0], best[1], score, "local_vector")]
         for chunk, document, raw in rows:
             score = self._vector_score(raw)
             # Avoid padding narrow matches with unrelated passages.
             if score >= threshold and (not hits or score >= hits[0].score - 0.12):
                 hits.append(self._citation(chunk, document, score, "local_vector"))
+                ids.append(chunk.id)
+        if (len(hits) >= 2 and hits[0].score - hits[1].score <= 0.035
+                and len(query) <= 160 and re.search(r"[\u3400-\u9fff]{2}", query)
+                and not IDENTIFIER.search(query)):
+            # BGE's asymmetric query prefix gives a complementary ranking for
+            # nearly tied passages. This can only reorder accepted candidates.
+            prompted = await local_encoder.one("为这个句子生成表示以用于检索相关文章：" + query)
+            if prompted:
+                return await self._local_tiebreak(hits, ids, prompted, conversation_id)
         return hits
+
+    async def _local_tiebreak(
+        self, hits: list[Citation], ids: list[UUID], vector: list[float],
+        conversation_id: UUID | None,
+    ) -> list[Citation]:
+        # Keep embeddings deferred and score the small shortlist in PostgreSQL.
+        statement = (
+            select(KnowledgeChunk.id, KnowledgeChunk.local_embedding.cosine_distance(vector))
+            .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+            .where(KnowledgeChunk.id.in_(ids), KnowledgeChunk.local_embedding.is_not(None))
+        )
+        rows = await self.session.execute(self._scope_statement(statement, conversation_id, True))
+        scores = {key: self._vector_score(raw) for key, raw in rows}
+        reranked = []
+        for hit, key in zip(hits, ids, strict=True):
+            if key not in scores:
+                continue
+            alternate = scores[key]
+            reranked.append(replace(
+                hit, score=(hit.score + alternate) / 2,
+                evidence={**(hit.evidence or {}), "local_raw_score": hit.score,
+                          "local_prompted_score": alternate},
+            ))
+        return sorted(reranked, key=lambda hit: -hit.score)
 
     async def _search_by_vector(
         self,
@@ -425,6 +471,8 @@ class RagService:
         include_global: bool = True,
     ) -> list[Citation]:
         keywords = self._keyword_terms(query)
+        if self.scope and self.scope.mode in {"spaces", "universal"} and len(keywords) >= 4:
+            keywords = [term for term in keywords if term not in CONTEXT_NOUNS] or keywords
         if not keywords:
             return []
         matches = [

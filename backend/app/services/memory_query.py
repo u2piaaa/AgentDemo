@@ -54,6 +54,22 @@ NOISE = {
 }
 
 
+# Only inspect concepts in an existing candidate. No possible answers or
+# product names are injected into the query or sent to a provider.
+_EVIDENCE = {
+    "owner": r"负责|主管|牵头|主导|接手|跟进|归属|主持",
+    "contact": r"对接|联系|联络|接洽",
+    "budget": r"(?:[\d.]+|[一二三四五六七八九十百千两]+)\s*(?:元|万|亿|圆|块)|[¥￥$]\s*\d+",
+    "database": r"数据库|数据存储|存储引擎|\b(?:[a-z]*sql(?:ite)?\d*|[a-z]+db|redis|oracle)\b",
+    "place": r"集合[地处点]|集结[地处点]|会合[地处点]|见面地点|碰头[地处点]|集合在|约在",
+}
+_EVIDENCE_RE = {k: re.compile(v, re.I | re.ASCII) for k, v in _EVIDENCE.items()}
+
+
+def grounded_concept(keys: set[str], content: str) -> bool:
+    return any(pattern.search(content) for key, pattern in _EVIDENCE_RE.items() if key in keys)
+
+
 def intents(text: str) -> set[str]:
     keys = {key for key, pattern in _INTENTS.items() if re.search(pattern, text, re.I)}
     # A delivery *code* or release checklist is not a request for a date.
@@ -61,6 +77,10 @@ def intents(text: str) -> set[str]:
         r"(?:验收|交付|发布|上线)(?:的)?(?:口令|口号|编号|代码|密码|清单|资料|报告|标准|条件|说明|流程|步骤|内容|文档|版本|故障)",
         text,
     ):
+        keys.difference_update({"launch", "delivery", "deadline"})
+    if re.search(
+        r"怎么|如何|为什么|怎样|异常|回滚|故障|报错|失败|原因|修复|撤销|取消", text
+    ) and not re.search(r"时间|日期|几[月日号]|哪[天日]|何时|什么时候", text):
         keys.difference_update({"launch", "delivery", "deadline"})
     if "contact" in keys:
         keys.add("owner")
@@ -107,7 +127,7 @@ _PREFIX = re.compile(
     r"之前的?|现在的?|最初的?|原来的?|一开始的?|以前的?|最新的?|看看|查询|查一下|回忆一下|回忆|"
     r"(?:根据|对照|参考)(?:之前|以前|给出|现有|本次|上次|我提供)?的?(?:文档|资料|记录|内容)|"
     r"(?:给出|列出|提供|总结|梳理|整理|查看|查看下|介绍|说明|找出|查找|检索|展示|看看)(?:一下)?|"
-    r"谁是|谁负责|谁在负责|那(?!个)|对比一下|对比|比较一下|比较|把|我们的|我的|我自己的)"
+    r"谁是|谁负责|谁在负责|那(?!个)|对比一下|对比|比较一下|比较|把|我们(?:在用|用|使用)?的?|我(?:用|使用)?的|我自己的)"
 )
 # Require a specific project field before interpreting an unmarked prefix as
 # a name. A broad Chinese noun phrase in a document search isn't a project.
@@ -184,7 +204,17 @@ def project_names(query: str) -> set[str]:
         match = _FIELD.search(clean)
         if not match:
             return set()
-        focus = clean[: match.start()].strip(" 的《》“”「」")
+        prefix = clean[: match.start()]
+        # A price question can describe an action rather than a proper noun.
+        if match[0] in {"多少钱", "能花"} and not prefix.endswith("的") and len(prefix) > 4:
+            return set()
+        focus = prefix.strip(" 的《》“”「」")
+        # Strip attribute modifiers only when the project is unmarked.
+        focus = re.sub(
+            r"(?<=..)(?:的)?(?:人员|人力|人事|运营|产品|开发|市场|研发|设计|采购|测试|部门|技术|年度|每月|客户|总|选用|用什么|使用什么|用的是|采用什么|使用|采用|用)$",
+            "",
+            focus,
+        ).rstrip("的")
         for _ in range(6):
             focus = _MODIFIERS.sub("", focus)
     names = set()
@@ -250,9 +280,7 @@ def attribute_matches(keys: set[str], text: str) -> bool:
     fields = keys & _FIELDS_WITH_EVIDENCE
     if not fields:
         return True
-    if "budget" in fields and re.search(r"\d+(?:\.\d+)?\s*(?:元|万|亿|圆|块)|[¥￥$]\s*\d+", text):
-        return True
-    if "owner" in fields and re.search(r"负责|主管|牵头|主导|接手|跟进", text):
+    if grounded_concept(fields, text):
         return True
     if fields.issubset({"launch", "delivery", "deadline"}):
         if not re.search(
