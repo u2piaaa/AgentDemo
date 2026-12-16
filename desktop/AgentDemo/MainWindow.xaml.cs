@@ -219,7 +219,7 @@ namespace AgentDemo
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsBuiltInErrorPageEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = false;
-            core.Settings.UserAgent += " AgentDemoDesktop/1.3";
+            core.Settings.UserAgent += " AgentDemoDesktop/" + typeof(MainWindow).Assembly.GetName().Version.ToString(3);
             core.NavigationStarting += (_, e) => {
                 if (!ready || !config.LocalPage(e.Uri)) e.Cancel = true;
             };

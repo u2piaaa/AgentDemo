@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright-core";
+import app from "../package.json" with { type: "json" };
 
 const [, , origin, temp] = process.argv;
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -33,7 +34,7 @@ const file = (name, content, mimeType = "text/plain") => ({
 async function open(mobile = false, desktopShell = false) {
   const ctx = await browser.newContext({
     locale: "zh-CN",
-    ...(desktopShell ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.0" } : {}),
+    ...(desktopShell ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/" + app.version } : {}),
     viewport: mobile ? { width: 375, height: 812 } : { width: 1366, height: 858 },
     colorScheme: mobile ? "dark" : "light",
   });

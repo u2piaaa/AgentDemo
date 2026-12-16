@@ -12,6 +12,7 @@ import socket
 import subprocess
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -200,6 +201,15 @@ def test_model(app, port):
                 content = json.dumps({"results": [
                     {"index": i, "relevance_score": 1 / (1 + i)} for i in range(len(body["documents"]))
                 ]})
+            elif body.get("tools"):
+                names = [entry["function"]["name"] for entry in body["tools"]]
+                require("list_dir" in names and not body["stream"], "Missing local tool offer")
+                content = json.dumps({"choices": [{
+                    "message": {"role": "assistant", "content": "", "tool_calls": [{
+                        "type": "function", "id": "read_directory",
+                        "function": {"name": "list_dir", "arguments": json.dumps({"path": "plugins"})},
+                    }]}, "finish_reason": "tool_calls",
+                }]})
             else:
                 kind = "text/event-stream"
                 event = {"choices": [{"delta": {"content": "Local-Cedar-291"}}]}
@@ -224,6 +234,7 @@ def test_model(app, port):
                 *[expected("/vector/embeddings", "Embedding")] * 3,
                 expected("/rerank", "Rerank"),
                 expected("/main/chat/completions", "Primary"),
+                *[expected("/main/chat/completions", "Primary")] * 2,  # proposal, then answer
             ], "Incorrect model service route, credential or call count")
             print("PASS five independent service roles, explicit semantic index and reranking.")
         finally:
@@ -253,6 +264,53 @@ def test_services(ui, token):
     }, stream=True)
     require("Local-Cedar-291" in answer and "event: done" in answer and "test-" not in answer,
             "Semantic answer or model isolation failed")
+
+
+def done_event(stream):
+    for part in stream.replace("\r\n", "\n").split("\n\n"):
+        if "event: done\n" in part:
+            return json.loads(part.split("data: ", 1)[1])
+    raise ValueError("Tool workflow ended without a completion event")
+
+
+def await_tool(port, token):
+    prompt = "使用目录工具查看已安装的插件"
+    stream = api(port, "conversations/chat/stream", token, {
+        "message": prompt, "workspace": {
+            "model_ids": ["default"], "agent_mode": True, "tools_enabled": True, "agent_steps": 1,
+        },
+    }, stream=True)
+    saved = done_event(stream)
+    call, = saved["tool_calls"]
+    require(call["tool_name"] == "list_dir" and call["arguments"] == {"path": "plugins"},
+            "Unexpected proposal")
+    require(call["result"]["approval_required"] and saved["agent_run"]["stage"] == "approval"
+            and not saved["agent_run"]["completed"] and "event: token" not in stream, "Premature action")
+    return {
+        "approval_id": call["approval_id"], "conversation_id": saved["conversation_id"],
+        "tool_name": call["tool_name"], "arguments": call["arguments"], "message": prompt,
+    }
+
+
+def resume_tool(port, token, request):
+    messages = api(port, "conversations/" + request["conversation_id"] + "/messages", token)
+    require(messages[-1]["id"] == request["approval_id"], "Restart lost pending approval")
+    require("dispatch_signature" not in str(messages), "Private approval state exposed")
+    route = "conversations/chat/confirm/stream"
+    stream = api(port, route, token, request, stream=True)
+    saved = done_event(stream)
+    call, = saved["tool_calls"]
+    require(call["result"]["status"] == "success" and "web_search" in str(call["result"]["output"])
+            and call["confirmed_approval_id"] == request["approval_id"], "Plugin execution failed")
+    require(saved["agent_run"]["completed"] == 1 and saved["agent_run"]["stop_code"] == "step_limit"
+            and "Local-Cedar-291" in stream, "Tool budget was not restored")
+    try:
+        api(port, route, token, request, stream=True)
+    except HTTPError as error:
+        require(error.code == 409, "Expected a spent approval")
+    else:
+        raise ValueError("An approval was accepted twice")
+    print("PASS approved plugin read after host and database restart, duplicate rejected.", flush=True)
 
 
 def test_install(setup, directory, browser=False):
@@ -312,21 +370,28 @@ def test_install(setup, directory, browser=False):
     unexpected.unlink()
     install(setup, root, listening)
     require(digest(personal / "connection.json") == identity, "Upgrade changed data")
-    with test_model(app, pg_port), serve(root):
-        active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
-        require(active != pg_port, "Managed cluster did not use a temporary port")
-        check_browser("upgrade")
-        session = api(ui, "auth/login", data=account)
-        token = session["token"]
-        require(api(ui, "conversations", token)[0]["id"] == chat_id, "Upgrade lost history")
-        choices = api(ui, "workspace/models", token)["models"]
-        model = next(item for item in choices if item["name"] == "OfflineFixture")
-        require(model["provider"] == "loopback", "Unexpected model provider")
-        answer = api(ui, "conversations/chat/stream", token, {
-            "message": "请问候", "workspace": {"model_ids": [model["id"]], "tools_enabled": False},
-        }, stream=True)
-        require("Local-Cedar-291" in answer and "event: done" in answer, "Loopback answer missing")
-        test_services(ui, token)
+    with test_model(app, pg_port):
+        with serve(root):
+            active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
+            require(active != pg_port, "Managed cluster did not use a temporary port")
+            check_browser("upgrade")
+            session = api(ui, "auth/login", data=account)
+            token = session["token"]
+            require(api(ui, "conversations", token)[0]["id"] == chat_id, "Upgrade lost history")
+            choices = api(ui, "workspace/models", token)["models"]
+            model = next(item for item in choices if item["name"] == "OfflineFixture")
+            require(model["provider"] == "loopback", "Unexpected model provider")
+            answer = api(ui, "conversations/chat/stream", token, {
+                "message": "请问候", "workspace": {"model_ids": [model["id"]], "tools_enabled": False},
+            }, stream=True)
+            require("Local-Cedar-291" in answer and "event: done" in answer, "Loopback answer missing")
+            test_services(ui, token)
+            pending = await_tool(ui, token)
+        require(inactive(active), "Temporary database listener survived shutdown")
+        with serve(root):
+            active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
+            other = api(api_port, "auth/login", data=account)
+            resume_tool(api_port, other["token"], pending)
     require(inactive(active), "Temporary database listener survived shutdown")
     require(digest(personal / "connection.json") == identity, "Temporary port changed saved credentials")
     install(setup, root, listening, "--uninstall")

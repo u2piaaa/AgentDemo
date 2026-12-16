@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
+import app from "../package.json" with { type: "json" };
 import { AxeBuilder } from "@axe-core/playwright";
 import { draftGraph, knowledge } from "./knowledge.mjs";
 
@@ -21,7 +22,7 @@ async function view(desktop) {
   const context = await browser.newContext({
     locale: "zh-CN",
     viewport: { width: 1270, height: 810 },
-    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.3" } : {}),
+    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/" + app.version } : {}),
   });
   const page = await context.newPage();
   page.setDefaultTimeout(14000);
