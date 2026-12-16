@@ -12,6 +12,7 @@ const browser = await chromium.launch(
   process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
 );
 const errors = [];
+const realPlanner = process.env.AGENTDEMO_QA_REAL_PLANNER === "1";
 const evidenceDir = process.env.AGENTDEMO_QA_REPORT_DIR;
 async function capture(page, name) {
   if (!evidenceDir) return;
@@ -82,8 +83,8 @@ async function open(mobile = false, desktopShell = false) {
   await b("注册").click();
   await credentials();
   await b("创建账户").click();
-  await b(/选择模型，Orchid/).waitFor();
-  if (!mobile) {
+  await b(realPlanner ? /选择模型，/ : /选择模型，Orchid/).waitFor();
+  if (!mobile && !realPlanner) {
     await b("退出登录").click();
     await credentials();
     await b("进入工作区").click();
@@ -367,6 +368,10 @@ async function pairedViews() {
   assert.match(await primary.locator("pre").innerText(), /"protocol":"responses","endpoint_mode":"full","auth":"api-key"/);
   const webSearch = rows.nth(6);
   await webSearch.locator("select").first().selectOption("searxng");
+  await webSearch.getByLabel("原文页数上限").selectOption("2");
+  assert.match(await webSearch.locator("pre").innerText(), /WEB_SEARCH_FETCH_MAX_PAGES=2/);
+  assert.match(await webSearch.innerText(), /排除 1 个域名/);
+  assert.doesNotMatch(await webSearch.innerText(), /blocked\.example\.org/);
   await webSearch.locator('input[type=checkbox]').last().uncheck();
   assert.match(await webSearch.locator("pre").innerText(), /WEB_SEARCH_PROVIDER=searxng/);
   assert.match(await webSearch.locator("pre").innerText(), /WEB_SEARCH_FETCH_RESULTS=false/);
@@ -376,6 +381,69 @@ async function pairedViews() {
   await second.close();
   await ctx.close();
   console.log("PASS independent sessions, exact chat, cross-view updates, drafts, approvals, library and logout");
+}
+
+async function webRun() {
+  const { page, ctx, b, q, send, scan } = await open();
+  const pending = q(".tool-step.blocked").filter({has:b("确认执行")});
+  await send("请联网搜索星云系统的最新发布说明，标明来源。");
+  await b("确认执行").waitFor();
+  assert.deepEqual(readLines("searched.txt"), []);
+  assert.match(await pending.innerText(), /web_search/);
+  assert.equal(await b("用已有内容回答").count(), 0);
+  await b("确认执行").click();
+  await b("用已有内容回答").waitFor();
+  assert.deepEqual(readLines("searched.txt"), ["query"]);
+  assert.deepEqual(readLines("web-reads.txt"), []);
+  assert.match(await pending.innerText(), /docs\.example\.org\/Release/);
+  await b("确认执行").click();
+  await pending.getByText(/news\.example\.net/).waitFor();
+  assert.deepEqual(readLines("web-reads.txt"), ["read"]);
+  await page.reload();
+  await b("用已有内容回答").waitFor();
+  await scan("Resume page evidence");
+  await capture(page, "search-pending");
+  await b("用已有内容回答").click();
+  await q(".web-evidence").waitFor();
+  await b("发送消息").waitFor();
+  await page.reload();
+  await b(/查看网页来源 W1/).first().waitFor();
+  assert.equal(await q(".message.assistant").count(), 1);
+  assert.match(await q(".markdown-body").innerText(), /30 天/);
+  assert.equal(await q(".web-source").count(), 3);
+  assert.equal(await q(".web-status.read").count(), 1);
+  assert.equal(await q(".web-status.snippet").count(), 2);
+  assert.doesNotMatch(await q(".message-list").innerText(), /隐藏的结果|重复索引/);
+  await b(/查看网页来源 W1/).first().click();
+  const source = q(".web-source[open]");
+  assert.match(await source.innerText(), /离线缓存最长 30 天/);
+  assert.equal(await source.locator("a").getAttribute("href"), "https://docs.example.org/Release");
+  assert.equal(await b("保存网页内容").count(), 1);
+  await scan("Grounded web evidence");
+  await page.setViewportSize({width:1366, height:1090});
+  await q(".message-list").evaluate(node => { node.scrollTop = 0; });
+  await capture(page, "search-result");
+  await page.setViewportSize({width:320, height:700});
+  await b(/查看网页来源 W2/).click();
+  await q(".web-source[data-source=W2][open]").waitFor();
+  await scan("Web evidence at 320px");
+  await q("#chat-input").fill("这是一篇多行草稿\n".repeat(5));
+  await q(".message-list").evaluate(node => { node.scrollTop = 0; });
+  const jump = await q(".jump-latest").boundingBox();
+  const input = await q(".composer-input-shell").boundingBox();
+  const reading = await q(".message-list").boundingBox();
+  assert(jump && jump.y + jump.height <= input.y, "jump button overlaps input");
+  assert(reading.y + reading.height <= jump.y + 1, "jump button overlaps the reading area");
+  await b("回到底部").click();
+  await q(".jump-latest").waitFor({state:"detached"});
+  assert(await q(".message-list").evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 3));
+  await q("#chat-input").fill("");
+  await q(".web-source[data-source=W2]").evaluate(node => node.scrollIntoView({block: "center"}));
+  await capture(page, "search-phone");
+  assert.deepEqual(readLines("searched.txt"), ["query"]);
+  assert.deepEqual(readLines("web-reads.txt"), ["read"]);
+  await ctx.close();
+  console.log("PASS HTTP search, source grouping, approval before requests, exact URL, skip remaining and inspect citations");
 }
 
 async function guidedRun() {
@@ -416,7 +484,7 @@ async function guidedRun() {
   assert.deepEqual(readLines("meeting.txt"), ["room", "people"]);
   await page.reload();
   await page.getByText("已执行 2 步", {exact:true}).waitFor();
-  await page.setViewportSize({ width: 1366, height: 858 });
+  await page.setViewportSize({ width: 1366, height: 1080 });
   await q(".message.assistant").last().locator("summary").first().click();
   await q(".message.assistant").last().getByText("16 人", {exact:true}).waitFor();
   assert.equal(await q(".message.assistant").count(), 1);
@@ -474,11 +542,69 @@ async function mobile() {
   console.log("PASS dark mobile approval, refresh, one MCP call, two answers, history, 320px input");
 }
 
+// Opt-in, no canned planner responses. Two tool results are deliberately
+// unavailable until their corresponding user confirmations.
+async function localPlanner() {
+  const { page, ctx, b, q, send, scan } = await open();
+  page.setDefaultTimeout(85000);
+  await page.setViewportSize({width:1366, height:1080});
+  const started = Date.now();
+  try {
+    await b(/分步执行，/).click();
+    await page.getByLabel("开启分步执行").check();
+    await page.getByLabel("分步执行上限").selectOption("3");
+    await page.keyboard.press("Escape");
+    await send("请使用会议查询工具先查会议地点，再用查到的厅名查询参会人数。两项都查到后，用中文简短告诉我地点和人数。");
+    const pending = q(".tool-step.blocked").filter({has: b("确认执行")});
+    const result = q(".markdown-body").last();
+    for (const [index, field] of ["room", "people"].entries()) {
+      await page.getByText("第 " + (index+1) + " / 3 步", {exact:true}).or(result).first().waitFor();
+      assert(await pending.isVisible(), "Planner stopped before " + field);
+      assert.match(await pending.innerText(), /check_meeting/);
+      assert((await pending.innerText()).includes(field), "Unexpected tool arguments for " + field);
+      if (index) {
+        await page.reload();
+        await pending.waitFor();
+        assert.match(await pending.innerText(), /青云厅/);
+      }
+      assert.deepEqual(readLines("meeting.txt"), ["room"].slice(0, index));
+      console.log("Approval", index+1, field, Date.now()-started, "ms");
+      await capture(page, "local-agent-approval-" + (index+1));
+      await b("确认执行").click();
+    }
+    await b("发送消息").waitFor();
+    assert.deepEqual(readLines("meeting.txt"), ["room", "people"]);
+    assert.equal(await b("确认执行").count(), 0);
+    const text = await result.innerText();
+    assert.match(text, /青云厅/);
+    assert.match(text, /16|十六/);
+    assert.doesNotMatch(text, /tool_calls?|invoke|<think>|DSML/);
+    await page.reload();
+    await page.getByText("已执行 2 步", {exact:true}).waitFor();
+    assert.equal(await result.innerText(), text);
+    await q(".message.assistant").last().locator("summary").first().click();
+    assert.equal(await q(".tool-step.success").count(), 2);
+    await scan("Real local planner");
+    await capture(page, "local-agent-result");
+    console.log("PASS live local planner, two approved MCP calls, persisted answer in", Date.now()-started, "ms");
+  } catch (error) {
+    await capture(page, "local-agent-failure");
+    throw error;
+  } finally {
+    await ctx.close();
+  }
+}
+
 try {
-  await guidedRun();
-  await desktop();
-  await pairedViews();
-  await mobile();
+  if (realPlanner) {
+    await localPlanner();
+  } else {
+    await webRun();
+    await guidedRun();
+    await desktop();
+    await pairedViews();
+    await mobile();
+  }
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

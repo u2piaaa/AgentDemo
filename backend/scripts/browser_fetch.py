@@ -28,10 +28,16 @@ def handle(method, params):
                 {"name": "fetch", "description": "Offline fixture", "inputSchema": schema},
                 {
                     "name": "check_meeting",
-                    "description": "查询会议地点与参会人数",
+                    "description": "查询会议地点与参会人数。先查地点，再按返回的厅名查人数。",
                     "inputSchema": {
                         "type": "object", "additionalProperties": False,
-                        "properties": {"field": {"enum": ["room", "people"]}, "room": {"type": "string"}},
+                        "properties": {
+                            "field": {
+                                "type": "string", "enum": ["room", "people"],
+                                "description": "room 查询地点，people 查询参会人数",
+                            },
+                            "room": {"type": "string", "description": "仅在查询人数时填入准确的厅名"},
+                        },
                         "required": ["field"],
                     },
                 },
@@ -49,6 +55,10 @@ def handle(method, params):
                 log.write(args["field"] + "\n")
             return {"content": [{"type": "text", "text": result}]}
         assert params["name"] == "fetch"
+        if params["arguments"]["url"] == "https://docs.example.org/Release":
+            with Path(sys.argv[1]).with_name("web-reads.txt").open("a", encoding="utf-8") as log:
+                log.write("read\n")
+            return {"content": [{"type": "text", "text": "星云系统 2.0 支持断网阅读，离线缓存最长 30 天。"}]}
         assert params["arguments"]["url"] == "https://example.com/fixture"
         with Path(sys.argv[1]).open("a", encoding="utf-8") as log:
             log.write("fetch\n")

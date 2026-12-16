@@ -120,3 +120,11 @@ A、B 两次均重新建库。四条路线的 3,219 个问题各自排名按顺�
 用 [GitHub MCP 2.3.0](https://github.com/github/github-mcp-server/releases/tag/v2.3.0) 与 [2.0.2](https://github.com/github/github-mcp-server/releases/tag/v2.0.2) Windows x64 官方程序，核对发布归档的 SHA-256。两版均协商 2026-07-28。运行 stdio，测试服务器指向随机回环端口，只提供虚构的仓库和固定凭据。逐次确认后，实际读取文件、议题、合并请求、变更文件列表和提交，验证预期内容进入受审计的工具结果。未读取用户仓库或凭证。
 
 第一次发现示例同时声明 GITHUB_TOOLSETS 与 GITHUB_TOOLS，工具共 19 项。移除组声明后，两版实际都只列出指定的 4 项。文件读取还会解析分支、校验 Git blob，一次用户授权并不等于上游只发一次 HTTP 请求。复现时把 `AGENTDEMO_GITHUB_MCP_TEST_EXE` 设为已校验程序的绝对路径，在隔离后端环境运行 `python -m pytest -q -s tests/test_github_mcp_contract.py`。无程序时该用例跳过。既有私有配置和二进制文件没有被替换。
+
+### 12 月 17 日 · 真模型与浏览器
+
+在单独的回环端口运行 [llama.cpp b13304](https://github.com/ggml-org/llama.cpp/releases/tag/b13304) CPU 版和 [Qwen3-1.7B Q8_0](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/tree/90862c4b9d2787eaed51d12237eafdfe7c5f6077)。归档 SHA-256 为 `8faafd3b3c02daf102bfcfba21714a6299b1d71511fea34f28cf6c262e90dead`，权重为 `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a`。两个文件都不进入 Git 和安装包。未使用个人模型密钥。
+
+运行[浏览器实测脚本](../testing-strategy.md#optional-local-model-in-the-real-browser)，临时数据库配合独立 stdio MCP 测试服务。Chrome 输入“请使用会议查询工具先查会议地点，再用查到的厅名查询参会人数。两项都查到后，用中文简短告诉我地点和人数。”真实模型选择函数，首次在 5.628 秒提出查厅名，确认后返回青云厅。第 9.200 秒刷新恢复第二步，参数使用了青云厅。再次批准后读取人数，最终回答同时包含青云厅和 16 人。首次全程 16.255 秒，包含浏览器操作、两次自动点击确认、刷新和界面检查。事件中无额外工具调用，刷新后保留两次成功记录和同一句答案。
+
+这只证明了所测模型与这项任务的互操作性。会议数据为固定虚构值，测试工具不随安装包提供。云服务的响应质量、速度和个人账户可用性没有由这项测试覆盖。

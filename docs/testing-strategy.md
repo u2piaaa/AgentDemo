@@ -113,6 +113,35 @@ from two space exports, round-trip export, reload and mobile tool approval. See
 [workspace verification](memory-workspace/verification.md) for the additional
 restart, directory, transfer and local inference checks.
 
+### Optional local model in the real browser
+
+The same script accepts a local port and an uncredentialed Chat Completions
+model ID. It runs the two-step MCP workflow with real inference. The service
+must support native tool calls. This check does not change the workspace's
+normal provider settings. The model receives a synthetic meeting request,
+tool definitions and synthetic observations. No personal database is used.
+
+On the test machine a separately verified
+[llama.cpp CPU build](https://github.com/ggml-org/llama.cpp/releases/tag/b13304)
+ran [Qwen3 1.7B Q8_0](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/tree/90862c4b9d2787eaed51d12237eafdfe7c5f6077).
+The server and model are separate test prerequisites. Neither is bundled.
+With these files already verified, the corresponding commands in two terminals are
+
+```powershell
+llama-server.exe --host 127.0.0.1 --port 8091 --no-webui --jinja --reasoning off --no-reasoning-preserve --threads 5 --threads-batch 6 -ngl 0 -c 8192 -np 1 --seed 42 --temp 0 -m Qwen3-1.7B-Q8_0.gguf -a Qwen3-1.7B
+```
+
+```powershell
+cd backend
+uv run --locked --extra dev python scripts/check_workspace.py --model-port 8091 --model-id Qwen3-1.7B
+```
+
+A successful run validates tool selection, the first approval before any data
+read, the second request using the returned room name, a reload before
+confirmation, exactly two distinct reads and a saved answer matching both facts.
+This case is an interoperability check. It does not measure general model quality.
+Stop the test model process when finished.
+
 ## Fake Model Strategy
 
 Most tests should not call external models.
