@@ -24,8 +24,6 @@
         "-e",
         "GITHUB_PERSONAL_ACCESS_TOKEN",
         "-e",
-        "GITHUB_TOOLSETS",
-        "-e",
         "GITHUB_TOOLS",
         "-e",
         "GITHUB_READ_ONLY",
@@ -33,7 +31,6 @@
       ],
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PERSONAL_ACCESS_TOKEN}",
-        "GITHUB_TOOLSETS": "context,repos",
         "GITHUB_TOOLS": "get_file_contents,get_commit,issue_read,pull_request_read",
         "GITHUB_READ_ONLY": "1"
       }

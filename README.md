@@ -6,6 +6,8 @@
 
 **模型服务由使用者配置**。公开版本默认不接入外部模型。点击输入框旁的模型名称 →「打开模型设置」，可分别设置多个对话服务、本机模型、向量化、重排、联网搜索和 MCP。使用本机网页时也能打开同一个 Windows 设置窗口。自行部署请按[配置说明](docs/desktop/model-services.md)填写后端私有配置。
 
+**分步执行**适合先核查再回答的任务。选择一个支持工具的模型，打开输入框旁的「分步」，设置步数上限。每步先核对工具和参数，可以中途停止。搜到网页后，点击 [W1] 等编号核对摘要和实际读取的正文。若不再需要读更多网页，点「用已有内容回答」。详见[分步执行、搜索和资料核对](docs/desktop/guide.md#让助手分步完成任务)、[外部 API 清单](docs/desktop/api-review.md)及[运行时改造记录](docs/agent/modernization.md)。
+
 **知识图谱**从侧栏打开。第一次使用可点「试画图谱」，编辑示例后就能看到关系，退出即清空。点选项目、人物、金额或日期查看来源，切换到「主题词云」按话题浏览。可以从两条原始记录核对同一项目下的人物与预算。用「长期记忆」查看变更、纠错、暂停或忘记。安装版附带离线中文检索模型，未接入对话模型时仍能跨会话查找证据。
 
 [知识图谱实机分析](docs/memory-workspace/knowledge-map.md) · [自动记忆与检索实测](docs/memory-workspace/automatic-memory.md) · [Windows 使用指南](docs/desktop/guide.md) · [Windows 打包与恢复](docs/desktop/architecture.md) · [桌面开发记录](docs/desktop/progress.md) · [Windows 交付与验收](docs/desktop/verification.md) · [中文使用指南](docs/memory-workspace/guide.md) · [从源码安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
@@ -35,7 +37,11 @@ the earlier upgrades. Use the guides above for the current interface.
 - `frontend/src/features/workspace` contains the Chinese workspace views.
 - `backend/app/main.py`: FastAPI application startup, route mounting, scheduler
   startup, and plugin registry loading.
-- `backend/app/agent/runtime.py`: executable LangGraph streaming runtime.
+- `backend/app/agent/graph.py` compiles one graph. `runtime.py` binds it to a single request.
+- `backend/app/agent/routes.py` and `hub_routes.py` resolve explicit requests.
+- `backend/app/agent/planner.py` offers a limited tool set to the selected model.
+- `backend/app/agent/dispatch.py` sends actions through the audited executor.
+- `backend/app/agent/web_evidence.py` ranks follow-up pages and builds source records.
 - `backend/app/agent/response_policy.py`: user-visible response sanitization,
   tool inventory, and search/tool fallback policies.
 - `backend/app/api/routes`: authenticated API routes for auth, conversations,
@@ -84,10 +90,23 @@ At a high level the runtime does this for each user message:
 10. Refresh the active long-term memory summary when the conversation has grown
     past the configured recent-history window.
 
-Planning combines deterministic routes for direct URLs, GitHub, Hugging Face,
-search, and local file requests with model-driven MCP/tool selection. LangGraph
-coordinates retrieval, bounded multi-round tool execution, response generation,
-and persistence without changing the public SSE contract.
+LangGraph shares a compiled topology. Each request has its own database session,
+workspace, tool state and user context. A saved approval restores the original
+scope and observations without replaying completed actions. The next decision
+uses the same graph as a new chat. There is no second copy of the user's chat
+in a separate graph checkpoint store.
+
+Direct URLs, GitHub, Hugging Face, search and local file requests have explicit
+routes. Ordinary chat does not make an extra model call to select tools.
+Set `workspace.agent_mode=true`, `workspace.tools_enabled=true` and choose one
+tool-capable chat model for guided execution. `workspace.agent_steps` defaults
+to 4. The server caps it at `AGENT_MAX_STEPS` (default 6, maximum 12).
+The planner offers at most `AGENT_PLANNER_MAX_TOOLS` functions (default 8)
+and limits each decision to `AGENT_PLANNER_TIMEOUT_SECONDS` (default 20).
+It receives the current question, selected tool definitions and bounded
+observations. It cannot execute calls. Each action requires user review.
+Parallel model comparison, extract-only mode, no-memory turns, automatic routing
+and background tasks do not enable this interactive workflow.
 
 ## Tool Call Flow
 
@@ -134,10 +153,16 @@ assistant message. `POST /api/conversations/chat/confirm/cancel` accepts
 continuations remain consumed: inspect tool history before requesting the work
 again, because an external effect may already have completed.
 
-Search enrichment follows the same confirmation policy: each selected webpage
-is saved as a pending Fetch MCP approval. Confirmation resumes the remaining
-queue without repeating the search or previously completed fetches. Cancelling
-the pending approval stops that enrichment chain.
+For search results, Fetch MCP goes through the same executor. A pending
+follow-up page accepts `action=finish_search` in the normal confirmation
+payload. This closes the queue and answers from the evidence already collected.
+Ordinary cancellation ends the chain. The server rejects this action on a
+standalone URL or any unrelated tool.
+
+The provider receives the query before local result filtering. Allow and
+block lists include subdomains, with block rules taking priority. These
+settings apply to search results only. Read [search controls and MCP
+configuration](docs/desktop/model-services.md#搜索和-mcp) before connecting a service.
 
 ## MCP Connections
 
@@ -165,10 +190,13 @@ before upgrading the backend environment. Keep the existing arguments and
 environment mappings. `mcp/fetch/uv.lock` pins the independent dependency set;
 do not install `mcp-server-fetch` in `backend/.venv`.
 
-GitHub MCP 2.0.2 has been verified against this client with the existing read-only
-tool policy, including its `2026-07-28` structured outputs. For a native install,
-use the [official release](https://github.com/github/github-mcp-server/releases/tag/v2.0.2),
-verify the published checksum, and update the ignored config's `command` path.
+GitHub MCP [2.3.0](https://github.com/github/github-mcp-server/releases/tag/v2.3.0)
+and [2.0.2](https://github.com/github/github-mcp-server/releases/tag/v2.0.2)
+were checked against a loopback API fixture using the upstream executables and
+protocol `2026-07-28`. The example enables only four read-only capabilities for
+files, commits, issues and pull requests. Toolsets can add many more capabilities.
+For a native install, verify the published checksum, set the ignored config's
+`command` path to the executable and use `["stdio"]` as its arguments.
 Keep downloaded service binaries under `.local`, outside Git.
 
 Per-server config supports `protocol_mode` (`auto`, `legacy`, `2026-07-28`),
@@ -208,12 +236,12 @@ The stream returns named Server-Sent Events. Each event has JSON in `data`.
 
 | Event | Purpose |
 | --- | --- |
-| `status` | Runtime phase updates such as `ensure_conversation`, `load_history`, `retrieving_context`, `planning`, `generating`, and message persistence. Optional `comparison` provides per-model progress, preview deltas and completion. |
+| `status` | Runtime phase updates such as `ensure_conversation`, `load_history`, `retrieving_context`, `planning`, `generating`, and message persistence. Discovery and planning may emit `discovering_tools` and `selecting_tool`. Optional `comparison` provides per-model progress, preview deltas and completion. |
 | `plan` | Tool planning decision with `no_tool`, optional `tool_name`, `arguments`, `reason`, and `requires_confirmation`. |
 | `tool_call` | Planned tool invocation, arguments, reason, and trace id. |
 | `tool_result` | Tool status, output, output summary, error, duration, and trace id. |
 | `token` | One streamed model text fragment. |
-| `done` | Final metadata including `conversation_id`, `citations`, `tool_calls`, `trace_id`, and `model_route`. Workspace requests may also return `workspace` and `answers`. |
+| `done` | Final metadata including `conversation_id`, `citations`, `tool_calls`, `trace_id`, and `model_route`. Workspace requests may include `workspace`, `answers`, `agent_run`, `web_sources` and `resolves_approval_id`. |
 | `error` | Runtime failure details and trace id when available. |
 
 The frontend parses these events in `frontend/src/api.ts` and renders the active

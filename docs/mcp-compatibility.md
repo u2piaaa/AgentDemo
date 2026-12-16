@@ -39,8 +39,22 @@ can be retried in **运行详情 → 工具** or **工作区设置 → MCP 工�
   verify the service and submit a new request. Stop and restart the backend after
   changing addresses, credentials or the private service file.
 
-For Hugging Face, open the logged-in settings page at
-https://huggingface.co/settings/mcp and copy the generated client snippet. Map
+The `github` connection uses `get_file_contents`, `get_commit`, `issue_read`
+and `pull_request_read` for repository URLs. Use a read-only token scoped to
+the repositories you need. Avoid adding `GITHUB_TOOLSETS` when restricting
+`GITHUB_TOOLS` to this list. [GitHub's server](https://github.com/github/github-mcp-server)
+combines both. A single user-confirmed read may make several Git API requests
+to resolve a branch and validate a file. Catalogs are cached, each operation
+opens and closes its own transport and failed actions are never replayed. A
+new connection prevents one workspace user's transport session from being
+silently reused for another.
+
+For Hugging Face, open the [MCP settings page](https://huggingface.co/settings/mcp)
+and copy the generated client snippet. Use the name `huggingface` for automatic
+routing. The client checks the advertised input schema of `hub_repo_details`,
+`hf_doc_fetch` and the type-specific search tools. Model, dataset and Space
+links resolve to repository metadata. Paper numbers become search queries.
+The route does not select job execution tools from description keywords. Map
 the generated server URL to this project's `url` field, the transport to
 `transport`, and any generated headers to `headers`. Keep tokens in `.env` or
 the process environment, for example:
