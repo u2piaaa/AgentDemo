@@ -61,3 +61,51 @@ it("narrows large tool lists by type, name, and confirmation policy", async () =
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "other" } });
   expect(screen.getByText("没有符合条件的工具。")).toBeTruthy();
 });
+
+it("keeps a directory opened after refresh when the updated discovery timestamp arrives later", async () => {
+  let publish!: (items: McpServer[]) => void;
+  const delayedStatus = new Promise<McpServer[]>(resolve => { publish = resolve; });
+  const next = { ...server, last_checked_at: "2026-12-16T12:11:12Z", discovery_ms: 42 };
+  vi.mocked(api.getMcpServers)
+    .mockResolvedValueOnce([{ ...server, last_checked_at: "2026-12-16T12:10:00Z" }])
+    .mockReturnValueOnce(delayedStatus);
+  vi.mocked(api.refreshMcpServers).mockResolvedValueOnce([next]);
+  render(<McpServices/>);
+  fireEvent.click(await screen.findByRole("button", { name: "刷新服务 alpha" }));
+  await waitFor(() => expect(api.getMcpServers).toHaveBeenCalledTimes(2));
+  const open = screen.getByRole("button", { name: "资源目录" });
+  fireEvent.click(open);
+  const resource = await screen.findByText("@resource(alpha) <ref://guide>");
+  publish([next]);
+  await screen.findByText("发现耗时 42 ms");
+  expect(resource.isConnected).toBe(true);
+  expect(open.getAttribute("aria-pressed")).toBe("true");
+  expect(api.getMcpResources).toHaveBeenCalledTimes(1);
+});
+
+it("invalidates just the requested service and never fetches directory contents on a poll", async () => {
+  const other = { ...server, name: "beta" };
+  vi.mocked(api.getMcpServers).mockResolvedValue([server, other]);
+  vi.mocked(api.getMcpResources).mockImplementation(async name => [
+    { server_name: name!, uri: "ref://docs" },
+  ]);
+  let finish!: (items: McpServer[]) => void;
+  vi.mocked(api.refreshMcpServers).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  render(<McpServices/>);
+  const alpha = within(await screen.findByRole("article", {name: "alpha"}));
+  const beta = within(screen.getByRole("article", {name: "beta"}));
+  for (const section of [alpha, beta]) fireEvent.click(section.getByRole("button", {name: "资源目录"}));
+  await screen.findByText("@resource(alpha) <ref://docs>");
+  const second = await screen.findByText("@resource(beta) <ref://docs>");
+  fireEvent.click(alpha.getByRole("button", {name: "刷新服务 alpha"}));
+  expect(alpha.queryByText(/ref:\/\/docs/)).toBeNull();
+  expect(alpha.getByRole("button", {name: "资源目录"}).hasAttribute("disabled")).toBe(true);
+  expect(beta.getByRole("button", {name: "提示词目录"}).hasAttribute("disabled")).toBe(false);
+  finish([server, other]);
+  await waitFor(() => expect(api.getMcpServers).toHaveBeenCalledTimes(2));
+  expect(second.isConnected).toBe(true);
+  expect(alpha.queryByText(/ref:\/\/docs/)).toBeNull();
+  expect(alpha.getByRole("button", {name: "资源目录"}).hasAttribute("disabled")).toBe(false);
+  expect(api.getMcpResources).toHaveBeenCalledTimes(2);
+  expect(api.getMcpPrompts).not.toHaveBeenCalled();
+});

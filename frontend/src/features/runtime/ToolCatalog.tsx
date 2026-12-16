@@ -15,7 +15,7 @@ function status(server: McpServer) {
 }
 
 type Entry = { title: string; reference: string; needsArgs?: boolean };
-function References({ name }: { name: string }) {
+function References({ name, refreshing }: { name: string; refreshing: boolean }) {
   const [kind, setKind] = useState<"resource" | "prompt" | null>(null);
   const [items, setItems] = useState<Entry[]>([]);
   const [limit, setLimit] = useState(5);
@@ -44,9 +44,9 @@ function References({ name }: { name: string }) {
   }
   return <>
     <div className="catalog-actions">
-      <button type="button" aria-pressed={kind === "resource"} disabled={loading}
+      <button type="button" aria-pressed={kind === "resource"} disabled={refreshing || loading}
         onClick={() => void browse("resource")}>资源目录</button>
-      <button type="button" aria-pressed={kind === "prompt"} disabled={loading}
+      <button type="button" aria-pressed={kind === "prompt"} disabled={refreshing || loading}
         onClick={() => void browse("prompt")}>提示词目录</button>
     </div>
     {kind && <div className="catalog-references">
@@ -124,7 +124,8 @@ export function McpServices({ onTools }: { onTools?: ToolSetter }) {
     {loading ? <p role="status" className="muted">正在读取连接状态…</p>
       : !servers.length && !error ? <p className="muted">当前没有配置 MCP 服务。</p>
       : servers.map(server => {
-        const busy = refreshing.has(server.name) || refreshing.has("*") || server.checking;
+        const requested = refreshing.has(server.name) || refreshing.has("*");
+        const busy = requested || server.checking;
         const disabled = server.status === "disabled";
         const count = server.registered_tool_count ?? server.tool_count;
         return <article className="catalog-connection" key={server.name} aria-label={server.name}>
@@ -146,7 +147,10 @@ export function McpServices({ onTools }: { onTools?: ToolSetter }) {
             {server.discovery_mode === "on-demand" && <span>按需连接</span>}
           </div>
           {server.error && <p className="inline-error">{server.error}</p>}
-          {!disabled && <References key={server.last_checked_at ?? server.name + revision} name={server.name}/>}
+          {/* Only an explicit refresh invalidates these catalogs. Discovery timestamps can arrive
+              after the user has already opened a new directory, or change during unrelated polling. */}
+          {!disabled && <References key={requested ? "refreshing" : "available"}
+            name={server.name} refreshing={requested}/>}
         </article>;
       })}
   </div>;

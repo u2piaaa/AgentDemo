@@ -351,10 +351,32 @@ async function pairedViews() {
   }
   const connections = rows.last().locator(".mcp-catalog");
   const refresh = b("刷新服务 fetch");
-  await refresh.click();
-  await page.waitForFunction(() => !document.querySelector("[aria-label='刷新服务 fetch']")?.disabled);
-  await b("资源目录").click();
-  await connections.getByText("@resource(fetch) <memo://project/handoff>").waitFor();
+  // Reproduce the browser ordering that used to close a newly opened directory.
+  // Delay only the status GET. Both the refresh and catalog still use the real server.
+  const statusEndpoint = "**/api/mcp/servers";
+  let releaseStatus;
+  const statusGate = new Promise(resolve => { releaseStatus = resolve; });
+  await page.route(statusEndpoint, async route => {
+    await statusGate;
+    await route.continue();
+  }, {times: 1});
+  const catalog = connections.getByText("@resource(fetch) <memo://project/handoff>");
+  try {
+    await Promise.all([page.waitForRequest(statusEndpoint), refresh.click()]);
+    await b("资源目录").click();
+    await catalog.waitFor();
+  } catch (error) {
+    releaseStatus();
+    throw error;
+  }
+  const response = page.waitForResponse(statusEndpoint);
+  releaseStatus();
+  const status = await response;
+  assert.equal(status.status(), 200);
+  await status.finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await catalog.waitFor();
+  assert.equal(await b("资源目录").getAttribute("aria-pressed"), "true");
   assert.doesNotMatch(await connections.innerText(), /资料正文/);
   await connections.scrollIntoViewIfNeeded();
   await scan("MCP resource directory");
