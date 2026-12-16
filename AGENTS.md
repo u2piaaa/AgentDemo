@@ -8,6 +8,13 @@
 - The GitHub repository for this project should be public.
 - Do not commit local runtime data, downloaded binaries, secrets, virtual environments, dependency folders, logs, or build outputs.
 
+# Process And Delivery Documentation
+
+- With each product change, update versioned project documentation in the same development branch. Record the starting behavior, user goal, evidence, major decisions and tradeoffs, implementation milestones, and any changes of direction.
+- Document the delivered user workflow, changed configuration and defaults, third-party data flows, migration or rollback steps, and remaining limitations. Link the relevant process and verification notes from the project introduction HTML.
+- Keep a reproducible verification record. Distinguish automated checks, local mock services, real browser or desktop observations, and external services actually used. Record tested versions, results, failures and fixes. Do not claim untested capabilities or unpublished provider internals.
+- Before handoff, make the user-facing report and entry points easy to find. Keep private data, credentials, raw logs, runtime screenshots, and installation packages out of Git. Use synthetic examples for demonstrations.
+
 # Worktree And Release Rules
 
 - Confirm `git worktree list`, the current branch, and `git status --short --branch` before changing files. This repo commonly has separate worktrees for `test`, `run`, integration, and feature branches.
