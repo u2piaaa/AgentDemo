@@ -1,5 +1,7 @@
 # 记忆工作区验收记录
 
+2026-12-16 新增的自动记忆、知识图谱、试画和本机检索见 [1.2.0 验收](../desktop/verification.md)、[中文检索实验](automatic-memory.md)与[图谱证据说明](knowledge-map.md)。下文保留前一轮的基线与当时的限制。
+
 2026-12-15，Windows，基线 `8671691`。变更前确认工作树、分支、端口与未提交文件。大改在独立的 `codex/memory-product` 工作树完成，再由 `test` 复核、`run` 运行。按 [Git 历史](https://github.com/u2piaaa/AgentDemo/commits/test/) 和[实施记录](progress.md)可以回查每轮改动。
 
 ## 发布结论
