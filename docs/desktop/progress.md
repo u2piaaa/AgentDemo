@@ -133,3 +133,9 @@ Windows 前端采用系统 [WebView2 Evergreen Runtime](https://learn.microsoft.
 - [首次 test 构建 68](https://github.com/u2piaaa/AgentDemo/actions/runs/49717826871) 的 Windows、前端通过，三个 Python 版本在收集测试时均出现 `ModuleNotFoundError: No module named 'numpy'`。本地先前关闭了编码器，但测试虚拟环境保留了 ONNX 依赖，未覆盖全新基础安装。
 - 用全新目录执行 `uv sync --locked --extra dev --python 3.12`，在导入图谱计算模块时复现。将 NumPy 列为直接依赖，重新生成锁文件，保留原有的版本选择。再次确认环境中没有 `onnxruntime` 或 `tokenizers`，模块导入、12 项运行时评测和 640 项后端测试通过，6 项按条件跳过，1 项外部服务测试未启用。没有改变 CI 的覆盖率门槛。
 - 锁文件参与桌面运行环境清单的校验。保留原缓存，使用新目录离线重新编译 pgvector，按照锁文件和校验摘要重建 Python 环境，再重新生成安装包与离线指南。
+
+## 2026-12-16 · 1.2.0 正式升级与复查
+
+- 构建提交 `71d162b` 在 [test](https://github.com/u2piaaa/AgentDemo/actions/runs/49718413768) 和 [run](https://github.com/u2piaaa/AgentDemo/actions/runs/49718984920) 的五项检查均通过。锁文件更新后重新验收了安装包、旧版本覆盖安装和离线指南，最终安装包摘要见[验收记录](verification.md)。先前 `e0f2496` 的安装包仅用于中间验收。
+- 确认原数据库和已验证恢复库仍一致，旧客户端没有活跃任务和近期会话，然后正常退出、迁移并升级。核对全部安装文件、桌面与开始菜单快捷方式、原身份和私有配置。原来的身份与资料目录继续使用。
+- 正式窗口免登录打开，本机网页能直接进入图谱和记忆管理。再次备份升级后的数据库、身份和安装设置，在独立库复核版本、数量与业务内容摘要。发布过程不保留任何数据库快照或个人场景图片到 Git。
