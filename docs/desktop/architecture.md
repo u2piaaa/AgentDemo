@@ -56,7 +56,7 @@ flowchart LR
 
 独立模式只在全新目录执行 `initdb`。生成不同的随机数据库口令，要求 SCRAM 认证，只监听回环地址。先构建临时目录，完成后切入数据目录。创建普通角色与 UTF-8 资料库后以管理员权限启用 vector，再由应用账号迁移到 `0015_workspace_memory`。初始化中断会依据已完成的步骤继续。发现已有数据缺失、主版本不匹配或服务端口占用时停止，不自动重置个人资料。参考 [PostgreSQL initdb](https://www.postgresql.org/docs/16/app-initdb.html)、[pg_ctl](https://www.postgresql.org/docs/16/app-pg-ctl.html) 和 [密码认证](https://www.postgresql.org/docs/16/auth-password.html)。
 
-1.2.0 在安装目录下的 `runtime/models/bge-small-zh-v1.5-q8` 提供本机检索所需的分词器和 ONNX 权重。打包时校验固定版本与文件摘要，首次推理时再次校验。运行中不会自动下载模型。独立数据库从 `0014_episode_ranges` 升级时，只执行已知的新增迁移。关联项目由维护者先做恢复演练，再执行 `alembic upgrade head`。新结构详见[自动记忆与检索](../memory-workspace/automatic-memory.md)。旧安装包需配套升级前的数据库副本，新库中的记忆和本机向量无法通过降级保留。
+1.2.0 在安装目录下的 `workspace/runtime/models/bge-small-zh-v1.5-q8` 提供本机检索所需的分词器和 ONNX 权重。打包时校验固定版本与文件摘要，首次推理时再次校验。运行中不会自动下载模型。独立数据库从 `0014_episode_ranges` 升级时，只执行已知的新增迁移。关联项目由维护者先做恢复演练，再执行 `alembic upgrade head`。新结构详见[自动记忆与检索](../memory-workspace/automatic-memory.md)。旧安装包需配套升级前的数据库副本，新库中的记忆和本机向量无法通过降级保留。
 
 独立数据库为当前用户选择可绑定的回环端口。首次分配时从 20000 至 44999 中随机尝试，启动时检查是否能独占绑定并避开应用的两个端口。遇到冲突时通过 [pg_ctl 的 -o 选项](https://www.postgresql.org/docs/16/app-pg-ctl.html) 仅为本次启动改用其他本机端口。若数据库报告刚刚发生的 IPv4 绑定失败，确认集群已停止后最多再尝试一次。其他数据库错误直接提示。临时端口不写回连接配置，退出只停止本次启动的数据库。与 [Windows 套接字的独占绑定](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse) 相关的冲突也可能发生在没有监听服务的端口上。
 
@@ -70,7 +70,7 @@ flowchart LR
 git worktree list
 git branch --show-current
 git status --short --branch
-.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.2
+.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.2-clean
 Get-FileHash .\.local\releases\AgentDemo-Setup.exe -Algorithm SHA256
 Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```
@@ -79,7 +79,7 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备 CPython、后端和 Fetch。两个 Python 项目都按锁定哈希安装。每次打包重新验证运行环境清单。指定 `-Cache` 可复用受信任的构建缓存，脚本或锁变化时改用新缓存目录。
 3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
 4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
-5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存三个合成资料场景的截图。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
+5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存九张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
 6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
 
