@@ -21,6 +21,7 @@ from app.models import (
     WorkspacePreference,
     WorkspacePreset,
 )
+from app.services import local_encoder
 from app.services.rag import RagService
 from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
@@ -155,6 +156,7 @@ def model_catalog(settings: Settings) -> dict:
         "models": [route.describe() for route in routes.values()],
         "default_id": next(iter(routes)),
         "route_groups": route_groups(routes),
+        "local_encoder": local_encoder.MODEL_ID if local_encoder.available() else None,
         "embedding_host": hostname(settings.openai_base_url) if settings.openai_api_key else None,
         "rerank_host": hostname(settings.rag_rerank_url)
         if settings.rag_rerank_mode == "api"

@@ -540,6 +540,7 @@ async def library_page(
                 source_type=doc.source_type,
                 source_uri=doc.source_uri,
                 retrieval_mode=doc.retrieval_mode,
+                local_index=doc.metadata_.get("local_chunks", 0) == doc.metadata_["chunk_count"],
                 chunk_count=doc.metadata_["chunk_count"],
                 message_id=item.message_id,
                 first_message_id=item.first_message_id,

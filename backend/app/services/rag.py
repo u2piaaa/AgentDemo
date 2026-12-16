@@ -13,16 +13,32 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
 from app.workspace_schemas import MemoryScope
+from app.services import local_encoder
 from app.services.model_gateway import ModelGateway
 from app.services.retrieval_reranker import RetrievalReranker, diverse_indices
 
 
 MIN_VECTOR_SCORE = 0.45
+
+
+def local_threshold(query: str) -> float:
+    # This encoder is strongest for Chinese sentences. Very short or foreign
+    # queries have higher accidental similarity, especially against short titles.
+    chinese = len(re.findall(r"[\u3400-\u9fff]", query))
+    if chinese < 2:
+        return 0.58
+    return 0.55 if chinese <= 4 else 0.47
+
+
+# A similar-looking ticket must never outrank a precise identifier.
+IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9]{1,18}[-_]\d{2,12}(?![a-z0-9])", re.I)
 MAX_KEYWORD_TERMS = 32
 MAX_RESULTS = 20
 MAX_CANDIDATES = 120
 RRF_K = 60
 LATIN_KEYWORD_STOP_TERMS = {
+    "the",
+    "and",
     "about",
     "could",
     "from",
@@ -46,6 +62,9 @@ CJK_KEYWORD_STOP_TERMS = {
     "帮我",
     "怎么",
     "是否",
+    "我们",
+    "这个",
+    "那个",
     "请问",
 }
 QUERY_TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9_.-]*|[\u3400-\u4dbf\u4e00-\u9fff]+", re.IGNORECASE)
@@ -116,6 +135,14 @@ class RagService:
         self.session = session
         self.user_id = user_id
         self.model_gateway = ModelGateway()
+        self._local_query: tuple[str, list[float] | None] | None = None
+
+    async def local_query(self, query: str) -> list[float] | None:
+        if not self.scope or self.scope.mode == "none" or not self.user_id:
+            return None
+        if self._local_query is None or self._local_query[0] != query:
+            self._local_query = (query, await local_encoder.one(query))
+        return self._local_query[1]
 
     async def index_text(
         self, payload: KnowledgeDocumentCreate, *, item_id: UUID | None = None,
@@ -126,9 +153,12 @@ class RagService:
             raise ValueError("Document must contain non-whitespace text")
         chunks = [content for content, _, _ in spans]
         contexts = self._chunk_contexts(payload.title, payload.content, spans)
-        embeddings = await self._embed_or_empty(
-            [f"{context}\n\n{chunk}" for context, chunk in zip(contexts, chunks, strict=True)]
-        )
+        texts = [f"{context}\n\n{chunk}" for context, chunk in zip(contexts, chunks, strict=True)]
+        embeddings = await self._embed_or_empty(texts)
+        # A short note's title may be an arbitrary filename. Keep it searchable
+        # lexically without letting it dominate the single sentence vector.
+        local_texts = chunks if len(chunks) == 1 else texts
+        local = await local_encoder.encode(local_texts) if self.user_id or payload.user_id else []
         document = KnowledgeDocument(
             item_id=item_id, version=version,
             library_text=payload.content if item_id else None,
@@ -143,6 +173,8 @@ class RagService:
                 "content_sha256": hashlib.sha256(payload.content.encode("utf-8")).hexdigest(),
                 "chunk_count": len(chunks),
                 "embedded_chunks": len(embeddings),
+                "local_chunks": len(local),
+                "local_model": local_encoder.MODEL_ID if local else None,
                 "retrieval_mode": "hybrid" if embeddings else "keyword",
                 "embedding_model": self.model_gateway.settings.openai_embedding_model,
                 "contextualization": "extractive-headings-v1",
@@ -157,6 +189,7 @@ class RagService:
                     chunk_index=index,
                     content=chunk,
                     embedding=embeddings[index] if index < len(embeddings) else None,
+                    local_embedding=local[index] if local else None,
                     metadata_={
                         "start_char": start,
                         "end_char": end,
@@ -199,17 +232,19 @@ class RagService:
             spans.append((chunk.content, offset, offset + len(chunk.content)))
             offset += len(chunk.content) + 2
         contexts = self._chunk_contexts(document.title, "\n\n".join(combined), spans)
-        embeddings = await self._embed_or_empty(
-            [
-                f"{context}\n\n{chunk.content}"
-                for context, chunk in zip(contexts, chunks, strict=True)
-            ]
-        )
+        texts = [
+            f"{context}\n\n{chunk.content}" for context, chunk in zip(contexts, chunks, strict=True)
+        ]
+        embeddings = await self._embed_or_empty(texts)
+        local_texts = [chunks[0].content] if len(chunks) == 1 else texts
+        local = await local_encoder.encode(local_texts) if self.user_id else []
         if not self.offline and not embeddings and any(chunk.embedding is not None for chunk in chunks):
             # Do not destroy a usable vector index during a provider outage.
             raise ValueError("Embedding service unavailable; existing index preserved")
         for index, chunk in enumerate(chunks):
             chunk.metadata_ = {**(chunk.metadata_ or {}), "retrieval_context": contexts[index]}
+            if local:
+                chunk.local_embedding = local[index]
             if not self.offline:
                 chunk.embedding = embeddings[index] if embeddings else None
         embedded = sum(chunk.embedding is not None for chunk in chunks)
@@ -217,6 +252,7 @@ class RagService:
             **(document.metadata_ or {}),
             "chunk_count": len(chunks),
             "embedded_chunks": embedded,
+            **({"local_chunks": len(local), "local_model": local_encoder.MODEL_ID} if local else {}),
             "retrieval_mode": "hybrid" if embedded else "keyword",
             "embedding_model": (
                 (document.metadata_ or {}).get("embedding_model")
@@ -235,17 +271,23 @@ class RagService:
             return []
         limit = min(limit, MAX_RESULTS)
         candidates = min(MAX_CANDIDATES, max(24, limit * 6))
-        # One AsyncSession cannot execute concurrent SQL operations. Both channels
-        # run even when semantic retrieval succeeds; rank fusion needs both lists.
-        keyword_results = await self._search_by_keywords(query, conversation_id, candidates)
-        vector_results = await self._search_by_vector(query, conversation_id, candidates)
+        # One AsyncSession cannot execute concurrent SQL operations. No query
+        # or citation is forwarded for remote reranking in offline mode.
+        keyword = await self._search_by_keywords(query, conversation_id, candidates)
+        local = await self._search_by_local_vector(query, conversation_id, candidates)
+        vector = await self._search_by_vector(query, conversation_id, candidates)
+        if self.scope and (codes := set(IDENTIFIER.findall(query.casefold()))):
+            def exact(hit):
+                return bool(codes.intersection(IDENTIFIER.findall(
+                    (hit.title + " " + hit.content).casefold()
+                )))
+            keyword, local, vector = ([h for h in channel if exact(h)] for channel in (keyword, local, vector))
+        fused = self._fuse(vector, keyword, candidates, local)
+        ranked = await self._rerank(query, fused, limit) if fused else []
         if self.scope and self.scope.mode == "items":
-            fused = self._fuse(vector_results, keyword_results, candidates)
-            ranked = await self._rerank(query, fused, limit) if fused else []
-            return await self._balance_selection(ranked, [*fused, *keyword_results, *vector_results], limit)
-        if vector_results or keyword_results:
-            fused = self._fuse(vector_results, keyword_results, candidates)
-            return await self._rerank(query, fused, limit)
+            return await self._balance_selection(ranked, [*fused, *keyword, *local, *vector], limit)
+        if ranked:
+            return ranked
         if conversation_id is not None and self._requests_conversation_context(query):
             conversation_context = await self._conversation_document_context(conversation_id, limit)
             if conversation_context:
@@ -301,6 +343,36 @@ class RagService:
                 else:
                     primary[str(doc.item_id)] = item
         return [*primary.values(), *extras][:limit]
+
+    async def _search_by_local_vector(
+        self, query: str, conversation_id: UUID | None, limit: int,
+    ) -> list[Citation]:
+        embedding = await self.local_query(query)
+        if embedding is None:
+            return []
+        threshold = local_threshold(query)
+        distance = KnowledgeChunk.local_embedding.cosine_distance(embedding).label("distance")
+        statement = (
+            select(KnowledgeChunk, KnowledgeDocument, distance)
+            .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
+            .where(KnowledgeChunk.local_embedding.is_not(None))
+            .order_by(distance, *self._retrieval_order(conversation_id), KnowledgeChunk.id)
+            .limit(limit)
+        )
+        rows = (await self.session.execute(self._scope_statement(statement, conversation_id, True))).all()
+        # Only admit a borderline sentence if it clearly separates from other
+        # candidates in the same scope. Do not lower the bar for isolated notes.
+        if threshold == 0.47 and len(rows) >= 4:
+            margin = self._vector_score(rows[0][2]) - self._vector_score(rows[1][2])
+            if margin >= 0.035:
+                threshold = 0.42
+        hits = []
+        for chunk, document, raw in rows:
+            score = self._vector_score(raw)
+            # Avoid padding narrow matches with unrelated passages.
+            if score >= threshold and (not hits or score >= hits[0].score - 0.12):
+                hits.append(self._citation(chunk, document, score, "local_vector"))
+        return hits
 
     async def _search_by_vector(
         self,
@@ -492,7 +564,7 @@ class RagService:
         if self.scope and self.scope.mode == "items":
             return statement.where(doc.item_id.in_(self.scope.item_ids))
         if self.scope and self.scope.mode == "spaces":
-            # Restrict both SQL channels before ranking. Unmapped global files and
+            # Restrict all SQL channels before ranking. Unmapped global files and
             # legacy conversation attachments must not enter the fallback route.
             return statement.where(doc.item_id.in_(
                 select(SpaceLink.item_id).where(
@@ -602,12 +674,16 @@ class RagService:
             start = max(end - overlap, 0)
         return chunks
 
-    def _fuse(self, vector: list[Citation], keyword: list[Citation], limit: int) -> list[Citation]:
-        if not vector or not keyword:
-            return (vector or keyword)[:limit]
+    def _fuse(
+        self, vector: list[Citation], keyword: list[Citation], limit: int,
+        local: list[Citation] | None = None,
+    ) -> list[Citation]:
+        channels = [("vector", vector), ("keyword", keyword), ("local", local or [])]
+        if sum(bool(results) for _, results in channels) <= 1:
+            return (vector or keyword or local or [])[:limit]
         merged: dict[tuple[str, int], Citation] = {}
         scores: dict[tuple[str, int], float] = {}
-        for channel, citations in (("vector", vector), ("keyword", keyword)):
+        for channel, citations in channels:
             seen: set[tuple[str, int]] = set()
             previous_score, rank = None, 0
             for position, citation in enumerate(citations, 1):
@@ -628,7 +704,10 @@ class RagService:
                     f"{channel}_rank": rank,
                     f"{channel}_score": citation.score,
                 }
-                scores[key] = scores.get(key, 0.0) + 1 / (RRF_K + rank)
+                # Overlapping Chinese n-grams can all represent one proper noun.
+                # Break near ties in favour of a strong full-sentence match.
+                weight = 1.25 if channel == "local" else 1.0
+                scores[key] = scores.get(key, 0.0) + weight / (RRF_K + rank)
                 merged[key] = replace(
                     existing, score=scores[key], retrieval_method="hybrid_rrf", evidence=evidence
                 )

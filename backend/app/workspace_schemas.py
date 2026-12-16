@@ -179,6 +179,7 @@ class ItemView(StrictInput):
     source_type: str
     source_uri: str | None
     retrieval_mode: str
+    local_index: bool = False
     chunk_count: int
     space_ids: list[UUID]
     automatic_ids: list[UUID]
