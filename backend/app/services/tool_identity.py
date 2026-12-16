@@ -6,6 +6,23 @@ import json
 from app.services.plugin_registry import RegisteredTool
 
 
+def review_fields(tool: RegisteredTool | None) -> dict:
+    """A display-only snapshot. This is never read from the model or used as authorization."""
+    if tool is None:
+        return {}
+    review = {"permission": tool.manifest.permission, "transport": tool.transport}
+    if tool.manifest.name == "web_search":
+        from app.services.web_search import get_search_provider
+
+        provider = get_search_provider().describe()
+        review["service"] = provider["provider"]
+        if provider["host"]:
+            review["host"] = provider["host"]
+    # An MCP service is identified by the configured name in the call record.
+    # Do not include command lines, private configuration, headers or URL paths.
+    return {"review": review}
+
+
 def tool_signature(tool: RegisteredTool | None, *, search_page: bool = False) -> str | None:
     if tool is None or not tool.manifest.enabled:
         return None

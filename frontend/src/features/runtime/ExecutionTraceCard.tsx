@@ -1,5 +1,6 @@
 import { Activity, AlertCircle, Check, CheckCircle2, Loader2, PauseCircle, ShieldCheck, X, XCircle } from "lucide-react";
 import { displayLabel } from "./display";
+import { ActionDestination, actionTitle, ApprovalArguments, ApprovalTime } from "./ActionDetails";
 import {
   compactSummary, compactToolSummary, formatDuration, isPending,
   type ConfirmationDecision, type ExecutionTrace, type ToolTrace,
@@ -59,26 +60,27 @@ function ToolStep({ tool, decision, actions }: {
     tool.source === "direct" ? "指定操作" : "";
   const showReason = tool.reason && !["model", "approved"].includes(tool.source ?? "");
   return (
-    <div className={`execution-step tool-step ${status}`}>
+    <div className={`execution-step tool-step ${status}`}
+      data-approval={pending ? tool.approval_id : undefined}
+      role={pending ? "group" : undefined} aria-label={pending ? "待核对的操作" : undefined}
+      tabIndex={pending ? -1 : undefined}>
       <Icon className={status === "running" ? "spin" : ""} size={16} aria-hidden="true" />
       <div>
         <div className="step-heading">
-          <strong>{tool.step ? `${tool.step}. ` : ""}{tool.tool_name}</strong>
+          <strong>{tool.step ? `${tool.step}. ` : ""}{actionTitle(tool)}</strong>
           <span>{pending ? "待确认" : displayLabel(status)}
             {["success", "timeout", "failed"].includes(status) && tool.duration_ms != null &&
               " · " + formatDuration(tool.duration_ms)}</span>
         </div>
         <div className="provider-row">
           <span className="provider-pill">{providerLabel(tool.provider, tool.tool_name)}</span>
-          {tool.server_name && <span>服务 {tool.server_name}</span>}
-          {tool.provider_tool_id && tool.provider_tool_id !== tool.tool_name && <code>{tool.provider_tool_id}</code>}
+          <ActionDestination tool={tool} />
           {source && <span>{source}</span>}
         </div>
         {tool.page_title && <p><strong>{tool.page_title}</strong></p>}
         {showReason && <p>{displayLabel(tool.reason!)}</p>}
-        <pre tabIndex={pending ? 0 : undefined} aria-label="工具参数" dir="ltr">
-          {pending ? JSON.stringify(tool.arguments, null, 2) : compactSummary(tool.arguments, 500)}
-        </pre>
+        {pending ? <ApprovalArguments args={tool.arguments}/> :
+          <pre aria-label="工具参数" dir="ltr">{compactSummary(tool.arguments, 500)}</pre>}
         {tool.output_summary && <p>{displayLabel(compactToolSummary(tool.output_summary))}</p>}
         {tool.error && !pending && !decided && <p className="inline-error">{displayLabel(tool.error)}</p>}
         {pending && (
@@ -99,6 +101,7 @@ function ToolStep({ tool, decision, actions }: {
                 <X size={15} aria-hidden="true"/>取消
               </button>
             </div>
+            <ApprovalTime date={tool.approval_expires_at}/>
             {!actions.busy && !tool.approval_id && <p>此记录缺少可用的审批编号，请重新提问。</p>}
           </div>
         )}

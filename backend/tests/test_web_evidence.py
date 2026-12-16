@@ -196,3 +196,41 @@ async def test_search_page_permission_is_bound_to_the_original_search_policy(mon
     use_saved = resume_request(pending).model_copy(update={"action": "finish_search"})
     await runtime.approvals.claim(None, use_saved)
     assert not fetch.calls and pending.metadata_["approval"]["status"] == "skipped"
+
+
+async def test_search_review_exposes_service_and_host_but_no_private_path_or_key(monkeypatch):
+    runtime, fetch, _ = runtime_for([])
+    for key, value in {
+        "web_search_require_confirmation": True,
+        "web_search_provider": "http-json",
+        "web_search_base_url": "https://search.example.org/sensitive-tenant/private-route",
+        "web_search_api_key": "synthetic-credential-for-this-test",
+    }.items():
+        monkeypatch.setattr(runtime.settings, key, value)
+    events = await collect_events(runtime, "web search current science news")
+    entry = next(data for name, data in events if name == "tool_call")
+    assert entry["review"] == {
+        "service": "http-json", "host": "search.example.org", "transport": "python",
+        "permission": runtime.plugin_registry.get("web_search").manifest.permission,
+    }
+    pending = assistant_messages(runtime.session)[-1]
+    assert pending.metadata_["tool_calls"][0]["review"] == entry["review"]
+    for secret in ("sensitive-tenant", "private-route", "synthetic-credential-for-this-test"):
+        assert secret not in str(events)
+        assert secret not in str(pending.metadata_)
+    assert not fetch.calls
+
+
+def test_failed_search_does_not_echo_raw_error_or_assume_a_keyed_cloud_account(monkeypatch):
+    from app.schemas import AgentExecutionState
+
+    runtime, _, _ = runtime_for([])
+    monkeypatch.setattr(runtime.settings, "web_search_provider", "searxng")
+    monkeypatch.setattr(runtime.settings, "web_search_base_url", "http://127.0.0.1:3333/search")
+    monkeypatch.setattr(runtime.settings, "web_search_api_key", "")
+    state = AgentExecutionState(message="查一下实时天气", tool_calls=[{
+        "tool_name": "web_search", "result": {"status":"failed","error":"upstream-private"},
+    }])
+    answer = runtime._tool_failure_answer(state)
+    assert "测试搜索连接" in answer and "密钥" not in answer
+    assert "upstream-private" not in answer and "新闻" not in answer

@@ -11,7 +11,7 @@ from app.agent.events import emit_event
 from app.agent.web_evidence import format_observation, select_pages
 from app.core.mcp_security import McpIdentity
 from app.schemas import AgentExecutionState, AgentToolPlan, ToolRunResponse
-from app.services.tool_identity import tool_signature
+from app.services.tool_identity import review_fields, tool_signature
 
 if TYPE_CHECKING:
     from app.agent.runtime import AgentRuntime
@@ -61,6 +61,7 @@ class ToolDispatcher:
         plan = state.plan
         target = state.confirmed_search_target
         call = {
+            **review_fields(self._get(plan.tool_name)),
             "tool_name": plan.tool_name, "provider": plan.provider,
             "provider_tool_id": plan.provider_tool_id, "server_name": plan.server_name,
             "arguments": plan.arguments, "reason": plan.reason,

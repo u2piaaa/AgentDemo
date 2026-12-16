@@ -122,3 +122,25 @@ async def test_chinese_period_after_url_does_not_swallow_offline_instruction():
     )
     events = await collect_events(runtime, "参考 https://example.com/origin，不要联网")
     assert all(kind != "tool_call" for kind, _ in events)
+
+
+@pytest.mark.parametrize(("question", "clean"), [
+    ("请联网搜索星云系统的最新发布说明，标明来源。", "星云系统的最新发布说明"),
+    ("联网查询南山展览，请注明出处", "南山展览"),
+    ("星云系统最新发布，附上原文链接", "星云系统最新发布"),
+    ("Latest OpenAI release with sources", "Latest OpenAI release"),
+    ("Latest release, include your citations", "Latest release"),
+])
+def test_output_instructions_stay_out_of_web_query(question, clean):
+    assert search_intent(question).query == clean
+
+
+@pytest.mark.parametrize("prompt", [
+    "Only use my uploaded notes and include your citations",
+    "Use only my notes for updates, include your citations",
+    "Check my files for the latest release, include your citations",
+    "查我上传的文档有哪些新闻，请标明来源",
+    "只用本地材料，标注出处",
+])
+def test_asking_for_citations_alone_does_not_override_private_scope(prompt):
+    assert search_intent(prompt) is None

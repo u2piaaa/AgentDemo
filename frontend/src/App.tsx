@@ -21,6 +21,7 @@ import {
   MessageSquarePlus,
   Moon,
   Search,
+  ShieldCheck,
   Square,
   Settings2,
   Sparkles,
@@ -92,6 +93,7 @@ import {
   formatDuration,
   hasPendingConfirmation,
   hasVisibleTraceSteps,
+  isPending,
   makeClientId,
   mergeToolResult,
   runtimeStatusLabel,
@@ -560,6 +562,22 @@ export function App() {
     () => conversationTools(earlierTools, messages, executionTraces, confirmationDecisions),
     [executionTraces, messages, earlierTools, confirmationDecisions],
   );
+
+  const lastReview = useRef<string | undefined>(undefined);
+  const pendingReviews = toolHistory.filter(tool => isPending(tool) && tool.approval_id &&
+    !["confirmed", "cancelled", "skipped"].includes(confirmationDecisions[tool.id]));
+  function goToReview() {
+    const cards = Array.from(messageListRef.current?.querySelectorAll<HTMLElement>("[data-approval]") ?? []);
+    if (!cards.length) return;
+    const last = cards.findIndex(card => card.dataset.approval === lastReview.current);
+    const card = cards[(last + 1) % cards.length];
+    lastReview.current = card.dataset.approval;
+    const details = card.closest("details");
+    if (details) details.open = true;
+    // Focus the whole request for review. Never preselect the approve action.
+    card.focus({preventScroll:true});
+    card.scrollIntoView({block:"center"});
+  }
 
   useEffect(() => {
     setIsEditingTitle(false);
@@ -1087,6 +1105,7 @@ export function App() {
             {
               id: toolId,
               confirmed_approval_id: event.data.confirmed_approval_id,
+              review: event.data.review,
               search_enrichment: event.data.search_enrichment,
               step: event.data.step,
               source: event.data.source,
@@ -1575,10 +1594,15 @@ export function App() {
               <Settings2 size={18} aria-hidden="true" />
               <span className="runtime-button-label">运行详情</span>
             </button>
-            <div className={isStreaming ? "runtime-state working" : "runtime-state"} aria-live="polite">
+            {!isStreaming && pendingReviews.length > 0 ?
+              <button className="review-jump" type="button" onClick={goToReview}
+                aria-label={`定位待确认操作，共 ${pendingReviews.length} 项`} title="定位待确认操作，多项时可依次查看">
+                <ShieldCheck size={16} aria-hidden="true"/><span>待确认</span>{pendingReviews.length}
+              </button>
+              : <div className={isStreaming ? "runtime-state working" : "runtime-state"} aria-live="polite">
               {isStreaming ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <CircleDot size={16} />}
               {status}
-            </div>
+            </div>}
           </div>
         </header>
 

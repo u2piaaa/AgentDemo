@@ -54,8 +54,9 @@ _STYLE = re.compile(
 )
 _INTERVAL = re.compile(r"(?:过去|最近|近|上|前)\s*(\d{1,3})\s*(天|日|周|个月|月)|\b(?:past|last)\s+(\d{1,3})\s+(day|week|month)s?\b", re.I)
 _FORMAT = re.compile(
-    r"(?:请|并|再)?(?:用中文|附上来源|附来源|列出来源|给出来源|提供来源|分条|分点|简要|逐条|列点|条列|并请|并且|并用|详细地|列出|列举|归纳|总结|概括|说明一下)(?:一下|回答)?"
-    r"|\b(?:summari[sz]e|summary|bullet(?: points?)?s?|list|answer in (?:chinese|english)|respond in chinese|cite (?:your )?sources)\b",
+    r"(?:请|并|再)?(?:(?:标明|标注|注明|附上?|列出|给出|提供)(?:参考)?(?:来源(?:链接)?|出处|原文链接|链接)"
+    r"|用中文|分条|分点|简要|逐条|列点|条列|并请|并且|并用|详细地|列出|列举|归纳|总结|概括|说明一下)(?:一下|回答)?"
+    r"|\b(?:summari[sz]e|summary|bullet(?: points?)?s?|list|answer in (?:chinese|english)|respond in chinese|(?:with|cite|include|provide|show) (?:your |the )?(?:sources|citations))\b",
     re.I,
 )
 _WRAPPER = re.compile(r"^(?:search query|query|rewritten query|final query|搜索词|查询词?|检索词)\s*[:：]\s*", re.I)
@@ -109,7 +110,8 @@ def search_intent(message: str) -> SearchIntent | None:
     elif local or style or (
         not news and re.search(
             r"(?:我们?|自己|你)(?:把|的|今天|昨天|现在|最近|上次|有|要|在|刚|做|说|放|记|发|\s*和)"
-            r"|文件(?!格式)|待办|日程|会议纪要|日历|我家|\b(?:mine|my|our|your|myself|we|i)\b", text, re.I,
+            r"|文件(?!格式)|待办|日程|会议纪要|日历|我家|\b(?:mine|my|our|your|myself|we|i)\b",
+            _FORMAT.sub(" ", text), re.I,
         ) and not re.search(r"天气|气温|汇率|价格|\b(?:weather|rates?|prices?)\b", text, re.I)
     ):
         return None

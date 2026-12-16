@@ -212,7 +212,15 @@ export type AgentPlanData = {
   requires_confirmation: boolean;
 };
 
+export type ActionReview = {
+  permission: string;
+  transport: string;
+  service?: string;
+  host?: string;
+};
+
 export type ToolCallData = {
+  review?: ActionReview;
   confirmed_approval_id?: string;
   search_enrichment?: boolean;
   step?: number;

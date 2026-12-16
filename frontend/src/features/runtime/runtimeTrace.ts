@@ -1,4 +1,5 @@
 import type {
+  ActionReview,
   AgentPlanData,
   AgentRun,
   Citation,
@@ -37,6 +38,8 @@ export type ToolTrace = {
   search_enrichment?: boolean;
   page_title?: string;
   approval_status?: string;
+  approval_expires_at?: string;
+  review?: ActionReview;
 };
 
 export type ExecutionTrace = {
@@ -258,6 +261,16 @@ function normalizeToolStatus(status: unknown): ToolStatus {
   return "failed";
 }
 
+function readReview(raw: unknown): ActionReview | undefined {
+  if (!isRecord(raw) || typeof raw.permission !== "string" || typeof raw.transport !== "string") return;
+  return {
+    permission: raw.permission,
+    transport: raw.transport,
+    service: stringFromRecord(raw, "service"),
+    host: stringFromRecord(raw, "host"),
+  };
+}
+
 function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((item, index) => {
@@ -297,6 +310,8 @@ function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
         trace_id: typeof result?.trace_id === "string" ? result.trace_id : undefined,
         requires_confirmation: !resolved && isConfirmationBlock(item, result),
         approval_id: approvalId,
+        approval_expires_at: stringFromRecord(item, "approval_expires_at"),
+        review: readReview(item.review),
         search_enrichment: item.search_enrichment === true,
         page_title: isRecord(item.search_target) ? stringFromRecord(item.search_target, "title") : undefined,
         confirmed_approval_id: stringFromRecord(item, "confirmed_approval_id"),

@@ -25,3 +25,34 @@
   .run-card .confirmation-actions { gap: 6px; }
   .run-card .confirmation-actions button { min-height: 44px; padding: 8px 10px; }
 }
+
+.run-card .provider-row { gap: 5px 10px; font-size: 12px; line-height: 1.6; color: var(--text-soft); }
+.run-card .provider-row code { font-size: 11px; unicode-bidi: isolate; }
+.run-card .provider-row .action-domain { color: var(--text); font-weight: 600; }
+.permission-label.write, .permission-label.execute, .permission-label.destructive { color: var(--danger); font-weight: 600; }
+.action-fields { border-radius: 8px; background: var(--surface-soft); margin: 10px 0; padding: 3px 12px; }
+.action-fields > div { display: grid; grid-template-columns: minmax(90px, 25%) minmax(0,1fr); gap: 10px; padding: 8px 0; }
+.action-fields > div + div { border-top: 1px solid var(--line); }
+.action-fields dt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; line-height: 1.5; }
+.action-fields dt, .approval-time { color: var(--text-soft); font-size: 12px; }
+.action-fields code { font-size: 11px; }
+.action-fields dd { margin: 0; overflow-wrap: anywhere; font-weight: 550; line-height: 1.5; white-space: pre-wrap; }
+.approval-time { display: block; margin-top: 8px; }
+@container canvas (max-width: 440px) {
+  .run-card .provider-row { gap: 4px 7px; }
+  .action-fields > div { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .action-fields { padding: 2px 9px; }
+}
+
+.review-jump {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  flex-shrink: 0; padding: 6px 10px; min-height: 36px; font-weight: 600; font-size: 12px;
+  background: var(--primary-soft); color: var(--primary-strong);
+  border: 1px solid transparent; border-radius: 12px; font-variant-numeric: tabular-nums;
+}
+.review-jump:hover { border-color: var(--primary); }
+.run-card [data-approval]:focus { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (max-width: 680px) {
+  .review-jump { min-width: 44px; min-height: 44px; padding: 5px; }
+  .review-jump span, .topbar-actions:has(.review-jump) .app-shortcut { display: none; }
+}

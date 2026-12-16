@@ -205,19 +205,24 @@ class AgentResponsePolicy:
                     "service or choosing another source.")
         if latest.get("tool_name") != WEB_SEARCH_TOOL_NAME:
             return None
-        error = str(result.get("error") or status or "unknown error")
+        # Upstream diagnostics belong to the scrubbed tool history. Never
+        # interpolate an arbitrary provider response into a saved answer.
+        service = get_search_provider(self.settings)
         if self._message_has_cjk(state.message):
-            return (
-                f"我没能完成这次联网搜索：{error}\n\n"
-                "因为没有成功获取搜索结果，我不会编造今天的新闻摘要。"
-                "请在后端配置 `WEB_SEARCH_PROVIDER` 和对应 `WEB_SEARCH_API_KEY` 后重试。"
+            guidance = (
+                "请在「工作区设置 → 模型与外部服务」配置联网搜索。自行部署时检查 "
+                "`WEB_SEARCH_PROVIDER`，按所选服务的要求填写地址和密钥。"
+                if service.problem else
+                "请在「工作区设置 → 模型与外部服务」测试搜索连接，并在工具历史中查看错误。"
             )
-        return (
-            f"I could not complete the web search: {error}\n\n"
-            "Because no search results were retrieved, I will not invent a news summary. "
-            "Configure `WEB_SEARCH_PROVIDER` and the matching `WEB_SEARCH_API_KEY` on the "
-            "backend, then try again."
+            return "我没能完成这次联网搜索，未取得可核实的来源，不会编造搜索结果。\n\n" + guidance
+        guidance = (
+            "Configure search in workspace settings. For self-hosted setups check "
+            "`WEB_SEARCH_PROVIDER` and the selected service's endpoint and authentication."
+            if service.problem else
+            "Test the search connection in workspace settings and check the error in tool history."
         )
+        return "I could not complete the web search. No sources were retrieved. " + guidance
 
     def _message_has_cjk(self, message: str) -> bool:
         return any("\u4e00" <= char <= "\u9fff" for char in message)
@@ -273,16 +278,15 @@ class AgentResponsePolicy:
             return None
         if self._message_has_cjk(state.message):
             return (
-                f"我已经完成 {provider} 搜索，但搜索结果网页正文全部抓取失败，"
-                "所以先基于搜索结果标题、摘要和来源链接给你一个降级版总结：\n\n"
+                f"{provider} 已返回搜索结果。这次未能读取网页正文，以下内容来自搜索摘要。\n\n"
                 + "\n\n".join(lines)
-                + "\n\n注意：以上不是网页正文深度分析；请稍后重试网页抓取或更换可访问来源。"
+                + "\n\n可在网页来源中核对链接，或稍后重试读取原文。"
             )
         return (
             f"The {provider} search succeeded, but every search-result page fetch failed. "
-            "Here is a fallback summary from the search titles, snippets, and source URLs:\n\n"
+            "This fallback summary uses only titles, snippets and source URLs.\n\n"
             + "\n\n".join(lines)
-            + "\n\nNote: this is not a full page-body analysis; retry fetching later or use accessible sources."
+            + "\n\nOpen a source to verify the page, or retry the fetch later."
         )
 
     def _latest_successful_web_search_call(self, state: AgentExecutionState) -> dict | None:

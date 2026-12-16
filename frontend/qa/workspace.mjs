@@ -389,7 +389,14 @@ async function webRun() {
   await send("请联网搜索星云系统的最新发布说明，标明来源。");
   await b("确认执行").waitFor();
   assert.deepEqual(readLines("searched.txt"), []);
+  assert.match(await pending.innerText(), /搜索公开网页/);
   assert.match(await pending.innerText(), /web_search/);
+  assert.match(await pending.innerText(), /http-json/);
+  assert.match(await pending.innerText(), /127\.0\.0\.1/);
+  assert.match(await pending.innerText(), /查询词/);
+  assert.doesNotMatch(await pending.innerText(), /标明来源/);
+  assert.match(await pending.innerText(), /有效至/);
+  await capture(page, "search-review");
   assert.equal(await b("用已有内容回答").count(), 0);
   await b("确认执行").click();
   await b("用已有内容回答").waitFor();
@@ -472,6 +479,8 @@ async function guidedRun() {
   await scan("Second approval after reload");
   assert.match(await pending.innerText(), /青云厅/);
   assert.deepEqual(readLines("meeting.txt"), ["room"]);
+  assert.match(await pending.innerText(), /本机进程/);
+  assert.match(await pending.innerText(), /有效至/);
   await capture(page, "agent-approval");
   await page.setViewportSize({ width: 320, height: 700 });
   await approve.scrollIntoViewIfNeeded();
@@ -542,6 +551,36 @@ async function mobile() {
   console.log("PASS dark mobile approval, refresh, one MCP call, two answers, history, 320px input");
 }
 
+async function reviewQueue() {
+  const { page, ctx, q, b, send, scan } = await open(true);
+  const before = readLines("fetch.txt");
+  for (const [i, path] of ["one","two"].entries()) {
+    await send("请读取 https://example.com/" + path);
+    await b("定位待确认操作，共 " + (i+1) + " 项").waitFor();
+  }
+  await page.reload();
+  const jump = b("定位待确认操作，共 2 项");
+  await jump.waitFor();
+  await page.setViewportSize({width:320, height:660});
+  await q(".execution-trace").first().locator("summary").click();
+  for (const path of ["one","two"]) {
+    await jump.click();
+    const card = q("[data-approval]:focus");
+    assert((await card.innerText()).includes("example.com/" + path));
+    assert.deepEqual(readLines("fetch.txt"), before);
+  }
+  await scan("Locate multiple pending approvals at 320px");
+  await b("取消",q("[data-approval]:focus")).click();
+  await b("定位待确认操作，共 1 项").waitFor();
+  await b("定位待确认操作，共 1 项").click();
+  assert((await q("[data-approval]:focus").innerText()).includes("example.com/one"));
+  await b("取消", q("[data-approval]:focus")).click();
+  await q(".review-jump").waitFor({state:"detached"});
+  assert.deepEqual(readLines("fetch.txt"), before);
+  await ctx.close();
+  console.log("PASS mobile navigation across two pending approvals, no accidental execution");
+}
+
 // Opt-in, no canned planner responses. Two tool results are deliberately
 // unavailable until their corresponding user confirmations.
 async function localPlanner() {
@@ -604,6 +643,7 @@ try {
     await desktop();
     await pairedViews();
     await mobile();
+    await reviewQueue();
   }
   assert.deepEqual(errors, []);
 } finally {
