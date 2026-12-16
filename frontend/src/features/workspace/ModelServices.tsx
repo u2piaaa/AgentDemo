@@ -1,64 +1,102 @@
-import { ArrowDownWideNarrow, Box, ChevronDown, Cpu, Database, MessagesSquare, ScanText } from "lucide-react";
-import { CopyButton } from "../chat/MessageContent";
+import {
+  ArrowDownWideNarrow, Box, ChevronDown, Cpu, Database, Globe2, Layers3, MessagesSquare, Plug, ScanText,
+} from "lucide-react";
 import { inClient, ModelSettingsLink, onDevice } from "./LocalAccess";
+import { ServiceTemplate, type ServiceRole } from "./ServiceTemplate";
 import { useWorkspace } from "./Workspace";
-import type { Catalog } from "./types";
+import type { Catalog, Model } from "./types";
 
-// These are intentionally static, blank examples. Never reconstruct a configuration from a catalog.
 const roles = [
   {
-    id: "primary",
-    title: "主对话",
-    icon: MessagesSquare,
-    fallback: "可选 · 生成回答与摘要",
-    help: "使用支持 Chat Completions 的服务。填写根地址，保留服务要求的 /v1 等路径，程序会追加 /chat/completions。可用 JSON 数组添加同一服务的其他模型，供并排对照或按问题自动选择。",
-    template: "LLM_BASE_URL=\nLLM_CHAT_MODEL=\nLLM_API_KEY=\nLLM_EXTRA_MODELS=[]",
+    id: "primary", title: "主对话", icon: MessagesSquare, fallback: "生成回答和摘要",
+    help: "发送问题、必要历史和你选中的上下文。可选择 Chat Completions、Responses 或 Messages，同一服务的多个模型可并排对照或按问题选择。",
   },
   {
-    id: "secondary",
-    title: "第二对话",
-    icon: Box,
-    fallback: "可选 · 切换服务或对照回答",
-    help: "填写另一个兼容服务的根地址、模型名和独立密钥。只在你选择它时接收问题和上下文。并排对照时所选服务都会收到同一批资料。",
-    template: "SECONDARY_LLM_BASE_URL=\nSECONDARY_LLM_CHAT_MODEL=\nSECONDARY_LLM_API_KEY=",
+    id: "secondary", title: "第二对话", icon: Box, fallback: "切换服务或对照回答",
+    help: "使用独立的地址、协议、模型和密钥。选中后会收到问题和上下文。并排对照时，所选服务都会收到同一批资料。",
   },
   {
-    id: "local",
-    title: "本机模型",
-    icon: Cpu,
-    fallback: "可选 · 接入本机推理服务",
-    help: "先在运行后端的电脑上启动兼容服务，按实际端口和路径填写根地址。模型名用 JSON 数组，按服务中已安装的名称填写。仅接受回环地址，始终不附带密钥。",
-    template: "LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1\nLOCAL_LLM_MODELS=[]",
+    id: "local", title: "本机模型", icon: Cpu, fallback: "接入本机推理服务",
+    help: "先在运行后端的电脑上启动推理服务，按实际端口和路径填写地址。仅接受回环地址，不发送密钥。联网搜索和外部向量化可分别关闭。",
   },
   {
-    id: "embedding",
-    title: "向量化",
-    icon: Database,
-    fallback: "保留本地检索",
-    help: "需要支持 /embeddings 的根地址和 1536 维模型。勾选向量索引时会发送资料分段，启用语义检索时会发送问题。切换服务或模型后，可在资料详情中重新建立索引。",
-    template: "EMBEDDING_BASE_URL=\nEMBEDDING_MODEL=\nEMBEDDING_API_KEY=",
+    id: "embedding", title: "向量化", icon: Database, fallback: "保留本地检索",
+    help: "支持 1 至 1536 维。建立向量索引时发送资料分段，语义检索时发送问题。只有接口支持时才勾选指定维度。更换服务、模型或维度后需重新建立索引。",
   },
   {
-    id: "rerank",
-    title: "重排",
-    icon: ArrowDownWideNarrow,
-    fallback: "使用本地排序",
-    help: "填写 Jina 兼容重排服务的完整 POST 地址，包含请求路径。启用语义检索后，服务会收到问题和候选片段。关闭后继续使用本地排序。",
-    template: "RAG_RERANK_MODE=api\nRAG_RERANK_URL=\nRAG_RERANK_MODEL=\nRAG_RERANK_API_KEY=",
+    id: "rerank", title: "重排", icon: ArrowDownWideNarrow, fallback: "使用本地排序",
+    help: "填写 Jina 或 Cohere 兼容服务的完整 POST 地址。启用语义检索后会发送问题和候选片段。停用时继续使用本地排序。",
+  },
+  {
+    id: "custom", title: "更多对话", icon: Layers3, fallback: "按需添加独立服务",
+    help: "在 Windows 设置中点击「＋ 对话服务」。源码部署可在数组中添加多项，每项使用独立标识、根地址或完整地址、模型列表和密钥。",
+  },
+  {
+    id: "search", title: "联网搜索", icon: Globe2, fallback: "关闭时不向搜索引擎发送查询",
+    help: "按需接入搜索 API。Tavily 和 Brave 可采用默认地址。自建接口或 SearXNG 需填写完整地址。搜索前确认、模型改写搜索词、用 Fetch MCP 读取原文可分别设置。",
+  },
+  {
+    id: "mcp", title: "MCP 工具", icon: Plug, fallback: "控制网页读取和外部工具",
+    help: "工具发现会联系允许的服务。实际执行按工具权限核对参数并记录。Windows 可添加远程 MCP，或仅允许指定服务。自行部署先准备私有 mcp.servers.json，凭据引用环境变量。",
   },
 ] as const;
 
-type Role = (typeof roles)[number]["id"];
+const protocols: Record<string, string> = {
+  "chat-completions": "Chat Completions", responses: "Responses", messages: "Messages",
+  searxng: "SearXNG", tavily: "Tavily", brave: "Brave", "http-json": "HTTP JSON", mock: "测试服务",
+};
 
-function detailsFor(id: Role, catalog: Catalog) {
-  if (id === "embedding") return catalog.embedding_host;
-  if (id === "rerank") return catalog.rerank_host;
-  const models = catalog.models.filter((model) => {
-    if (id === "primary") return model.id === "default" || model.id.startsWith("extra-");
-    return id === "secondary" ? model.id === "openai" : model.id.startsWith("loop-");
-  });
-  if (!models.length) return null;
-  return models.map((m) => m.name).join("、") + " · " + models[0].host;
+function group(model: Model) {
+  if (model.group) return model.group.split(":")[1] ? "custom" : model.group;
+  if (model.id === "default" || model.id.startsWith("extra-")) return "primary";
+  return model.id === "openai" ? "secondary" : model.id.startsWith("loop-") ? "local" : "extractive";
+}
+
+function detailsFor(id: ServiceRole, catalog: Catalog) {
+  if (id === "embedding") {
+    return catalog.embedding_host ? catalog.embedding_host + " · " + (catalog.embedding_dimensions ?? 1536) + " 维" : "";
+  }
+  if (id === "rerank") {
+    return catalog.rerank_host ? catalog.rerank_host + " · " + (catalog.rerank_protocol ?? "jina") : "";
+  }
+  if (id === "search") {
+    const search = catalog.search;
+    return search?.configured ? [protocols[search.provider] || search.provider, search.host].filter(Boolean).join(" · ") : "";
+  }
+  if (id === "mcp") {
+    if (!catalog.mcp_client) return "";
+    return catalog.mcp_servers?.filter((s) => s.status !== "disabled").map((s) => s.name).join("、") ?? "";
+  }
+  const models = catalog.models.filter((model) => group(model) === id);
+  if (!models.length) return "";
+  if (id === "custom") return [...new Set(models.map((m) => m.group?.split(":")[1] + " · " + m.host))].join("、");
+  const protocol = models[0].protocol;
+  return [models.map((m) => m.name).join("、"), models[0].host, protocol && protocols[protocol]].filter(Boolean).join(" · ");
+}
+
+function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
+  const search = catalog.search;
+  if (id === "search" && search?.configured) return (
+    <p className="service-current">
+      当前每次最多 {search.max_results} 条，超时 {search.timeout} 秒。
+      {search.require_confirmation ? "发送前确认。" : "允许自动发送。"}
+      {search.rewrite ? "模型可改写搜索词。" : "本地整理搜索词。"}
+      {search.fetch && catalog.mcp_servers?.some((s) => s.name === "fetch" && s.status !== "disabled")
+        ? "可申请读取结果原文。" : "仅使用搜索摘要。"}
+    </p>
+  );
+  if (id === "mcp") return (
+    <div className="service-current">
+      {catalog.mcp_client ? "已按工作区设置筛选服务。" : "MCP 客户端已关闭。"}
+      {catalog.mcp_servers?.map((server) => (
+        <div key={server.name}>{server.name} · {server.transport} · {
+          server.status === "ready" ? "可用" : server.status === "disabled" ? "已停用"
+            : server.status === "error" ? "连接失败" : "已配置"
+        }</div>
+      ))}
+    </div>
+  );
+  return null;
 }
 
 export function ModelServices() {
@@ -67,64 +105,47 @@ export function ModelServices() {
   return (
     <section className="model-services" aria-labelledby="service-title">
       <div className="service-heading">
-        <h3 id="service-title">
-          <Box size={18} />
-          模型与检索服务
-        </h3>
+        <h3 id="service-title"><Box size={18} />模型与外部服务</h3>
         <ModelSettingsLink />
       </div>
       <div className="service-local">
         <ScanText size={18} />
-        <span>
-          <strong>本地摘录始终可用</strong>
+        <span><strong>本地摘录始终可用</strong>
           {catalog?.local_encoder ? " · 本机语义检索已就绪" : " · 无需配置 API"}
         </span>
       </div>
       <p>
         {native
-          ? "在 Windows 窗口里分别设置服务、测试连接。保存后可立即重连或下次启动时生效。"
-          : "按需展开下方服务，复制空白模板。在后端的私有 backend/.env 中填入自己的服务信息，再重启后端。"}
+          ? "打开模型设置，可增删服务、获取模型列表和测试连接。保存后可立即重连或下次启动时生效。"
+          : "展开服务并选择协议，复制空白模板。在后端私有 backend/.env 填入服务信息后重启后端。"}
         浏览器不会收到密钥。
       </p>
-      {!catalog ? (
-        <p role="status">正在读取模型配置…</p>
-      ) : (
-        roles.map(({ id, title, icon: Icon, fallback, help, template }) => {
-          const detail = detailsFor(id, catalog);
-          const incomplete = catalog.incomplete_services?.includes(id);
-          return (
-            <details className="service-role" key={id}>
-              <summary>
-                <Icon size={17} />
-                <strong>{title}</strong>
-                <span className="service-destination">{detail || fallback}</span>
-                <span className={"service-state" + (incomplete ? " invalid" : detail ? " active" : "")}>
-                  {incomplete ? "检查配置" : detail ? "已配置" : "未接入"}
-                </span>
-                <ChevronDown className="service-chevron" size={16} />
-              </summary>
-              <div className="service-explanation">
-                {incomplete && (
-                  <p className="service-warning">
-                    此项暂未启用。请核对地址、模型及密钥，远程地址需使用 HTTPS。
-                  </p>
-                )}
-                <p>{help}</p>
-                <div className="service-template">
-                  <div>
-                    <span>自行部署 · backend/.env</span>
-                    <CopyButton text={template} label={"复制" + title + "空白模板"} />
-                  </div>
-                  <pre>{template}</pre>
-                </div>
-              </div>
-            </details>
-          );
-        })
-      )}
-      <p className="service-note">
-        “已配置”表示已读取设置。远程地址需使用 HTTPS。新部署可只接入一项，其余保持空白。
-      </p>
+      {!catalog ? <p role="status">正在读取服务配置…</p> : roles.map(({ id, title, icon: Icon, fallback, help }) => {
+        const detail = detailsFor(id, catalog);
+        const incomplete = catalog.incomplete_services?.includes(id);
+        return (
+          <details className="service-role" data-service={id} key={id}>
+            <summary>
+              <Icon size={17} />
+              <strong>{title}</strong>
+              <span className="service-destination">{detail || fallback}</span>
+              <span className={"service-state" + (incomplete ? " invalid" : detail ? " active" : "")}>
+                {incomplete ? "检查配置" : detail ? "已配置" : id === "mcp" && !catalog.mcp_client ? "已停用" : "未接入"}
+              </span>
+              <ChevronDown className="service-chevron" size={16} />
+            </summary>
+            <div className="service-explanation">
+              {incomplete && <p className="service-warning">{id === "mcp"
+                ? "部分服务未启用。检查服务名是否重复，是否允许此连接和传输方式。"
+                : "部分配置未启用。请核对协议、地址、模型、维度及密钥。远程地址需使用 HTTPS。"}</p>}
+              <LiveSettings id={id} catalog={catalog} />
+              <p>{help}</p>
+              <ServiceTemplate id={id} title={title} />
+            </div>
+          </details>
+        );
+      })}
+      <p className="service-note">“已配置”表示已读取设置。实际可用性请用测试连接核对。外部服务仅按所选用途接收数据。</p>
     </section>
   );
 }

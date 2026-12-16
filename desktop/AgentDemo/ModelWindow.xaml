@@ -1,13 +1,22 @@
 <Window x:Class="AgentDemo.ModelWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="AgentDemo · 模型设置" Width="758" Height="704" MinHeight="440" MinWidth="594"
+    Title="AgentDemo · 模型设置" Width="830" Height="796" MinHeight="490" MinWidth="650"
     WindowStartupLocation="CenterOwner" Background="White" FontFamily="Microsoft YaHei UI"
     FontSize="14" Foreground="#22243B" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
     <Style TargetType="TextBlock">
       <Setter Property="TextWrapping" Value="Wrap"/>
       <Setter Property="LineHeight" Value="23"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="MinHeight" Value="38"/>
+      <Setter Property="Padding" Value="9,8"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="MinHeight" Value="25"/>
     </Style>
     <Style TargetType="TextBox">
       <Setter Property="Padding" Value="9,7"/>
@@ -44,7 +53,7 @@
       </Setter>
     </Style>
     <Style TargetType="TabItem">
-      <Setter Property="MinWidth" Value="128"/>
+      <Setter Property="Width" Value="153"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -72,9 +81,9 @@
   </Window.Resources>
   <DockPanel Margin="26,19,26,18">
     <StackPanel DockPanel.Dock="Top">
-      <TextBlock FontSize="23" FontWeight="SemiBold" LineHeight="34" Text="模型设置"/>
+      <TextBlock FontSize="23" FontWeight="SemiBold" LineHeight="34" Text="模型与外部服务"/>
       <TextBlock Margin="0,4,0,13" Foreground="#54576F"
-                 Text="各项服务可以单独设置。未接入服务时，仍可离线使用资料库、图谱和本地摘录。"/>
+                 Text="分别设置模型、搜索和 MCP 工具。未接入服务时，仍可离线使用资料库、图谱和本地摘录。"/>
     </StackPanel>
     <StackPanel DockPanel.Dock="Bottom">
       <TextBlock x:Name="Warning" Foreground="#A32742" Margin="0,5" AutomationProperties.LiveSetting="Assertive"/>
@@ -92,6 +101,30 @@
     </StackPanel>
     <TabControl x:Name="Services" TabStripPlacement="Left" BorderBrush="#E5E4EC" BorderThickness="1,0,0,0"
                 Background="White" Padding="18,0,0,0" HorizontalContentAlignment="Stretch"
-                VerticalContentAlignment="Stretch" AutomationProperties.Name="模型用途"/>
+                VerticalContentAlignment="Stretch" AutomationProperties.Name="服务用途">
+      <TabControl.Template>
+        <ControlTemplate TargetType="TabControl">
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="163"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Bottom" Margin="0,8,12,0">
+                <Button x:Name="AddChat" Content="＋ 对话服务" Click="AddChatService" Margin="0,0,0,7"/>
+                <Button x:Name="AddMcp" Content="＋ 远程 MCP" Click="AddMcpService"/>
+              </StackPanel>
+              <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                            Focusable="False">
+                <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+              </ScrollViewer>
+            </DockPanel>
+            <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="#E5E4EC" Padding="18,0,0,0">
+              <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"/>
+            </Border>
+          </Grid>
+        </ControlTemplate>
+      </TabControl.Template>
+    </TabControl>
   </DockPanel>
 </Window>

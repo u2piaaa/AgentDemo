@@ -13,7 +13,7 @@ namespace AgentDemo
         // Keep the original entropy for existing installations. Version the encrypted payload.
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("AgentDemo.ModelProfile.1");
         private static string FileName(string folder) => Path.Combine(folder, "models.dat");
-        private const int MaxBytes = 131072;
+        private const int MaxBytes = 512 * 1024;
         private readonly ModelService[] services;
 
         private sealed class Stored
@@ -30,10 +30,21 @@ namespace AgentDemo
         internal ModelProfile(params ModelService[] entries)
         {
             services = entries.Where(entry => entry != null).ToArray();
-            if (services.Select(s => s.Role).Distinct().Count() != services.Length ||
-                services.Any(s => !Enum.IsDefined(typeof(ServiceRole), s.Role)))
+            if (services.Any(s => !Enum.IsDefined(typeof(ServiceRole), s.Role)))
                 throw new InvalidDataException();
+            foreach (var group in services.GroupBy(s => s.Role))
+            {
+                if (ModelService.Dynamic(group.Key))
+                {
+                    if (group.Count() > 12 || group.Any(s => s.Disabled || !ServiceOptions.IsName(s.Options.Id))
+                        || group.Select(s => s.Options.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != group.Count())
+                        throw new ArgumentException("新增的同类服务标识不能重复，每类最多添加 12 项。");
+                }
+                else if (group.Count() != 1) throw new InvalidDataException();
+            }
         }
+
+        internal ModelService[] Added => services.Where(s => ModelService.Dynamic(s.Role)).ToArray();
 
         internal ModelService Find(ServiceRole role) => services.SingleOrDefault(s => s.Role == role);
 
@@ -53,10 +64,11 @@ namespace AgentDemo
                     return new ModelProfile(ModelService.Create(role, saved.Endpoint,
                         string.Join("\n", saved.Models), saved.Key));
                 }
-                if (saved.Version != 2 || saved.Services == null || saved.Services.Any(s => s == null))
+                if ((saved.Version != 2 && saved.Version != 3) || saved.Services == null || saved.Services.Any(s => s == null))
                     throw new InvalidDataException();
                 return new ModelProfile(saved.Services.Select(s => s.Disabled ? ModelService.Off(s.Role) :
-                    ModelService.Create(s.Role, s.Endpoint, string.Join("\n", s.Models), s.Key)).ToArray());
+                    ModelService.Create(s.Role, s.Endpoint, string.Join("\n", s.Models), s.Key,
+                                        options: s.Options)).ToArray());
             }
             finally { Array.Clear(data, 0, data.Length); }
         }
@@ -70,7 +82,8 @@ namespace AgentDemo
                 return;
             }
             PrivateFolders.Create(folder);
-            var payload = new { Version = 2, Services = profile.services };
+            profile.ApplyTo(new StringDictionary()); // Validate the per-variable Windows size limit before saving.
+            var payload = new { Version = 3, Services = profile.services };
             var json = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(payload));
             string pending = path + "." + Guid.NewGuid().ToString("N");
             try
@@ -90,7 +103,16 @@ namespace AgentDemo
 
         internal void ApplyTo(StringDictionary env)
         {
-            foreach (var service in services) service.ApplyTo(env);
+            foreach (var service in services.Where(s => !ModelService.Dynamic(s.Role))) service.ApplyTo(env);
+            foreach (var group in Added.GroupBy(s => s.Role))
+            {
+                bool chat = group.Key == ServiceRole.Custom;
+                string name = chat ? "DESKTOP_CHAT_SERVICES" : "DESKTOP_MCP_SERVICES";
+                string data = new JavaScriptSerializer().Serialize(group.Select(s =>
+                    chat ? s.ChatEntry() : s.RemoteEntry()).ToArray());
+                if (data.Length >= 32000) throw new ArgumentException("新增服务配置过长，请减少模型或服务数量。");
+                env[name] = data;
+            }
         }
     }
 }

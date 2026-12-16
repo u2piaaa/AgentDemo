@@ -84,9 +84,10 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
     second = settings.secondary
     additional("secondary", second, [second.model, *settings.secondary_llm_extra_models],
                settings.secondary_llm_options)
-    for profile in settings.chat_services:
-        service = ModelService(profile.base_url, profile.models[0], profile.api_key)
-        additional(f"custom:{profile.id}", service, profile.models, profile.options)
+    for prefix, profiles in (("custom", settings.chat_services), ("desktop", settings.desktop_chat_services)):
+        for profile in profiles:
+            service = ModelService(profile.base_url, profile.models[0], profile.api_key)
+            additional(f"{prefix}:{profile.id}", service, profile.models, profile.options)
     # A separate optional loopback provider can be compared with a remote
     # model. Never forward provider credentials or require a hosted account.
     endpoint = settings.local_llm_base_url
@@ -168,7 +169,8 @@ def model_catalog(settings: Settings) -> dict:
         if not service.enabled and (service.url or service.model or role == "rerank"):
             incomplete.append(role)
     active_groups = {route.group for route in routes.values()}
-    if any(f"custom:{p.id}" not in active_groups for p in settings.chat_services):
+    if (any(f"custom:{p.id}" not in active_groups for p in settings.chat_services)
+            or any(f"desktop:{p.id}" not in active_groups for p in settings.desktop_chat_services)):
         incomplete.append("custom")
     search = get_search_provider(settings)
     if search.name != "disabled" and search.problem:

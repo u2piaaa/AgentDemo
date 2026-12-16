@@ -26,6 +26,15 @@ class ChatOptions(BaseModel):
     anthropic_version: Literal["2023-06-01", "2026-10-21"] = "2026-10-21"
 
 
+class McpHttpProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")
+    url: str = Field(repr=False)
+    auth: AuthMode = "auto"
+    api_key: str = Field(default="", repr=False, exclude=True)
+
+
 class ChatProfile(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -124,6 +133,9 @@ class Settings(BaseSettings):
     chat_services: list[ChatProfile] = Field(
         default_factory=list, max_length=24, repr=False, exclude=True,
     )
+    desktop_chat_services: list[ChatProfile] = Field(
+        default_factory=list, max_length=12, repr=False, exclude=True,
+    )
     local_llm_base_url: str = "http://127.0.0.1:8080/v1"
     local_llm_models: list[str] = Field(default_factory=list, max_length=24)
     tool_timeout_seconds: int = 30
@@ -171,6 +183,9 @@ class Settings(BaseSettings):
     web_search_base_url: str = ""
     web_search_max_results: int = 5
     web_search_timeout_seconds: int = 10
+    desktop_mcp_services: list[McpHttpProfile] = Field(
+        default_factory=list, max_length=12, repr=False, exclude=True,
+    )
     mcp_enabled: bool = True
     mcp_server_enabled: bool = True
     mcp_client_enabled: bool = True
@@ -186,7 +201,7 @@ class Settings(BaseSettings):
     mcp_server_bind_host: str = "127.0.0.1"
     mcp_max_concurrent_tool_calls: int = 4
 
-    @field_validator("chat_services")
+    @field_validator("chat_services", "desktop_chat_services")
     @classmethod
     def distinct_chat_profiles(cls, items: list[ChatProfile]) -> list[ChatProfile]:
         if len({p.id.casefold() for p in items}) != len(items):

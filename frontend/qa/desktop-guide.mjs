@@ -50,7 +50,7 @@ function examples(title) {
     figure("knowledge-cloud", "在主题词云中点选青岚，筛选同项目的记忆和文档。"),
     figure("knowledge-answer", "在新对话中沿人物和项目找回预算，逐条展开依据。"));
   if (title === "管理长期记忆") return figure("knowledge-list", "从长期记忆返回原始对话、查看变更、更正或忘记。");
-  if (title === "模型和数据去向") return figure("model-services", "初次打开时各项服务均未接入。点击打开模型设置，单独配置所需的服务。");
+  if (title === "模型和数据去向") return figure("model-services", "初次使用可以直接离线检索。打开模型设置后，可分别接入对话、向量化、重排、搜索和 MCP 工具。");
   if (title === "找回原账号与设置启动密码") {
     return figure("account-settings", "点击左下角的本地工作区，在设置顶部关联已有账号或设置启动密码。图中网页端口为测试示例，请以本机为准。");
   }

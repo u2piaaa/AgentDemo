@@ -58,8 +58,21 @@ async def changes(
 
 
 @router.get("/models")
-async def available_models(user: CurrentUser):
-    return model_catalog(get_settings())
+async def available_models(request: Request, user: CurrentUser):
+    settings = get_settings()
+    catalog = model_catalog(settings)
+    client = getattr(request.app.state, "mcp_client", None)
+    servers = client.list_servers() if client and settings.mcp_client_active else []
+    catalog["mcp_servers"] = [
+        {key: server[key] for key in ("name", "transport", "status")}
+        for server in servers
+    ]
+    active = client.active_desktop_servers() if client else set()
+    if settings.mcp_client_active and any(
+        profile.name not in active for profile in settings.desktop_mcp_services
+    ):
+        catalog["incomplete_services"].append("mcp")
+    return catalog
 
 
 @router.get("/knowledge-map")

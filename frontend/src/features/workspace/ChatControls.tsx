@@ -409,7 +409,9 @@ function ModelEditor() {
                   ? "本机查找原文，不联网、不生成回答"
                   : t.provider === "loopback"
                     ? "本机推理 · " + t.host
-                    : t.id === "openai" ? "第二对话 · " + t.host : t.host
+                    : t.group === "secondary" || t.id === "openai"
+                      ? "第二对话 · " + t.host
+                      : t.group?.includes(":") ? t.group.split(":")[1] + " · " + t.host : t.host
               }
               active={ids.includes(t.id)}
               click={() => select(t.id)}

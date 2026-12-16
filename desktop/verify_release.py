@@ -105,6 +105,81 @@ def api(port, path, token="", data=None, stream=False):
         return json.load(response)
 
 
+def test_api_probes(app):
+    seen = []
+    paths = {
+        "models": {"api-key": "main-key"},
+        "responses": {"api-key": "main-key"},
+        "messages": {"x-api-key": "second-key"},
+        "chat/completions": {},
+        "vectors": {"authorization": "Bearer embed-key"},
+        "rank": {"authorization": "Bearer rank-key"},
+        "search": {"x-subscription-token": "web-key"},
+        "custom": {"authorization": "Bearer extra-key"},
+    }
+
+    class Probe(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def respond(self, payload):
+            self.send_response(200)
+            if isinstance(payload, list):
+                self.send_header("Content-Type", "text/event-stream")
+                text = "".join("data: " + json.dumps(part) + "\n\n" for part in payload)
+            else:
+                self.send_header("Content-Type", "application/json")
+                text = json.dumps(payload)
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+        def do_GET(self):
+            seen.append((self.path.removeprefix("/probe/"), dict(self.headers.items())))
+            self.respond({"data": [{"id": "First"}, {"id": "Second"}, {"id": "not\nvalid"}]})
+
+        def do_POST(self):
+            key = self.path.removeprefix("/probe/")
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append((key, dict(self.headers.items())))
+            if key == "responses":
+                require(body["input"] == [{"role": "user", "content": "Reply OK."}]
+                        and body["store"] is False, "Non-static probe content")
+                self.respond([{"type": "response.output_text.delta", "delta": "OK"},
+                              {"type": "response.completed", "response": {"status": "completed"}}])
+            elif key == "messages":
+                self.respond([{"type": "content_block_delta", "delta": {"type": "text_delta", "text": "OK"}},
+                              {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+                              {"type": "message_stop"}])
+            elif key == "vectors":
+                require(body == {"model": "Embed", "input": ["AgentDemo"], "dimensions": 768}, "Probe dimensions")
+                self.respond({"data": [{"index": 0, "embedding": [1] * 768}]})
+            elif key == "rank":
+                require(body["documents"] == ["blue", "red"] and "return_documents" not in body,
+                        "Rerank diagnostic format")
+                self.respond({"results": [{"index": 0, "relevance_score": 1}, {"index": 1, "relevance_score": 0}]})
+            elif key == "search":
+                require(body == {"q": "AgentDemo", "count": 1}, "Unexpected diagnostic search")
+                self.respond({"web": {"results": [{"url": "https://example.org/a", "title": "ok"}]}})
+            else:
+                self.respond([{"choices": [{"delta": {"content": "OK"}, "finish_reason": "stop"}]}])
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Probe) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            subprocess.run([CHECKS, "--sandbox-probes", app, str(server.server_port)],
+                           check=True, timeout=180)
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+    require([p for p, _ in seen] == list(paths), "Unexpected connection test endpoint or retry")
+    for path, headers in seen:
+        keys = {k.lower(): v for k, v in headers.items()
+                if k.lower() in {"authorization", "x-api-key", "api-key", "x-subscription-token"}}
+        require(keys == paths[path], "Credential mismatch on " + path)
+    print("PASS native model list, seven single-service drafts and shared protocol implementations.")
+
+
 @contextmanager
 def test_model(app, port):
     calls = []
@@ -192,6 +267,7 @@ def test_install(setup, directory, browser=False):
     exe = app / "AgentDemo.exe"
     original = digest(exe)
     require(not personal.exists(), "Installer shipped runtime data")
+    test_api_probes(app)
     def check_browser(phase):
         if browser:
             subprocess.run([

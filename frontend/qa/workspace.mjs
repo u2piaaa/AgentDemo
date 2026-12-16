@@ -326,11 +326,12 @@ async function pairedViews() {
   await scan("Local settings");
   const services = q(".model-services");
   const rows = services.locator(".service-role");
-  assert.equal(await rows.count(), 5);
+  assert.equal(await rows.count(), 8);
   assert.match(await rows.first().innerText(), /Orchid/);
   await page.setViewportSize({ width: 320, height: 620 });
   for (const [i, variable] of [
     "LLM_API_KEY", "SECONDARY_LLM_API_KEY", "LOCAL_LLM_MODELS", "EMBEDDING_API_KEY", "RAG_RERANK_API_KEY",
+    "CHAT_SERVICES", "WEB_SEARCH_API_KEY", "MCP_CLIENT_ENABLED",
   ].entries()) {
     const row = rows.nth(i);
     await row.locator("summary").click();
@@ -339,6 +340,17 @@ async function pairedViews() {
     assert.doesNotMatch(template, /Orchid|Cedar|secret|test-key/);
     assert(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   }
+  const primary = rows.first();
+  await primary.locator("select").nth(0).selectOption("responses");
+  await primary.locator("select").nth(1).selectOption("api-key");
+  await primary.locator("select").nth(2).selectOption("full");
+  assert.match(await primary.locator("pre").innerText(), /"protocol":"responses","endpoint_mode":"full","auth":"api-key"/);
+  const webSearch = rows.nth(6);
+  await webSearch.locator("select").first().selectOption("searxng");
+  await webSearch.locator('input[type=checkbox]').last().uncheck();
+  assert.match(await webSearch.locator("pre").innerText(), /WEB_SEARCH_PROVIDER=searxng/);
+  assert.match(await webSearch.locator("pre").innerText(), /WEB_SEARCH_FETCH_RESULTS=false/);
+  assert.equal(await services.locator("input[type=password]").count(), 0);
   await scan("Narrow self-hosted model templates");
   console.log("PASS separate service status, blank deployment examples and 320px settings");
   await second.close();

@@ -30,6 +30,20 @@ namespace AgentDemo
             Probe = new WorkspaceProbe(config);
         }
 
+        internal static void UseSystemEnvironment(ProcessStartInfo info)
+        {
+            // A fresh install must not inherit a developer's DB settings or API credentials.
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+                "ALLUSERSPROFILE", "APPDATA", "COMPUTERNAME", "COMSPEC", "HOMEDRIVE",
+                "HOMEPATH", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT",
+                "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
+                "USERPROFILE", "WINDIR"
+            };
+            foreach (DictionaryEntry item in Environment.GetEnvironmentVariables())
+                if (!allowed.Contains((string)item.Key)) info.EnvironmentVariables.Remove((string)item.Key);
+        }
+
         private ProcessStartInfo StartInfo()
         {
             string backend = Path.Combine(config.Home, "backend");
@@ -52,19 +66,7 @@ namespace AgentDemo
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
             };
-            if (config.Bundled)
-            {
-                // A fresh install must not inherit a developer's DB settings or API credentials.
-                var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-                    "ALLUSERSPROFILE", "APPDATA", "COMPUTERNAME", "COMSPEC", "HOMEDRIVE",
-                    "HOMEPATH", "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT",
-                    "PROCESSOR_ARCHITECTURE", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)",
-                    "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME",
-                    "USERPROFILE", "WINDIR"
-                };
-                foreach (DictionaryEntry item in Environment.GetEnvironmentVariables())
-                    if (!allowed.Contains((string)item.Key)) info.EnvironmentVariables.Remove((string)item.Key);
-            }
+            if (config.Bundled) UseSystemEnvironment(info);
             try { ModelProfile.Read(config.Profile)?.ApplyTo(info.EnvironmentVariables); }
             catch (Exception) { throw new LaunchFailure("MODELS"); }
             return info;

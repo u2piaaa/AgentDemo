@@ -4,11 +4,11 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from app.core.config import Settings
 from app.core.mcp_security import contains_plaintext_mcp_secret, validate_mcp_settings
-from app.core.outbound import valid_endpoint
+from app.core.outbound import credential_headers, valid_endpoint, valid_key
 
 
 class McpServerConfig(BaseModel):
@@ -18,7 +18,9 @@ class McpServerConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] = Field(default_factory=dict)
     url: str | None = None
-    headers: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict, repr=False)
+    _session_headers: dict[str, str] = PrivateAttr(default_factory=dict)
+    _desktop: bool = PrivateAttr(False)
     stdio_framing: Literal["jsonl", "content-length"] = "jsonl"
     protocol_mode: Literal["auto", "legacy", "2026-07-28"] = "auto"
     request_timeout_seconds: float = Field(default=30, gt=0, le=300)
@@ -51,6 +53,19 @@ def active_mcp_config(settings: Settings) -> McpConfig:
         return McpConfig()
     validate_mcp_settings(settings)
     config = load_mcp_config(settings.mcp_config_path)
+    # Native connections never replace an operator-defined command, endpoint or disabled entry.
+    existing = {s.name.casefold() for s in config.servers}
+    for entry in settings.desktop_mcp_services:
+        if entry.name.casefold() in existing or len(config.servers) >= 64:
+            continue
+        server = McpServerConfig(name=entry.name, transport="streamable-http", url=entry.url)
+        server._desktop = True
+        if not valid_endpoint(entry.url) or (entry.api_key and not valid_key(entry.api_key)):
+            server.enabled = False
+        else:
+            server._session_headers = credential_headers(entry.api_key, entry.auth)
+        config.servers.append(server)
+        existing.add(entry.name.casefold())
     for server in config.servers:
         if not settings.permits_mcp_server(server.name) or (
             server.transport not in settings.mcp_allowed_transports

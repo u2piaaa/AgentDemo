@@ -4,7 +4,7 @@
 
 **Windows 用户**可双击 `AgentDemo-Setup.exe` 安装。双击桌面「AgentDemo」使用客户端，或双击「AgentDemo 网页版」使用本机浏览器。第一次打开就能使用本地工作区，不用注册。两个入口共用对话、资料和记忆。升级前的账号可在「工作区设置 → 账号与启动」验证一次后关联，也可按需设置启动密码。关窗后可在托盘恢复或退出。仓库仅跟踪源码与文档。使用带 `-CheckBrowser` 的 Windows 构建命令，可在 `.local/releases` 生成安装包、校验值和带图的离线使用指南。
 
-**模型服务由使用者配置**。公开版本默认不接入外部模型。点击输入框旁的模型名称 →「打开模型设置」，可分别设置主对话、第二对话、本机模型、向量化和重排。使用本机网页时也能打开同一个 Windows 设置窗口。自行部署请按[配置说明](docs/desktop/model-services.md)填写后端私有配置。
+**模型服务由使用者配置**。公开版本默认不接入外部模型。点击输入框旁的模型名称 →「打开模型设置」，可分别设置多个对话服务、本机模型、向量化、重排、联网搜索和 MCP。使用本机网页时也能打开同一个 Windows 设置窗口。自行部署请按[配置说明](docs/desktop/model-services.md)填写后端私有配置。
 
 **知识图谱**从侧栏打开。第一次使用可点「试画图谱」，编辑示例后就能看到关系，退出即清空。点选项目、人物、金额或日期查看来源，切换到「主题词云」按话题浏览。可以从两条原始记录核对同一项目下的人物与预算。用「长期记忆」查看变更、纠错、暂停或忘记。安装版附带离线中文检索模型，未接入对话模型时仍能跨会话查找证据。
 
@@ -302,7 +302,7 @@ legacy knowledge ingestion remain at `/api/knowledge`.
 - When semantic retrieval is enabled, semantic and lexical results use reciprocal
   rank fusion (RRF). SQL filters and ranks lexical matches before limiting them.
   Equal similarity scores share a rank; scope breaks relevance ties.
-- Local MMR selection reduces redundant evidence. Optional Jina-compatible
+- Local MMR selection reduces redundant evidence. Optional Jina- or Cohere-compatible
   listwise reranking supports `jina-reranker-v3.5` and self-hosted endpoints;
   timeout or malformed output preserves local ranking. See [RAG configuration](docs/rag-memory.md).
 - All retrieval paths enforce owner and conversation/global scope. Missing or slow
@@ -442,15 +442,19 @@ The service sections in the settings page provide blank, copyable templates.
 | Role | Address | Model | Key |
 | --- | --- | --- | --- |
 | Primary chat and summaries | `LLM_BASE_URL` | `LLM_CHAT_MODEL` and optionally `LLM_EXTRA_MODELS` | `LLM_API_KEY` |
-| Independent second chat service | `SECONDARY_LLM_BASE_URL` | `SECONDARY_LLM_CHAT_MODEL` | `SECONDARY_LLM_API_KEY` |
+| Independent second chat service | `SECONDARY_LLM_BASE_URL` | `SECONDARY_LLM_CHAT_MODEL` and `SECONDARY_LLM_EXTRA_MODELS` | `SECONDARY_LLM_API_KEY` |
 | Local inference only | `LOCAL_LLM_BASE_URL` | `LOCAL_LLM_MODELS` | Never sent |
-| Optional 1536-dimensional vectors | `EMBEDDING_BASE_URL` | `EMBEDDING_MODEL` | `EMBEDDING_API_KEY` |
+| Optional vectors (1–1536 dimensions) | `EMBEDDING_BASE_URL` | `EMBEDDING_MODEL` | `EMBEDDING_API_KEY` |
 | Optional reranking | `RAG_RERANK_URL` | `RAG_RERANK_MODEL` | `RAG_RERANK_API_KEY` |
+| Search | `WEB_SEARCH_BASE_URL` | `WEB_SEARCH_PROVIDER` | `WEB_SEARCH_API_KEY` |
 
 Use HTTPS for remote services. Keep any required version path in the base URL.
-The gateway appends `/chat/completions` or `/embeddings`. Reranking requires
+Choose Chat Completions, Responses or Messages with the matching role's options.
+The gateway appends the protocol path unless you choose a full endpoint.
+See [connection settings and data flows](docs/desktop/model-services.md) for
+`CHAT_SERVICES`, authentication, vector dimensions and MCP. Reranking requires
 `RAG_RERANK_MODE=api` and the complete POST URL. Use JSON arrays of model IDs
-for the two plural fields. A keyless primary loopback service requires explicit
+for model lists. A keyless primary loopback service requires explicit
 `LLM_API_KEY_REQUIRED=false`. The dedicated local route is always keyless.
 
 `GET /api/workspace/models` shows available choices and incomplete roles. Older

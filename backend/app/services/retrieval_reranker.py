@@ -29,17 +29,17 @@ class RetrievalReranker:
             )
             async with asyncio.timeout(timeout):
                 if self.client is not None:
-                    return await self._request(self.client, query, documents)
+                    return await self.request(self.client, query, documents)
                 async with httpx.AsyncClient(
                     timeout=timeout, follow_redirects=False,
                     trust_env=not self.settings.reranker.loopback,
                 ) as client:
-                    return await self._request(client, query, documents)
+                    return await self.request(client, query, documents)
         except Exception:
             # No retries or provider text in logs: keep the local retrieval result.
             return None
 
-    async def _request(
+    async def request(
         self, client: httpx.AsyncClient, query: str, documents: list[str]
     ) -> list[tuple[int, float]]:
         headers = credential_headers(self.settings.rag_rerank_api_key, self.settings.rag_rerank_auth)

@@ -233,6 +233,13 @@ namespace AgentDemo.Checks
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == "--sandbox-probes")
+            {
+                var config = Workspace.Load(Path.GetFullPath(args[1]));
+                if (!config.Portable || !config.Packaged) throw new ArgumentException("Test install required");
+                ProbeChecks.Sandbox(config, int.Parse(args[2])).GetAwaiter().GetResult();
+                return 0;
+            }
             if (args.Length == 3 && args[0] == "--sandbox-services")
             {
                 var config = Workspace.Load(Path.GetFullPath(args[1]));
@@ -263,7 +270,7 @@ namespace AgentDemo.Checks
             {
                 VerifyMac();
                 CheckModels(temp);
-                ProbeChecks.Verify(Expect).GetAwaiter().GetResult();
+                ProbeChecks.Verify(Expect, temp);
                 Exercise(temp).GetAwaiter().GetResult();
                 Console.WriteLine($"Passed {checks} native checks.");
                 return 0;

@@ -1,88 +1,144 @@
 using System;
+using System.Collections.Specialized;
+using System.IO;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 
 namespace AgentDemo.Checks
 {
-    internal sealed class ProbeChecks : HttpMessageHandler
+    internal static class ProbeChecks
     {
-        private readonly string response;
-        private readonly HttpStatusCode code;
-        private int calls;
-        private string auth, url, payload, accept;
-
-        private ProbeChecks(string response, HttpStatusCode code = HttpStatusCode.OK)
+        internal static async Task Sandbox(Workspace config, int port)
         {
-            this.response = response;
-            this.code = code;
-        }
-
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        {
-            calls++;
-            url = request.RequestUri.ToString();
-            auth = request.Headers.Authorization?.ToString();
-            payload = await request.Content.ReadAsStringAsync();
-            accept = request.Headers.Accept.ToString();
-            token.ThrowIfCancellationRequested();
-            return new HttpResponseMessage(code) { Content = new StringContent(response) };
-        }
-
-        internal static async Task Verify(Action<bool, string> expect)
-        {
-            var chat = ModelService.Create(ServiceRole.Primary, "https://example.org/v1", "First\nSecond", "test");
-            var local = ModelService.Create(ServiceRole.Local, "http://localhost:9876/v1", "First", "ignored");
-            var vector = ModelService.Create(ServiceRole.Embedding, "http://localhost:9876/v1", "Vector", "");
-            var rank = ModelService.Create(ServiceRole.Rerank, "https://example.org/sort/", "Rank", "test");
+            string url = "http://127.0.0.1:" + port;
+            var primary = ModelService.Create(ServiceRole.Primary, url + "/probe", "First, Second", "main-key",
+                                              options: new ServiceOptions { Protocol = "responses", Auth = "api-key" });
             var token = CancellationToken.None;
-            foreach (var service in new[] { chat, local })
+            var models = await ModelProbe.CheckAsync(config, primary, true, token);
+            if (!models.SequenceEqual(new[] { "First", "Second" })) throw new Exception("Wrong catalog");
+            foreach (var item in new[] {
+                primary,
+                ModelService.Create(ServiceRole.Secondary, url + "/probe", "Other", "second-key",
+                                    options: new ServiceOptions { Protocol = "messages" }),
+                ModelService.Create(ServiceRole.Local, url + "/probe", "Only", ""),
+                ModelService.Create(ServiceRole.Embedding, url + "/probe/vectors", "Embed", "embed-key",
+                                    options: new ServiceOptions { Full = true, Dimensions = 768, SendDimensions = true }),
+                ModelService.Create(ServiceRole.Rerank, url + "/probe/rank", "Rank", "rank-key",
+                                    options: new ServiceOptions { Protocol = "cohere" }),
+                ModelService.Create(ServiceRole.Search, url + "/probe/search", "", "web-key",
+                                    options: new ServiceOptions { Protocol = "brave" }),
+                ModelService.Create(ServiceRole.Custom, url + "/probe/custom", "Extra", "extra-key",
+                                    options: new ServiceOptions { Id = "extra", Full = true }),
+            })
             {
-                var probe = new ProbeChecks(": starting\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n");
-                await ModelProbe.CheckAsync(service, token, probe);
-                expect(probe.calls == 1 && probe.url == service.Endpoint + "/chat/completions", "chat probe path");
-                expect(probe.auth == (service == local ? null : "Bearer test"), "chat probe credentials");
-                expect(probe.accept == "text/event-stream" && probe.payload.Contains("First") &&
-                    !probe.payload.Contains("Second") && probe.payload.Contains("Reply OK."), "static, first model only");
+                try { await ModelProbe.CheckAsync(config, item, false, token); }
+                catch (Exception ex) { throw new Exception("Probe failed " + item.Role, ex); }
             }
-            string Data(int size, int value) => "{\"data\":[{\"index\":0,\"embedding\":[" +
-                string.Join(",", Enumerable.Repeat(value, size)) + "]}]}";
-            var embedding = new ProbeChecks(Data(1536, 1));
-            await ModelProbe.CheckAsync(vector, token, embedding);
-            expect(embedding.url == vector.Endpoint + "/embeddings" && embedding.auth == null &&
-                embedding.payload.Contains("AgentDemo"), "fixed vector probe");
-            var rerank = new ProbeChecks("{\"results\":[{\"index\":1,\"relevance_score\":0.1}," +
-                                         "{\"index\":0,\"relevance_score\":1}]}");
-            await ModelProbe.CheckAsync(rank, token, rerank);
-            expect(rerank.url == rank.Endpoint && rerank.auth == "Bearer test" &&
-                rerank.payload.Contains("blue") && rerank.payload.Contains("red"), "fixed rank probe");
-            async Task Reject(ModelService service, string payload, HttpStatusCode status = HttpStatusCode.OK)
+        }
+
+        internal static void Verify(Action<bool, string> expect, string temp)
+        {
+            const string endpoint = "https://example.org/v1";
+            var key = Guid.NewGuid().ToString("N");
+            var services = new[] {
+                ModelService.Create(ServiceRole.Primary, endpoint, "First\nSecond", key,
+                    options: new ServiceOptions { Protocol = "responses", Auth = "api-key" }),
+                ModelService.Create(ServiceRole.Secondary, endpoint, "Third\nFourth", "second-" + key,
+                    options: new ServiceOptions { Protocol = "messages" }),
+                ModelService.Create(ServiceRole.Local, "http://localhost:9876/v1", "Loop", "ignored"),
+                ModelService.Create(ServiceRole.Embedding, endpoint + "/vectors", "Vector", "vec-" + key,
+                    options: new ServiceOptions { Full = true, Dimensions = 768, SendDimensions = true }),
+                ModelService.Create(ServiceRole.Rerank, endpoint + "/sort/", "Rank", "sort-" + key,
+                    options: new ServiceOptions { Protocol = "cohere" }),
+                ModelService.Create(ServiceRole.Search, endpoint + "/web", "", "search-" + key,
+                    options: new ServiceOptions { Protocol = "brave", Fetch = false, Limit = 8 }),
+                ModelService.Create(ServiceRole.Mcp, "", "fetch\nnotes", ""),
+                ModelService.Create(ServiceRole.Custom, endpoint, "Extra", "more-" + key,
+                    options: new ServiceOptions { Id = "mine", TokenParameter = "omit", Temperature = "omit" }),
+                ModelService.Create(ServiceRole.Remote, endpoint + "/mcp", "", "mcp-" + key,
+                    options: new ServiceOptions { Id = "notes" }),
+            };
+            ModelProfile.Save(temp, new ModelProfile(services));
+            var profile = ModelProfile.Read(temp);
+            expect(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(temp, "models.dat"))).Contains(key),
+                "all settings encrypted");
+            var env = new StringDictionary();
+            profile.ApplyTo(env);
+            expect(env["LLM_OPTIONS"].Contains("responses") && env["LLM_OPTIONS"].Contains("api-key"), "chat options");
+            expect(env["SECONDARY_LLM_OPTIONS"].Contains("messages") &&
+                env["SECONDARY_LLM_EXTRA_MODELS"] == "[\"Fourth\"]", "second service");
+            expect(env["EMBEDDING_DIMENSIONS"] == "768" && env["EMBEDDING_ENDPOINT_MODE"] == "full" &&
+                bool.Parse(env["EMBEDDING_SEND_DIMENSIONS"]), "vector options");
+            expect(env["RAG_RERANK_PROTOCOL"] == "cohere", "rank options");
+            expect(env["WEB_SEARCH_PROVIDER"] == "brave" && !bool.Parse(env["WEB_SEARCH_FETCH_RESULTS"])
+                && env["WEB_SEARCH_MAX_RESULTS"] == "8", "search options");
+            expect(env["MCP_SERVER_NAMES"] == "[\"fetch\",\"notes\"]", "MCP restrictions");
+            expect(env["DESKTOP_CHAT_SERVICES"].Contains("more-" + key) &&
+                !env["DESKTOP_CHAT_SERVICES"].Contains("mcp-") && profile.Added.Length == 2, "additional chat");
+            expect(env["DESKTOP_MCP_SERVICES"].Contains("mcp-" + key), "remote MCP credentials");
+            var json = new JavaScriptSerializer();
+            foreach (var service in services.Where(s => s.Role != ServiceRole.Mcp))
             {
-                var failing = new ProbeChecks(payload, status);
-                try { await ModelProbe.CheckAsync(service, token, failing); throw new Exception("False success"); }
-                catch (ModelProbe.Failure ex)
+                string draft = Encoding.UTF8.GetString(ModelProbe.Draft(service));
+                expect(json.DeserializeObject(draft) != null && !draft.Contains("DEEPSEEK_API_KEY"), "draft");
+                expect(service.Key.Length > 0 ? draft.Contains(service.Key) : !draft.Contains(key), "one draft key");
+                foreach (var other in services.Where(s => s != service && s.Key.Length > key.Length))
+                    expect(!draft.Contains(other.Key), "no cross-service testing");
+            }
+            var off = new StringDictionary();
+            ModelService.Off(ServiceRole.Mcp).ApplyTo(off);
+            ModelService.Off(ServiceRole.Search).ApplyTo(off);
+            expect(!bool.Parse(off["MCP_CLIENT_ENABLED"]) && off["MCP_SERVER_NAMES"] == "[]", "MCP off");
+            expect(off["WEB_SEARCH_PROVIDER"] == "disabled" && off["WEB_SEARCH_API_KEY"] == "", "search off");
+            void Invalid(Action action)
+            {
+                try { action(); throw new Exception("Invalid config accepted"); }
+                catch (ArgumentException) { expect(true, "invalid config"); }
+            }
+            Invalid(() => ModelService.Create(ServiceRole.Primary, endpoint, "One", "", services[0]));
+            Invalid(() => ModelService.Create(ServiceRole.Primary, endpoint, "One", "", services[0],
+                                                options: new ServiceOptions { Protocol = "responses" }));
+            Invalid(() => ModelService.Create(ServiceRole.Embedding, endpoint, "One", key,
+                                                options: new ServiceOptions { Dimensions = 2000 }));
+            Invalid(() => ModelService.Create(ServiceRole.Search, endpoint, "", key,
+                                                options: new ServiceOptions { Limit = 0 }));
+            Invalid(() => ModelService.Create(ServiceRole.Mcp, "", "wrong name", ""));
+            Invalid(() => new ModelProfile(services[7], services[7]));
+            expect(ModelProbe.ReadReply("{\"code\":\"ok\"}", false).Length == 0, "probe completion");
+            expect(ModelProbe.ReadReply("{\"code\":\"ok\",\"models\":[\"First\"]}", true)[0] == "First", "model catalog");
+            foreach (var reply in new[] { key, "{}", "{\"code\":\"http-401\"}", "{\"code\":\"timeout\"}",
+                                           "{\"code\":\"format\"}", "{\"code\":\"" + key + "\"}" })
+            {
+                try { ModelProbe.ReadReply(reply, false); throw new Exception("Invalid reply accepted"); }
+                catch (ModelProbe.Failure ex) { expect(!ex.Message.Contains(key), "no echoed diagnostic"); }
+            }
+
+            // Build every native tab without relying on an interactive session.
+            File.WriteAllText(Path.Combine(temp, "desktop.json"), "{\"Portable\":true}");
+            var workspace = Workspace.Load(temp);
+            var window = new ModelWindow(workspace, false);
+            window.ApplyTemplate();
+            window.Services.ApplyTemplate();
+            expect(window.Services.Items.Count == 7, "built-in services");
+            foreach (var s in services)
+            {
+                var editor = new ModelEditor(workspace, s.Role, s, new System.Windows.Controls.TextBlock());
+                var saved = editor.ReadSelection();
+                expect(saved.Key == s.Key && saved.Endpoint == s.Endpoint && saved.Models.SequenceEqual(s.Models),
+                       "editor round trip");
+                expect(saved.Options.Protocol == s.Options.Protocol && saved.Options.Auth == s.Options.Auth,
+                       "protocol round trip");
+                if (s.Role != ServiceRole.Mcp && s.Role != ServiceRole.Local)
                 {
-                    expect(failing.calls == 1 && !ex.Message.Contains("secret") && !ex.Message.Contains("example.org"),
-                        "reject malformed response without exposing content");
+                    editor.ApiKey.Password = key;
+                    editor.Address.Text = "https://other.example/v1";
+                    expect(editor.ApiKey.Password.Length == 0, "clear draft");
                 }
             }
-            await Reject(vector, Data(512, 1));
-            await Reject(vector, Data(1536, 0));
-            await Reject(chat, "data: [DONE]\n\n");
-            await Reject(chat, "data: secret\n\n");
-            await Reject(chat, "secret", HttpStatusCode.Redirect);
-            await Reject(chat, "secret", HttpStatusCode.Unauthorized);
-            await Reject(chat, new string('x', 140000));
-            await Reject(rank, "{\"results\":[]}");
-            using (var cancelled = new CancellationTokenSource())
-            {
-                cancelled.Cancel();
-                try { await ModelProbe.CheckAsync(chat, cancelled.Token, new ProbeChecks("")); }
-                catch (OperationCanceledException) { expect(true, "cancellation"); return; }
-                throw new Exception("Cancelled test continued");
-            }
+            window.Close();
         }
     }
 }

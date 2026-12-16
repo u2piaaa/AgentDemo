@@ -98,8 +98,10 @@ async function first(page) {
   await picture(page, "account-settings");
   const services = q(".model-services");
   await services.locator(".service-state").first().waitFor();
-  assert.equal(await services.locator(".service-role").count(), 5);
-  assert.equal(await services.locator(".service-state.active, .service-state.invalid").count(), 0);
+  assert.equal(await services.locator(".service-role").count(), 8);
+  assert.equal(await services.locator(".service-state.invalid").count(), 0);
+  assert.equal(await services.locator(".service-role:not([data-service=mcp]) .service-state.active").count(), 0);
+  assert.match(await services.locator("[data-service=mcp] summary").innerText(), /fetch/);
   await services.evaluate((node) => node.scrollIntoView({ block: "center" }));
   await scan(page, "Service settings");
   await picture(page, "model-services");
@@ -183,8 +185,8 @@ async function upgrade(page) {
   await button("确认关闭启动密码", page).click();
   await button("设置启动密码", page).waitFor();
   await page.locator(".service-state.active").first().waitFor();
-  assert.equal(await page.locator(".service-state.active").count(), 5);
-  assert.doesNotMatch(await page.locator(".model-services").innerText(), /test-\d+|Bearer|\/main/);
+  assert.equal(await page.locator(".service-role:not([data-service=mcp]) .service-state.active").count(), 5);
+  assert.doesNotMatch(await page.locator(".model-services").innerText(), /test-\d+|Bearer test|\/main/);
   await locked.bringToFront();
   await localAnswer(locked);
   await locked.context().close();

@@ -99,6 +99,9 @@ class McpClientManager:
             for server in self.config.servers
         }
 
+    def active_desktop_servers(self) -> set[str]:
+        return {s.name for s in self.config.servers if s._desktop and s.enabled}
+
     def list_servers(self) -> list[dict[str, Any]]:
         return [
             {
@@ -359,6 +362,8 @@ class McpClientManager:
                 else f"protocol operation failed ({type(error).__name__})"
             )
         # SDK validation and transport diagnostics can contain remote payloads/URLs.
+        for value in server._session_headers.values():
+            detail = detail.replace(value.removeprefix("Bearer "), "[redacted]")
         for value in (*server.headers.values(), *server.env.values()):
             for variable in re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value):
                 secret = os.environ.get(variable)
@@ -397,7 +402,8 @@ class McpClientManager:
         return BoundedHttpClient(max_response_bytes=server.max_response_bytes, **kwargs)
 
     def _http_headers(self, server):
-        return {key: self._expand(value) for key, value in server.headers.items()}
+        expanded = {key: self._expand(value) for key, value in server.headers.items()}
+        return expanded | server._session_headers
 
     def _environment(self, server):
         # The SDK inherits only OS essentials; provider credentials require explicit mapping.

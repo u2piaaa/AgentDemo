@@ -110,7 +110,7 @@ namespace AgentDemo
             if (busy || exiting) return;
             if (models != null) { models.Activate(); return; }
             // Editing from the tray must not surface a hidden window, especially in browser-only mode.
-            models = new ModelWindow(config.Profile, ready && host.OwnsProcess);
+            models = new ModelWindow(config, ready && host.OwnsProcess);
             if (IsVisible && WindowState != WindowState.Minimized) models.Owner = this;
             else models.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             bool saved = models.ShowDialog() == true;

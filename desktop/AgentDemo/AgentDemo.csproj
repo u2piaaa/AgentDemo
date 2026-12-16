@@ -10,7 +10,7 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <ApplicationManifest>../app.manifest</ApplicationManifest>
     <ApplicationIcon>obj/AgentDemo.ico</ApplicationIcon>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <AssemblyName>AgentDemo</AssemblyName>
     <RootNamespace>AgentDemo</RootNamespace>
     <Title>AgentDemo 个人记忆工作区</Title>

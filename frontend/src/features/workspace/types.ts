@@ -43,13 +43,23 @@ export type Preset = Appearance & {
   instructions: string;
   traits: Trait[];
 };
-export type Model = { id: string; name: string; provider: string; host: string };
+export type Model = {
+  id: string; name: string; provider: string; host: string; group?: string; protocol?: string;
+};
 export type Catalog = {
   models: Model[];
   default_id: string;
   route_groups?: string[][];
   incomplete_services?: string[];
+  search?: {
+    provider: string; host: string | null; configured: boolean; max_results: number;
+    timeout: number; require_confirmation: boolean; rewrite: boolean; fetch: boolean;
+  };
+  mcp_client?: boolean;
+  mcp_servers?: { name: string; transport: string; status: string }[];
   embedding_host: string | null;
+  embedding_dimensions?: number | null;
+  rerank_protocol?: string | null;
   local_encoder?: string | null;
   rerank_host: string | null;
 };
