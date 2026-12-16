@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import re
 import socket
+import sys
 
 from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -13,6 +14,7 @@ from starlette.staticfiles import StaticFiles
 import uvicorn
 
 from app.api.routes.health import readiness
+from app.api.routes.local_access import router as local_router
 from app.desktop_protocol import ROOT, identity, publish_instance, watch_parent
 from app.db.database import SessionLocal, engine
 from app.main import create_app
@@ -49,6 +51,7 @@ def create_local_app(dist: Path | None = None) -> FastAPI:
     app = create_app()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.get("/api/health/desktop", include_in_schema=False)(identity)
+    app.include_router(local_router, prefix="/api", include_in_schema=False)
     app.mount("/", WorkspaceFiles(directory=root, html=True), name="workspace")
     return app
 
@@ -99,6 +102,12 @@ async def run(
             with publish_instance(home or ROOT, ui_port, api_port) as key:
                 app.state.desktop_key = key
                 if desktop:
+                    if sys.platform == "win32":
+                        from app.desktop_windows import WindowsAccount
+                        from app.services.local_access import LocalAccess
+
+                        store = WindowsAccount((home or ROOT) / ".local" / "desktop")
+                        app.state.local_access = LocalAccess(store, ui_port)
                     watch_parent(server)
                 await server.serve(sockets=sockets)
         finally:

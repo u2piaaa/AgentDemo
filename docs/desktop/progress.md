@@ -99,3 +99,10 @@ Windows 前端采用系统 [WebView2 Evergreen Runtime](https://learn.microsoft.
 - 从已验收的 `f133174` 开始，在 `test` 实现。核对实际运行的是已安装的 1.0.0 客户端，网页和 API 共用同一进程。原数据库有多个账号，不能用最早、最近或资料最多的账号推断当前人的身份。
 - 目标是双击客户端或网页版直接开始工作。同一个 Windows 用户的两个入口共用本地身份，首次创建的资料与原有账号隔离。关联需验证原账号密码，解除关联时回到原来的本地资料，不自动合并或删除任何内容。可选启动密码默认关闭。
 - 仅限已安装的客户端管理的本机服务启用。保留项目访问令牌、原有账号、会话过期、工具审批和所有资料归属检查。普通服务器部署保持原有认证流程。先使用临时测试数据库验证，再保护性备份并更新本机。
+
+## 2026-12-16 · 本机身份、会话与账号切换
+
+- 桌面服务在网页端口核实回环地址、来源、同源浏览器标记及 TCP 客户端所属 Windows 用户和会话。用临时套接字实测 Windows 连接，并验证加密文件可重开、损坏后拒绝读取。实现依据见 [Windows TCP 连接表](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)、[进程访问令牌](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocesstoken)、[当前用户数据保护](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata)和 [OWASP 同源请求防护](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
+- 沿用现有用户、资料归属、会话和 Argon2id 验证。首次进入串行创建专属身份。关联验证原账号密码后保存账号 ID 和凭据摘要，解除关联恢复原来的本地身份。口令变化或关联消失时要求重新关联。工作区文件只存 DPAPI 保护的身份和设置，应用不保存原账号明文密码。
+- 本机会话的摘要带用途标记并在进程内二次校验，重启、锁定和切换账号会让旧本地令牌失效。两个种类的会话分别执行相同的数量上限，避免反复刷新挤掉原账号的普通登录。沿用已有数据库结构，无需改动业务表。
+- 在隔离 PostgreSQL 和本机 Windows 上运行身份、访问令牌、密码、服务器与桌面协议等 74 项测试，全部通过。另有上游 FastAPI 遥测依赖的弃用警告。

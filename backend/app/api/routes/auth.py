@@ -8,20 +8,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.security import (
-    create_session_token, hash_password, hash_session_token, password_work,
+    LOCAL_SESSION_TAG, create_session_token, hash_password, hash_session_token, password_work,
     secrets_equal, verify_and_rehash,
 )
 from app.db.database import get_session
 from app.models.user import User, UserSession
 from app.schemas import AuthCredentials, AuthResponse, RegisterCredentials, UserRead
 from app.services.auth_limits import admit_auth_request
+from app.services.local_access import local_origin
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 @router.get("/status")
-async def auth_status() -> dict[str, bool]:
-    return {"required": bool(get_settings().agent_access_token)}
+async def auth_status(request: Request = None) -> dict[str, bool]:
+    result = {"required": bool(get_settings().agent_access_token)}
+    local = getattr(request.app.state, "local_access", None) if request is not None else None
+    if local is not None and local_origin(request, local.port):
+        result["local"] = True
+    return result
 
 
 @router.post("/check")
@@ -64,6 +69,15 @@ async def login(
     request: Request,
     session: AsyncSession = Depends(get_session),
 ) -> AuthResponse:
+    user = await authenticate_credentials(payload, request, session)
+    token, expires_at = await create_user_session(session, user)
+    await session.commit()
+    return AuthResponse(token=token, user=UserRead.model_validate(user), expires_at=expires_at)
+
+
+async def authenticate_credentials(
+    payload: AuthCredentials, request: Request, session: AsyncSession,
+) -> User:
     username_normalized = payload.username.strip().casefold()
     await admit_auth_request(session, request, username_normalized)
     result = await session.execute(
@@ -82,16 +96,19 @@ async def login(
         raise HTTPException(status_code=401, detail="Credentials changed; please sign in again")
     if replacement is not None:
         user.password_hash = replacement
-    token, expires_at = await create_user_session(session, user)
-    await session.commit()
-    return AuthResponse(token=token, user=UserRead.model_validate(user), expires_at=expires_at)
+    return user
 
 
-async def create_user_session(session: AsyncSession, user: User) -> tuple[str, datetime]:
+async def create_user_session(
+    session: AsyncSession, user: User, *, local: bool = False,
+) -> tuple[str, datetime]:
     # User row lock serializes the session cap with concurrent login/logout-all.
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())
     settings, now = get_settings(), datetime.now(UTC)
+    # A refresh in a linked desktop must never evict a password login (or vice versa).
+    is_local = UserSession.token_hash.startswith(LOCAL_SESSION_TAG)
     active_ids = (await session.scalars(select(UserSession.id).where(
+        is_local if local else ~is_local,
         UserSession.user_id == user.id, UserSession.revoked_at.is_(None), UserSession.expires_at > now,
     ).order_by(UserSession.created_at.desc(), UserSession.id.desc()))).all()
     if len(active_ids) >= settings.auth_max_sessions:
@@ -101,7 +118,7 @@ async def create_user_session(session: AsyncSession, user: User) -> tuple[str, d
     await session.execute(delete(UserSession).where(
         UserSession.user_id == user.id, UserSession.expires_at < now - timedelta(days=30),
     ))
-    token = create_session_token()
+    token = ("local." if local else "") + create_session_token()
     expires_at = now + timedelta(seconds=settings.auth_session_ttl_seconds)
     session.add(UserSession(user_id=user.id, token_hash=hash_session_token(token),
                             expires_at=expires_at, last_seen_at=now))
@@ -133,6 +150,10 @@ async def get_current_user(
         UserSession.last_seen_at > now - timedelta(seconds=get_settings().auth_session_idle_seconds),
     ))
     row = result.one_or_none()
+    if token.startswith("local."):
+        local = getattr(request.app.state, "local_access", None)
+        if local is None or not local.accepts(token):
+            raise HTTPException(401, "Authentication required", headers={"X-AgentDemo-Reopen": "1"})
     if row is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     user, user_session = row
@@ -151,8 +172,8 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 @router.get("/me", response_model=UserRead)
-async def me(current_user: CurrentUser) -> User:
-    return current_user
+async def me(current_user: CurrentUser) -> UserRead:
+    return UserRead.model_validate(current_user)
 
 
 @router.post("/logout", status_code=204)

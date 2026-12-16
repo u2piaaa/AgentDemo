@@ -1,0 +1,254 @@
+"""Real password sessions, account isolation and the desktop-only entry boundary."""
+
+import asyncio
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+from uuid import uuid4
+
+import httpx2 as httpx
+import pytest
+from sqlalchemy import delete, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.api.routes.local_access import router
+from app.core.config import get_settings
+from app.core.security import hash_password
+from app.db.database import get_session
+from app.main import create_app
+from app.models.user import AuthRateLimit, User
+from app.services.local_access import LocalAccess, PersonalProfile
+
+ORIGIN = "http://127.0.0.1:5173"
+LOCAL = "/api/auth/local/"
+HEADERS = {"origin": ORIGIN, "sec-fetch-site": "same-origin", "x-agentdemo-local": "1"}
+SECRET = "Synthetic launch passphrase!"
+pytestmark = pytest.mark.integration
+
+
+@dataclass
+class Store:
+    payload: bytes | None = None
+    same_user: bool = True
+
+    def owns_connection(self, client, server):
+        return self.same_user and (client, server) == (43210, 5173)
+
+    def read(self):
+        return self.payload
+
+    def write(self, data):
+        self.payload = data
+
+
+def authorization(r):
+    return {"authorization": "Bearer " + r.json()["token"]}
+
+
+@pytest.fixture
+async def desktop(monkeypatch):
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires test PostgreSQL")
+    assert "test" in url.rsplit("/", 1)[-1]
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    app = create_app()
+    app.include_router(router, prefix="/api")
+    store = Store()
+    app.state.local_access = LocalAccess(store, 5173)
+    settings = get_settings()
+    for name, value in [("agent_access_token", ""), ("auth_rate_ip_limit", 100),
+                        ("auth_rate_account_limit", 100), ("auth_max_sessions", 5)]:
+        monkeypatch.setattr(settings, name, value)
+    name = "test_" + uuid4().hex
+    account = {"username": name, "password": "Synthetic account passphrase!"}
+
+    async def database():
+        async with sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = database
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 43210))
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, headers=HEADERS) as client:
+            yield client, app, store, account, sessions
+    finally:
+        names = [name]
+        if store.payload and store.payload.startswith(b"{"):
+            names.append(PersonalProfile.model_validate_json(store.payload).personal_name)
+        async with sessions() as session:
+            await session.execute(delete(User).where(User.username_normalized.in_(names)))
+            keys = [sha256(k.encode()).hexdigest() for k in (
+                "ip:127.0.0.1", f"account:127.0.0.1:{name}", "account:127.0.0.1:@local-unlock",
+            )]
+            await session.execute(delete(AuthRateLimit).where(AuthRateLimit.key.in_(keys)))
+            await session.commit()
+        await engine.dispose()
+
+
+async def test_only_verified_owner_from_the_exact_desktop_origin_can_open(desktop, monkeypatch):
+    client, app, store, _, _ = desktop
+    assert (await client.get("/api/auth/status")).json() == {"required": False, "local": True}
+    for headers in (
+        {"origin": "https://example.invalid"}, {"origin": "http://127.0.0.1:8000"},
+        {"host": "elsewhere.invalid"}, {"x-forwarded-for": "127.0.0.1"},
+        {"sec-fetch-site": "cross-site"}, {"x-agentdemo-local": ""}, {"content-type": "text/plain"},
+    ):
+        response = await client.post(LOCAL + "open", headers=headers, json={})
+        assert response.status_code == 403
+    for peer in ["::1", "192.0.2.1"]:
+        transport = httpx.ASGITransport(app=app, client=(peer, 43210))
+        async with httpx.AsyncClient(transport=transport, base_url=ORIGIN, headers=HEADERS) as other:
+            assert (await other.post(LOCAL + "open", json={})).status_code == 403
+    store.same_user = False
+    assert (await client.post(LOCAL + "open", json={})).status_code == 403
+    store.same_user = True
+    assert (await client.post("http://127.0.0.1:8000" + LOCAL + "open", json={})).status_code == 403
+    monkeypatch.setattr(get_settings(), "agent_access_token", "fixture-only")
+    assert (await client.post(LOCAL + "open", json={})).status_code == 401
+    assert store.payload is None
+    del app.state.local_access
+    assert (await client.get("/api/auth/status")).json() == {"required": True}
+    assert (await client.post(LOCAL + "open", headers={"x-agent-access-token": "fixture-only"},
+                              json={})).status_code == 404
+
+
+async def test_concurrent_first_launch_restart_and_normal_session_are_isolated(desktop):
+    client, app, store, account, sessions = desktop
+    original = await client.post("/api/auth/register", json=account)
+    a, b = await asyncio.gather(*(client.post(LOCAL + "open", json={}) for _ in range(2)))
+    owner = a.json()["user"]
+    assert owner["username"] == "本地工作区" and owner == b.json()["user"]
+    assert owner["id"] != original.json()["user"]["id"] and a.json()["token"] != b.json()["token"]
+    assert a.headers["cache-control"] == "no-store" and not a.json()["linked"]
+    assert (await client.get("/api/auth/me", headers=authorization(b))).json() == owner
+    assert (await client.get("/api/conversations")).status_code == 401
+    profile = PersonalProfile.model_validate_json(store.payload)
+    async with sessions() as session:
+        local = await session.get(User, profile.personal)
+        assert local.username == profile.personal_name and local.password_hash.startswith("$argon2")
+    assert (await client.post("/api/auth/login", json={
+        **account, "username": profile.personal_name,
+    })).status_code == 422
+    app.state.local_access = LocalAccess(store, 5173)
+    assert (await client.get("/api/auth/me", headers=authorization(a))).status_code == 401
+    assert (await client.get("/api/auth/me", headers=authorization(original))).status_code == 200
+    after = await client.post(LOCAL + "open", json={})
+    assert after.json()["user"] == owner
+    assert (await client.post("/api/auth/logout", headers=authorization(after))).status_code == 204
+    assert (await client.get("/api/auth/me", headers=authorization(after))).status_code == 401
+
+
+async def test_link_requires_password_keeps_both_histories_and_verifies_binding(desktop):
+    client, app, store, account, sessions = desktop
+    old = await client.post("/api/auth/register", json=account)
+    local = await client.post(LOCAL + "open", json={})
+    async def titles(response):
+        result = await client.get("/api/conversations", headers=authorization(response))
+        assert result.status_code == 200
+        return [r["title"] for r in result.json()]
+
+    for response, title in ((old, "Old account"), (local, "Local note")):
+        assert (await client.post("/api/conversations", headers=authorization(response),
+                                  json={"title": title})).status_code == 200
+    assert (await client.post(LOCAL + "link", json=account, headers=authorization(old))).status_code == 403
+    wrong = await client.post(LOCAL + "link", json={**account, "password": "wrong"},
+                              headers=authorization(local))
+    assert wrong.status_code == 403
+    assert await titles(local) == ["Local note"]
+    linked = await client.post(LOCAL + "link", json=account, headers=authorization(local))
+    assert linked.json()["linked"] and await titles(linked) == ["Old account"]
+    assert account["password"].encode() not in store.payload
+    assert (await client.get("/api/auth/me", headers=authorization(local))).status_code == 401
+    app.state.local_access = LocalAccess(store, 5173)
+    reopened = await client.post(LOCAL + "open", json={})
+    assert reopened.json()["linked"] and await titles(reopened) == ["Old account"]
+    unlinked = await client.post(LOCAL + "unlink", headers=authorization(reopened), json={})
+    assert not unlinked.json()["linked"] and await titles(unlinked) == ["Local note"]
+    assert await titles(old) == ["Old account"]
+    await client.post(LOCAL + "link", json=account, headers=authorization(unlinked))
+    async with sessions() as session:
+        await session.execute(update(User).where(User.username == account["username"])
+                              .values(password_hash=hash_password("New synthetic password")))
+        await session.commit()
+    fallback = await client.post(LOCAL + "open", json={})
+    assert fallback.json()["lost_link"] and await titles(fallback) == ["Local note"]
+
+
+async def test_startup_password_and_lock_revoke_other_desktop_sessions(desktop, monkeypatch):
+    client, app, store, account, _ = desktop
+    ordinary = await client.post("/api/auth/register", json=account)
+    one = await client.post(LOCAL + "open", json={})
+    two = await client.post(LOCAL + "open", json={})
+    for invalid in ("short", " " * 10):
+        assert (await client.post(LOCAL + "password", headers=authorization(one),
+                                  json={"new_password": invalid})).status_code in (400, 422)
+    assert (await client.post(LOCAL + "lock", headers=authorization(one), json={})).status_code == 409
+    setting = await client.post(LOCAL + "password", headers=authorization(one),
+                                json={"new_password": SECRET})
+    assert setting.json()["protected"] and SECRET.encode() not in store.payload
+    assert b"$argon2id$" in store.payload
+    for previous in (one, two):
+        assert (await client.get("/api/auth/me", headers=authorization(previous))).status_code == 401
+    assert (await client.get("/api/auth/me", headers=authorization(ordinary))).status_code == 200
+    assert (await client.post(LOCAL + "open", json={})).json() == {"locked": True}
+    assert (await client.post(LOCAL + "open", json={"password": "wrong"})).status_code == 403
+    unlocked = await client.post(LOCAL + "open", json={"password": SECRET})
+    assert unlocked.json()["user"] == one.json()["user"]
+    assert (await client.get(LOCAL + "current", headers=authorization(unlocked))).status_code == 204
+    assert (await client.post(LOCAL + "lock", headers=authorization(setting), json={})).status_code == 204
+    expired = await client.get(LOCAL + "current", headers=authorization(unlocked))
+    assert expired.status_code == 401 and expired.headers["X-AgentDemo-Reopen"] == "1"
+    assert (await client.get("/api/auth/me", headers=authorization(unlocked))).status_code == 401
+    app.state.local_access = LocalAccess(store, 5173)
+    assert (await client.post(LOCAL + "open", json={})).json() == {"locked": True}
+    reopened = await client.post(LOCAL + "open", json={"password": SECRET})
+    assert (await client.post(LOCAL + "password", headers=authorization(reopened),
+                              json={"new_password": None})).status_code == 403
+    updated = await client.post(LOCAL + "password", headers=authorization(reopened), json={
+        "current_password": SECRET, "new_password": SECRET + "2",
+    })
+    assert updated.json()["protected"]
+    assert (await client.post(LOCAL + "open", json={"password": SECRET})).status_code == 403
+    cleared = await client.post(LOCAL + "password", headers=authorization(updated), json={
+        "current_password": SECRET + "2", "new_password": None,
+    })
+    assert not cleared.json()["protected"]
+    assert (await client.post(LOCAL + "open", json={})).json()["user"] == one.json()["user"]
+    assert (await client.post(LOCAL + "password", headers=authorization(cleared),
+                              json={"new_password": SECRET})).status_code == 200
+    monkeypatch.setattr(get_settings(), "auth_rate_account_limit", 1)
+    assert (await client.post(LOCAL + "open", json={"password": "wrong"})).status_code == 429
+
+
+async def test_unreadable_or_missing_profile_never_unlocks_a_saved_identity(desktop):
+    client, app, store, _, _ = desktop
+    first = await client.post(LOCAL + "open", json={})
+    data = store.payload
+    try:
+        for invalid in (b"private-test-marker", None):
+            store.payload = invalid
+            result = await client.post(LOCAL + "open", json={})
+            assert result.status_code == 503 and "private-test-marker" not in result.text
+            assert store.payload == invalid
+    finally:
+        store.payload = data
+    assert (await client.post(LOCAL + "open", json={})).json()["user"] == first.json()["user"]
+
+
+async def test_linked_page_refreshes_do_not_evict_password_sessions(desktop, monkeypatch):
+    client, _, _, account, _ = desktop
+    monkeypatch.setattr(get_settings(), "auth_max_sessions", 2)
+    ordinary = await client.post("/api/auth/register", json=account)
+    local = await client.post(LOCAL + "open", json={})
+    first = await client.post(LOCAL + "link", headers=authorization(local), json=account)
+    other = await client.post(LOCAL + "open", json={})
+    fresh = await client.post(LOCAL + "open", json={})
+    assert (await client.get("/api/auth/me", headers=authorization(first))).status_code == 401
+    for item in (ordinary, other, fresh):
+        assert (await client.get("/api/auth/me", headers=authorization(item))).json() == ordinary.json()["user"]
+    for _ in range(2):
+        assert (await client.post("/api/auth/login", json=account)).status_code == 200
+    assert (await client.get("/api/auth/me", headers=authorization(ordinary))).status_code == 401
+    assert (await client.get("/api/auth/me", headers=authorization(fresh))).status_code == 200

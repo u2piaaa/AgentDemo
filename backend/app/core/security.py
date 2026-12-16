@@ -79,5 +79,13 @@ def create_session_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+# The existing 64-character column fits a purpose tag and the full SHA-256 digest.
+# Ordinary sessions retain their original hex format across desktop upgrades.
+LOCAL_SESSION_TAG = "local:"
+
+
 def hash_session_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(token.encode("utf-8"))
+    if token.startswith("local."):
+        return LOCAL_SESSION_TAG + base64.urlsafe_b64encode(digest.digest()).decode("ascii")
+    return digest.hexdigest()

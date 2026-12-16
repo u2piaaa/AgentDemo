@@ -38,6 +38,11 @@ class UserRead(BaseModel):
     id: UUID
     username: str
 
+    @field_validator("username")
+    @classmethod
+    def display_local_workspace(cls, value: str) -> str:
+        return "本地工作区" if value.startswith("@local-") else value
+
 
 class AuthResponse(BaseModel):
     token: str
