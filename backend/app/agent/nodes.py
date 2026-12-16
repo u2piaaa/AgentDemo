@@ -76,7 +76,7 @@ class AgentGraphNodes:
         try:
             async with asyncio.timeout(self.runtime.settings.agent_retrieval_timeout_seconds):
                 citations = self.runtime._dump_citations(
-                    await self.runtime._retrieve_context(state["message"], conversation_id)
+                    await self.runtime._retrieve_context(state["message"], conversation_id, state.get("history"))
                 )
                 if not self.runtime.turn or self.runtime.turn.tools:
                     mcp_resources = await self.runtime._load_mcp_resources_for_context(state["message"])

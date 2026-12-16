@@ -22,7 +22,7 @@ from app.models import (
     WorkspacePreference,
     WorkspacePreset,
 )
-from app.services import local_encoder, memory_facts
+from app.services import local_encoder, memory_facts, memory_query
 from app.services.rag import RagService
 from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
@@ -205,6 +205,11 @@ class WorkspaceTurn:
             return "\n\n".join(blocks)
         # A miss must not echo an arbitrary prior answer or recursively quote previous misses.
         terms = set(RagService._keyword_terms(query)) - {"这个", "项目", "记录", "哪个", "的是"}
+        if self.snapshot.get("auto_memory") and memory_query.timeline(query) != "current":
+            return "在当前范围内没有找到对应的历史版本。可以在长期记忆中查看变更。"
+        names = memory_query.project_names(query)
+        person = memory_query.actor(query)
+        keys = memory_query.intents(query)
         best, score = None, 0
         for message in reversed(history):
             text = message["content"]
@@ -213,6 +218,14 @@ class WorkspaceTurn:
             if message["role"] == "assistant" and text.startswith(
                 ("**[", "在当前范围内没有找到", "匹配到本对话中的")
             ):
+                continue
+            if person and person not in text:
+                continue
+            if names and not any(n in memory_query.normalize(text) for n in names):
+                continue
+            if (person or names) and not memory_query.attribute_matches(keys, text):
+                continue
+            if message["role"] == "user" and text.endswith(("？", "?")):
                 continue
             lowered = text.casefold()
             matched = [term for term in terms if term in lowered]

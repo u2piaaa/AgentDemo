@@ -29,7 +29,7 @@ async def send(c, text, space=None, *, scope=None, model="local", conversation=N
         if "data: " in chunk
     ]
     assert events[-1][0] == "done", events[-1]
-    return events[-1][1]
+    return {**events[-1][1], "reply_text": "".join(e["text"] for k, e in events if k == "token")}
 
 
 async def space(c, name, **fields):
@@ -344,3 +344,82 @@ async def test_person_to_project_to_current_attribute_follows_both_evidence_edge
     assert not memories(await send(c, question))
     after = memories(await send(c, "杨敏负责的项目预算是多少？"))
     assert "18万" in after[-1]["content"]
+
+
+async def test_short_project_names_and_followups_exclude_neighbours(ws):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("青岚", "小满")]
+    for name, sid in [("青岚", a), ("小满", b)]:
+        response = await c.post(
+            "items",
+            json={
+                "title": name + "首发清单",
+                "content": name + "项目正式发布前，产品和设计需要确认字体大小。",
+                "space_ids": [sid],
+            },
+        )
+        assert response.status_code == 201
+    await send(c, "青岚项目由周遥负责，预算定为18万元，发布日期定在5月20日。")
+    await send(c, "小满项目负责人是林溪，预算定为26万元。")
+    owner = await send(c, "青岚负责人是谁？")
+    [hit] = owner["citations"]
+    assert "周遥" in hit["content"]
+    cid = owner["conversation_id"]
+    for question, value in [
+        ("那预算呢？", "18万"),
+        ("什么时候对外开放？", "5月20日"),
+        ("小满项目负责的是谁？", "林溪"),
+        ("经费有多少？", "26万"),
+        ("青岚的预算是多少？", "18万"),
+    ]:
+        [hit] = (await send(c, question, conversation=cid))["citations"]
+        assert value in hit["content"], (question, hit)
+    for question in ["海棠的负责人是谁？", "叶秋负责的项目预算是多少？"]:
+        result = await send(c, question, conversation=cid)
+        assert not result["citations"]
+        assert result["reply_text"].startswith("在当前范围内没有找到")
+    for query in ["青岚和小满的预算分别是多少？", "对比青岚项目和小满项目的预算"]:
+        matches = (await send(c, query))["citations"]
+        assert len(matches) == 2 and "18万" in str(matches) and "26万" in str(matches)
+    assert len((await send(c, "周遥负责的项目预算是多少？"))["citations"]) == 2
+    assert not (await send(c, "青岚的预算是多少？", b))["citations"]
+
+
+async def test_attribute_evidence_can_be_named_in_a_membership_or_the_document(ws):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("青岚", "小满")]
+    for content, spaces in [
+        ("项目预算为18万元。", [a]),
+        ("小满项目预算是26万元。", [b]),
+        ("青岚开发预算中有测试费用2万元。", []),
+        ("青岚在周五举办读书会。", [a]),
+    ]:
+        assert (
+            await c.post(
+                "items",
+                json={
+                    "title": "备忘",
+                    "content": content,
+                    "space_ids": spaces,
+                },
+            )
+        ).status_code == 201
+    hits = (await send(c, "青岚的预算多少？"))["citations"]
+    assert len(hits) == 2 and "18万" in str(hits) and "2万" in str(hits)
+    assert not (await send(c, "海棠的预算多少？"))["citations"]
+
+
+async def test_asking_about_an_exact_graph_label_respects_scope_and_distinct_types(ws):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("青岚", "小满")]
+    await send(c, "青岚项目负责人是周遥，预算定为18万元，发布日期定在5月20日。", a)
+    await send(c, "小满项目由林溪负责，预算定为26万元。", b)
+    for phrase, expect in [("周遥", "周遥"), ("18万元", "18万"), ("5月20日", "5月20日")]:
+        question = f"关于「{phrase}」，有哪些已确认的信息？请列出依据。"
+        [hit] = (await send(c, question))["citations"]
+        assert expect in hit["content"]
+        assert not (await send(c, question, b))["citations"]
+    for prompt in ["谁负责青岚？", "谁负责青岚项目？", "谁是青岚负责人？"]:
+        [hit] = (await send(c, prompt))["citations"]
+        assert "周遥" in hit["content"]
+    assert len((await send(c, "关于「青岚」，有哪些已确认的信息？"))["citations"]) == 3

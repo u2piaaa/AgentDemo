@@ -39,7 +39,7 @@ from app.schemas import (
     ToolConfirmationRequest,
     ToolRunResponse,
 )
-from app.services import memory_facts, memory_recall
+from app.services import memory_facts, memory_query, memory_recall
 from app.services.memory import MemoryService
 from app.services.memory_extract import Candidate, extract
 from app.services.library import remember_exchange
@@ -405,22 +405,26 @@ class AgentRuntime(AgentResponsePolicy):
         return conversation
 
     async def _retrieve_context(
-        self, message: str, conversation_id: UUID | None
+        self, message: str, conversation_id: UUID | None, history: list[dict] | None = None
     ) -> list[Citation]:
         if self.turn and self.turn.options.scope.mode == "items":
             return await self.rag.search(message, conversation_id, limit=8)
         # A new assertion must not be answered with the stale value it replaces.
         if self._candidates and not re.search(r"[？?]|请问|怎么|什么|多少|几号|谁", message):
             return []
-        documents = await self.rag.search(message, conversation_id)
         if (not self.turn or not self.user_id or self.task_id or not self.turn.snapshot.get("auto_memory")
                 or not memory_facts.permitted(self.turn.options.scope)):
-            return documents
+            return await self.rag.search(message, conversation_id)
+        query = memory_query.contextualize(message, history or [])
+        documents = await self.rag.search(query, conversation_id)
+        scope = self.turn.options.scope
         facts = await memory_recall.recall(
-            self.session, self.user_id, self.turn.options.scope, message,
-            await self.rag.local_query(message),
+            self.session, self.user_id, scope, query, await self.rag.local_query(query),
         )
-        return [*facts, *documents]
+        sources = await memory_recall.supporting_documents(
+            self.session, self.user_id, scope, query, documents, facts,
+        )
+        return [*facts, *sources]
 
     async def _earlier_match(self, state: AgentExecutionState) -> EarlierTurn | None:
         if (
