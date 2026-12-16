@@ -4,7 +4,9 @@
 
 **Windows 用户**可双击 `AgentDemo-Setup.exe` 安装。双击桌面「AgentDemo」使用客户端，或双击「AgentDemo 网页版」使用本机浏览器。第一次打开就能使用本地工作区，不用注册。两个入口共用对话、资料和记忆。升级前的账号可在「工作区设置 → 账号与启动」验证一次后关联，也可按需设置启动密码。关窗后可在托盘恢复或退出。仓库仅跟踪源码与文档。使用带 `-CheckBrowser` 的 Windows 构建命令，可在 `.local/releases` 生成安装包、校验值和带图的离线使用指南。
 
-[Windows 使用指南](docs/desktop/guide.md) · [Windows 打包与恢复](docs/desktop/architecture.md) · [桌面开发记录](docs/desktop/progress.md) · [Windows 交付与验收](docs/desktop/verification.md) · [中文使用指南](docs/memory-workspace/guide.md) · [从源码安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
+**知识图谱**从侧栏打开。点选项目、人物、金额或日期查看来源，切换到「主题词云」按话题浏览。可以从两条原始记录核对同一项目下的人物与预算。用「长期记忆」查看变更、纠错、暂停或忘记。安装版附带离线中文检索模型，未接入对话模型时仍能跨会话查找证据。
+
+[知识图谱实机分析](docs/memory-workspace/knowledge-map.md) · [自动记忆与检索实测](docs/memory-workspace/automatic-memory.md) · [Windows 使用指南](docs/desktop/guide.md) · [Windows 打包与恢复](docs/desktop/architecture.md) · [桌面开发记录](docs/desktop/progress.md) · [Windows 交付与验收](docs/desktop/verification.md) · [中文使用指南](docs/memory-workspace/guide.md) · [从源码安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
 
 AgentDemo is a local-first workspace built with FastAPI, React, PostgreSQL,
 pgvector and LangGraph. The library holds versioned documents, notes and
@@ -16,7 +18,7 @@ tiers, credits, subscriptions or account entitlements.
 Data is persisted on the configured database host. Explicitly configured remote
 models, embeddings, rerankers and tools may receive parts of your input. Review
 the destination and memory scope before sending. Choose **本地摘录** to search
-text without calling a model. **无记忆** omits prior context from the model input.
+local evidence without contacting a model service. **无记忆** omits prior context from the model input.
 The current exchange is still saved locally.
 
 The earlier [illustrated project guide](docs/AgentDemo-项目介绍.html) explains
@@ -306,7 +308,20 @@ legacy knowledge ingestion remain at `/api/knowledge`.
 - Citations include document id, title, chunk index, content, source type, score,
   retrieval method, and citation metadata.
 
-Conversation memory has two layers:
+The Windows package uses a checksum-pinned 512-dimensional BGE encoder on CPU.
+Its vectors are isolated from remote embeddings. For source installations, run
+`uv sync --locked --extra dev --extra local-memory` in `backend` and
+`python desktop/prepare_runtime.py --model-only` from the repository root.
+The second command downloads the verified encoder once. Installed clients read
+their bundled assets. Missing weights or runtime libraries leave lexical search
+available. **长期记忆 → 补建本机索引** processes pre-existing library chunks.
+
+Conversation evidence includes these sources.
+
+- Workspace facts are extracted from explicit user statements in eligible chats.
+  Current and historical answers retain the source message and revision.
+  **知识图谱** and **我的空间** use scoped, current evidence to build interactive
+  maps. Inferred similarities never substantiate a person-to-project lookup.
 
 - Short-term memory is the recent conversation history loaded by
   `AgentRuntime._load_recent_history`.

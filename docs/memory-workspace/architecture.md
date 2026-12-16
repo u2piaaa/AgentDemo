@@ -16,7 +16,7 @@
 | 画像和常用应用 | 来源明确的通用特征与可选场景画像参与模型上下文。应用模板只填充草稿，不自动发送或执行 | [偏好服务](../../backend/app/services/preferences.py)、[模板](../../frontend/src/features/workspace/Catalog.tsx) |
 | 文件目录、编程会话与跨应用复用 | 可见页面内跟踪选中的文件。编程 JSONL 在浏览器先筛选，导出可编辑 Markdown。无系统目录扫描或常驻采集 | [前端功能目录](../../frontend/src/features/workspace)、[迁移](../../backend/app/services/transfer.py) |
 
-空间关键词、近期主题和模型选择都有明确的本地规则，便于重现。主题从近期资料提取，不能解释为全库统计。参考产品内部采用的匹配模型、排序参数和私有协议均未作假设。
+空间关键词、近期主题和模型选择都有明确的本地规则，便于重现。主题从限定范围内的当前资料、片段和启用的长期记忆提取，最多每类 120 条。算法和界面证据见[图谱实现记录](knowledge-map.md)。参考产品内部采用的匹配模型、排序参数和私有协议均未作假设。
 
 ## 一次请求经过哪里
 
@@ -46,12 +46,12 @@ flowchart TD
 2. [工作区解析](../../backend/app/services/workspace_turn.py)按服务器配置枚举可用模型。浏览器只传 ID。外部路由、推理强度和本机独立服务各自受配置约束。自动选择在同一服务组的两个候选间按当前问题特征选择。最多三个对话模型并排。
 3. 在同一会话第一次绑定范围时加行锁。已有会话不可切换到不同范围或版本策略。全局特征 `include_global` 与通用资料范围 `scope.mode=universal` 是两个独立开关。`none` 不取历史、摘要、画像或资料，不启用工具。对话消息仍写入数据库。
 4. 文档检索首先在 SQL 中限制所有者、版本、空间或明确选项，之后才截断候选。未传 `workspace` 的旧客户端只读原有类型文档。仅本对话排除通用资料。所选资料先按来源平衡，缺少匹配时可返回标明为开头的片段。上下文预算仍可能裁剪。
-5. 本地摘录不调用对话模型、远端向量或工具。开启语义检索、向量索引、外部模型或联网工具会改变发送的数据。令牌、密钥和服务 URL 均由后端持有，目录只返回用于确认的名称、主机和选项。
+5. 本地摘录不调用对话模型、远端向量或工具。启用外部语义检索、外部向量索引、外部模型或联网工具会改变发送的数据。独立的本机检索模型在 CPU 上运行。令牌、密钥和服务 URL 均由后端持有，目录只返回用于确认的名称、主机和选项。
 6. 审批续跑复核用户、会话、已选模型和证据。私有审批状态记录当时加载的历史、摘要标识和更新时间，避免补入等待期间的新信息。批准只可认领一次。主动取消后再次点击或重放也不执行。工具执行后中断不会自动重试副作用。
 
 ## 接入已有应用
 
-已登录后，在 `POST /api/conversations/chat/stream` 传入可选的 `workspace`。下面的请求只用本地文字检索，首次创建会话时可不传会话编号。后续发送时沿用服务端返回的 `conversation_id` 和原始范围。
+已登录后，在 `POST /api/conversations/chat/stream` 传入可选的 `workspace`。下面的请求只用本地检索，首次创建会话时可不传会话编号。后续发送时沿用服务端返回的 `conversation_id` 和原始范围。
 
 ```json
 {
@@ -71,12 +71,21 @@ flowchart TD
 - 保留 `status`、`plan`、`tool_call`、`tool_result`、`token`、`done`、`error` 七种 SSE 事件。单路通过 `token` 分段展示。并排的临时预览在 `status.comparison` 中，按模型拼接 `delta`。主回答仍由 `token` 提供，严禁把预览再附加到主回答。成功终态 `done` 可含 `workspace`、`answers`、`citations`。中断后按库内完成状态恢复。
 - 确认走 `POST /api/conversations/chat/confirm/stream`，使用原始申请的会话、审批号、问题、工具名与参数。取消走 `POST /api/conversations/chat/confirm/cancel`。两者都须登录。不要从浏览器重新构造一个已执行的工具结果。
 
+### 记忆与检索
+
+`semantic` 开关控制外部语义服务，本机向量单独使用。`remember` 控制将问答存为片段。`memory_enabled` 是账号级自动记忆开关。通用或单空间下的当前版本可以从一轮成功对话的用户输入中提取信息。助手回答后用独立保存点写入，超时不阻塞已生成的正文。`done.workspace.memory_saved` 提供本轮回执。`citations` 中的 `source_type=memory` 提供来源消息、会话、记忆修订和记录时间。
+
+查找先在数据库中过滤账号、空间和版本。时间查询另选有效期。查询中的项目名称约束记忆和资料，短追问只从当前会话最近的用户输入继承唯一明确的项目。对话模型和本地摘录共用证据。具体机制和限制见[算法记录](automatic-memory.md)。
+
 ### REST 接口索引
 
 以下路径相对于 `/api/workspace`。具体字段见[工作区路由](../../backend/app/api/routes/workspace.py)、[历史路由](../../backend/app/api/routes/history.py)及[迁移路由](../../backend/app/api/routes/transfer.py)。
 
 | 资源 | 主要操作 | 约束 |
 | --- | --- | --- |
+| `/knowledge-map` | 按类型、空间、全文筛选来源及关系 | 只读，隐藏被替代的记忆，暂停后只显示文档和片段 |
+| `/memories`、`/memories/{id}` | 查询、修订、移动、忘记 | 修改和删除须校验修订号，来源按会话和消息定位 |
+| `/memories/preview`、`/memories/apply`、`/memories/index` | 旧消息预览、确认所选、补建本机索引 | 提交时重新计算候选。补建保留原有外部向量 |
 | `/spaces`、`/spaces/{id}`、`/membership` | 列表、新建、编辑、移除、修改归属 | 移除空间保留资料。手动排除只对当前关联生效 |
 | `/items`、`/items/selection`、`/items/{id}` | 搜索、目录和标签统计、选择、详情、更新与删除 | 条目对应逻辑资料。`facets=true` 请求聚合 |
 | `/upload`、`/items/{id}/versions`、`/batch` | 文件导入、提交版本、批量修改 | 同路径修订需核对原版。版本冲突应重新读取，不能以重试覆盖 |
@@ -99,5 +108,6 @@ flowchart TD
 | `0012_schedule_workspace` | 定时计划保留创建时的工作区设置，兼容旧作业 |
 | `0013_workspace_preferences` | 账号级特征、新对话默认值及修订号 |
 | `0014_episode_ranges` | 保存消息起点和选中回答。组合唯一索引允许部分重合的摘录，删除源消息会级联清理关联片段 |
+| `0015_workspace_memory` | 可追溯的版本化记忆、用户记忆开关、512 维本机向量。现有正文和远程向量保留 |
 
 先备份和演练，再按[发布手册](../release-operations.md)升级。跨版本回退需使用与旧代码匹配的备份。已有重叠片段时旧索引不能表达新数据。资料迁移 JSON 只覆盖选定的资料、归属和可选偏好，不能替代 PostgreSQL 备份。

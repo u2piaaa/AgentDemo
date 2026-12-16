@@ -54,7 +54,9 @@ flowchart LR
 | `<工作区>\.local\desktop` | 实例签名文件 `instance-*.key` 在正常关闭后移除。身份与启动设置 `account-*.dat` 长期保留，需要加密备份。均不得公开 |
 | `<仓库>\.local\releases` | 开发机生成的安装包、SHA-256 文件与离线使用指南。不可加入 Git |
 
-独立模式只在全新目录执行 `initdb`。生成不同的随机数据库口令，要求 SCRAM 认证，只监听回环地址。先构建临时目录，完成后切入数据目录。创建普通角色与 UTF-8 资料库后以管理员权限启用 vector，再由应用账号迁移到 `0014_episode_ranges`。初始化中断会依据已完成的步骤继续。发现已有数据缺失、主版本不匹配或服务端口占用时停止，不自动重置个人资料。参考 [PostgreSQL initdb](https://www.postgresql.org/docs/16/app-initdb.html)、[pg_ctl](https://www.postgresql.org/docs/16/app-pg-ctl.html) 和 [密码认证](https://www.postgresql.org/docs/16/auth-password.html)。
+独立模式只在全新目录执行 `initdb`。生成不同的随机数据库口令，要求 SCRAM 认证，只监听回环地址。先构建临时目录，完成后切入数据目录。创建普通角色与 UTF-8 资料库后以管理员权限启用 vector，再由应用账号迁移到 `0015_workspace_memory`。初始化中断会依据已完成的步骤继续。发现已有数据缺失、主版本不匹配或服务端口占用时停止，不自动重置个人资料。参考 [PostgreSQL initdb](https://www.postgresql.org/docs/16/app-initdb.html)、[pg_ctl](https://www.postgresql.org/docs/16/app-pg-ctl.html) 和 [密码认证](https://www.postgresql.org/docs/16/auth-password.html)。
+
+1.2.0 在安装目录下的 `runtime/models/bge-small-zh-v1.5-q8` 提供本机检索所需的分词器和 ONNX 权重。打包时校验固定版本与文件摘要，首次推理时再次校验。运行中不会自动下载模型。独立数据库从 `0014_episode_ranges` 升级时，只执行已知的新增迁移。关联项目由维护者先做恢复演练，再执行 `alembic upgrade head`。新结构详见[自动记忆与检索](../memory-workspace/automatic-memory.md)。旧安装包需配套升级前的数据库副本，新库中的记忆和本机向量无法通过降级保留。
 
 独立数据库为当前用户选择可绑定的回环端口。首次分配时从 20000 至 44999 中随机尝试，启动时检查是否能独占绑定并避开应用的两个端口。遇到冲突时通过 [pg_ctl 的 -o 选项](https://www.postgresql.org/docs/16/app-pg-ctl.html) 仅为本次启动改用其他本机端口。若数据库报告刚刚发生的 IPv4 绑定失败，确认集群已停止后最多再尝试一次。其他数据库错误直接提示。临时端口不写回连接配置，退出只停止本次启动的数据库。与 [Windows 套接字的独占绑定](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse) 相关的冲突也可能发生在没有监听服务的端口上。
 
@@ -68,7 +70,7 @@ flowchart LR
 git worktree list
 git branch --show-current
 git status --short --branch
-.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.1
+.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.2
 Get-FileHash .\.local\releases\AgentDemo-Setup.exe -Algorithm SHA256
 Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```

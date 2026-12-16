@@ -1,13 +1,25 @@
 # RAG and memory pipeline
 
-The current workspace requires schema `0014_episode_ranges`. PostgreSQL and
+The current workspace requires schema `0015_workspace_memory`. PostgreSQL and
 pgvector remain the sole application data store. Legacy requests exclude private
 library items. For workspace requests the owner, scope and edition restrict
-both SQL channels before ranking. Explicit selections receive a per-item pass
+every retrieval channel before ranking. Explicit selections receive a per-item pass
 with a labelled opening excerpt when no term matches. Automatic fallbacks never
-widen the selection. Keyword-only retrieval skips external embedding and
-reranking. Read the [workspace contract](memory-workspace/architecture.md) for
+widen the selection. Local retrieval skips external embedding and reranking. See the
+[local evaluation](memory-workspace/automatic-memory.md) and
+[graph data model](memory-workspace/knowledge-map.md). Read the [workspace contract](memory-workspace/architecture.md) for
 details of each scope, the opt-in summary controls and excerpt lifetime.
+
+## Workspace facts and graph
+
+Eligible user turns yield scoped facts only after a successful response.
+Active facts carry revisions, timestamps and a reference to a user-authored
+message. Historical values are retrieved on explicit requests for previous
+or earliest values. Short follow-ups can inherit a single subject from recent
+user messages in the same chat. A current owner-to-budget question requires
+both an explicit owner and a matching project. Both sources travel through
+the normal citation channel. Pausing disables automatic cross-chat memory.
+Per-conversation history and manually saved evidence have separate controls.
 
 ## Active retrieval stages
 
@@ -20,7 +32,9 @@ details of each scope, the opt-in summary controls and excerpt lifetime.
 3. When enabled, semantic candidates and bounded multilingual substring terms
    are independently scoped to the account and selection. SQL performs lexical
    filtering/ranking before LIMIT, including Chinese n-grams and exact identifiers.
-4. Reciprocal rank fusion combines both channels; equal source scores share ranks.
+   The bundled BGE model uses a separate 512-dimensional vector column and
+   accepts Chinese paraphrases offline. External embedding is optional.
+4. Reciprocal rank fusion combines available channels. Equal scores share ranks.
    Relevance precedes the conversation scope tiebreaker. This is lexical ranking,
    not a claimed BM25 implementation. Exact pgvector search retains filtered recall.
 5. Optional neural listwise reranking evaluates the fused shortlist. Local MMR

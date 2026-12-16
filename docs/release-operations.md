@@ -49,9 +49,13 @@ uv run --locked --extra dev alembic current
 cd ..
 ```
 
-The required migration is `0014_episode_ranges`. From `0010_auth_sessions`
+The required migration is `0015_workspace_memory`. From `0010_auth_sessions`
 this adds the library and spaces, schedule settings, preferences and excerpt
-ranges. Check every prior table's count before starting the scheduler. Keep
+ranges, scoped memory facts, local chunk embeddings and a preference switch.
+Back up the database and the local identity together. For linked workspaces
+migrate with Alembic before opening the updated client. A client-managed
+private database can advance from `0014_episode_ranges` at startup.
+Check every prior table's count before starting the scheduler. Keep
 the dump, checksum, restore listing, original settings and verification counts
 off Git. See the [schema notes](memory-workspace/architecture.md) for revision
 semantics. Existing sessions still expire under the previous policy.
