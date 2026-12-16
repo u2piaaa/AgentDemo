@@ -55,6 +55,7 @@ class AgentGraphNodes:
         execution_state = graph_state_to_execution_state(state)
         if not state.get("max_tool_rounds") or (self.runtime.turn and not self.runtime.turn.tools):
             return {}
+        await self.runtime.prepare_tool_route(state["message"])
         plan = self.runtime._plan_early_confirmable_tool(execution_state)
         if plan is None:
             return {}
@@ -72,22 +73,17 @@ class AgentGraphNodes:
             return {}
         emit_status("retrieving_context", state)
         conversation_id = state.get("conversation_id")
-        citations, mcp_resources, mcp_prompts = [], [], []
+        citations = []
         try:
             async with asyncio.timeout(self.runtime.settings.agent_retrieval_timeout_seconds):
                 citations = self.runtime._dump_citations(
                     await self.runtime._retrieve_context(state["message"], conversation_id, state.get("history"))
                 )
-                if not self.runtime.turn or self.runtime.turn.tools:
-                    mcp_resources = await self.runtime._load_mcp_resources_for_context(state["message"])
-                    mcp_prompts = await self.runtime._load_mcp_prompts_for_context(state["message"])
         except TimeoutError:
             await self.runtime.session.rollback()
             emit_status("retrieval_timeout", state)
         return {
             "citations": citations,
-            "mcp_resources": mcp_resources,
-            "mcp_prompts": mcp_prompts,
             "route": self.runtime.model_gateway.route(
                 state.get("task_type", "conversation"), state["message"]
             ),

@@ -23,7 +23,7 @@ PG_FILE = "postgresql-16.16-4-windows-x64-binaries.zip"
 PG_SHA = "0e826c1a89861d42ebd2cbbb39a98a6ee500e5a4777851b28649351813a9dd96"
 VECTOR = "f37c13f68b57d2c3472b2214fbcff699d6d34876"  # v0.8.7
 VECTOR_SHA = "14fb69184eb46cb3d2de3b09b8e45f9e270076bc1eca4674dadd6b5b219bde95"
-PYTHON = "3.12.13"
+PYTHON = "3.12.16"
 PG_COMMANDS = {
     "initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_isready.exe", "pg_dump.exe",
     "psql.exe", "pg_restore.exe", "pg_controldata.exe", "pg_dumpall.exe",

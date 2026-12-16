@@ -1,7 +1,7 @@
 // Invoked by backend/scripts/check_workspace.py with a fresh DB and local fixtures.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright-core";
@@ -12,6 +12,12 @@ const browser = await chromium.launch(
   process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: "chrome" },
 );
 const errors = [];
+const evidenceDir = process.env.AGENTDEMO_QA_REPORT_DIR;
+async function capture(page, name) {
+  if (!evidenceDir) return;
+  mkdirSync(evidenceDir, {recursive: true});
+  await page.screenshot({path: join(evidenceDir, name + ".png"), animations: "disabled"});
+}
 const readLines = (name) => {
   const path = join(temp, name);
   return existsSync(path) ? readFileSync(path, "utf8").trim().split(/\r?\n/).filter(Boolean) : [];
@@ -340,6 +346,19 @@ async function pairedViews() {
     assert.doesNotMatch(template, /Orchid|Cedar|secret|test-key/);
     assert(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   }
+  const connections = rows.last().locator(".mcp-catalog");
+  const refresh = b("刷新服务 fetch");
+  await refresh.click();
+  await page.waitForFunction(() => !document.querySelector("[aria-label='刷新服务 fetch']")?.disabled);
+  await b("资源目录").click();
+  await connections.getByText("@resource(fetch) <memo://project/handoff>").waitFor();
+  assert.doesNotMatch(await connections.innerText(), /资料正文/);
+  await connections.scrollIntoViewIfNeeded();
+  await scan("MCP resource directory");
+  await capture(page, "mcp-settings");
+  await b("提示词目录").click();
+  await connections.getByText("@prompt(fetch) <review>").waitFor();
+  assert.doesNotMatch(await connections.innerText(), /只列出待确认/);
   const primary = rows.first();
   await primary.locator("select").nth(0).selectOption("responses");
   await primary.locator("select").nth(1).selectOption("api-key");
@@ -366,6 +385,7 @@ async function mobile() {
   await b(/确认执行/).waitFor();
   assert.deepEqual(readLines("fetch.txt"), []);
   await scan("Pending approval");
+  await capture(page, "approval");
   await page.reload();
   await b(/确认执行/).waitFor();
   assert.deepEqual(readLines("fetch.txt"), []);
@@ -382,6 +402,14 @@ async function mobile() {
   );
   await b(/打开运行详情/).click();
   await b(/工具$/, q(".inspector-tabs")).click();
+  const search = page.getByRole("searchbox", { name: "查找工具" });
+  await search.fill("nothing-here");
+  await page.getByText("没有符合条件的工具。").waitFor();
+  await search.fill("fetch");
+  await b("只看需确认的工具").click();
+  await q(".catalog-tools").getByText("mcp.fetch.fetch", {exact:true}).waitFor();
+  await q(".mcp-catalog").scrollIntoViewIfNeeded();
+  await capture(page, "inspector");
   await q(".tool-history-card").first().scrollIntoViewIfNeeded();
   await scan("Tool history");
   await page.keyboard.press("Escape");

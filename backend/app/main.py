@@ -77,13 +77,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             search.manifest.requires_confirmation = True
     app.state.mcp_client = McpClientManager(active_mcp_config(settings))
     app.state.tool_registry = UnifiedToolRegistry(app.state.plugin_registry, app.state.mcp_client)
-    await app.state.tool_registry.refresh_mcp_tools()
+    await app.state.tool_registry.start()
     app.state.task_scheduler = TaskScheduler(tool_registry=app.state.tool_registry)
     app.state.task_scheduler.start()
     try:
         yield
     finally:
         await app.state.task_scheduler.shutdown()
+        await app.state.tool_registry.shutdown()
 
 
 def create_app() -> FastAPI:

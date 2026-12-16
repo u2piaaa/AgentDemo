@@ -24,6 +24,7 @@ class McpServerConfig(BaseModel):
     stdio_framing: Literal["jsonl", "content-length"] = "jsonl"
     protocol_mode: Literal["auto", "legacy", "2026-07-28"] = "auto"
     request_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    discovery_mode: Literal["background", "on-demand"] = "background"
     discovery_timeout_seconds: float = Field(default=15, gt=0, le=120)
     discovery_cache_seconds: float = Field(default=60, ge=0, le=3600)
     discovery_max_pages: int = Field(default=20, ge=1, le=100)
@@ -41,7 +42,7 @@ class McpConfig(BaseModel):
 
     @model_validator(mode="after")
     def unique_names(self):
-        names = [server.name for server in self.servers]
+        names = [server.name.casefold() for server in self.servers]
         if len(names) != len(set(names)):
             raise ValueError("MCP server names must be unique")
         return self

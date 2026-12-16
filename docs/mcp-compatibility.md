@@ -18,8 +18,26 @@ enabled with `mcp_remote_enabled=true`.
 `backend/app/mcp/config.py`. The implementation supports configured
 stdio/mock-style servers for local development and tests, plus remote HTTP,
 SSE, and Streamable HTTP MCP servers for hosted providers such as Hugging Face.
-HTTP transports run the same MCP JSON-RPC flow used by stdio:
-`initialize`, `notifications/initialized`, `tools/list`, and `tools/call`.
+The SDK negotiates supported operations. Legacy sessions use initialization and
+capability exchange. MCP 2026-07-28 discovery is also available. See the
+[transport specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports).
+
+Each enabled connection has a tool snapshot. The default `discovery_mode`
+is `background`. Use `"discovery_mode": "on-demand"` on a server in your
+private file to defer discovery until explicitly selected. Loading ordinary
+conversations does not request available resource or prompt lists. A slow
+service cannot block the rest of the workspace. An unavailable connection
+can be retried in **运行详情 → 工具** or **工作区设置 → MCP 工具**.
+
+- `GET /api/mcp/servers` returns local state, tool counts, discovery time and protocol.
+- `POST /api/mcp/refresh?server_name=fetch` updates one service. Omit the query
+  to refresh all enabled services. A failed refresh removes stale tools.
+- `GET /api/mcp/resources?server_name=notes` and
+  `GET /api/mcp/prompts?server_name=notes` return catalog metadata only.
+  Explicit catalog requests can contact the selected service.
+- When a tool has changed or an old pending approval lacks a target fingerprint,
+  verify the service and submit a new request. Stop and restart the backend after
+  changing addresses, credentials or the private service file.
 
 For Hugging Face, open the logged-in settings page at
 https://huggingface.co/settings/mcp and copy the generated client snippet. Map
@@ -71,8 +89,16 @@ They can also be imported into knowledge with:
 - `source_uri=<MCP resource URI>`
 - `user_id=<current user>`
 
-Citations include the MCP `source_uri`. MCP prompts are listed by server and can
-be added to runtime context by name.
+Citations include the MCP `source_uri`. Copy a reference from a service
+card into a tool-enabled chat, e.g. `@resource(notes) <memo://project/handoff>`
+or `@prompt(notes) <review>`. Only explicitly named connections are considered.
+The shorthand `mcp://notes/path` still works for a service named notes.
+Prompt references support prompts without required arguments. The runtime
+accepts up to three references and applies the turn's tool budget.
+External reads are individually confirmed and audited. Importing an external
+MCP resource through `POST /api/knowledge/mcp-resource` requires the caller
+to confirm the selected service and URI with `confirmed: true`. Oversized
+responses are rejected before indexing.
 
 ## Security Model
 

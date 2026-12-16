@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.mcp_security import McpIdentity, enforce_mcp_tool_policy, validate_mcp_fetch_url
 from app.mcp.tools import normalize_mcp_tool_result
+from app.mcp.references import read_reference
 from app.models.task import Task
 from app.models.tool import ToolCall
 from app.schemas import ToolRunResponse
@@ -409,6 +410,8 @@ class ToolExecutor:
                 confirmed=confirmed,
                 identity=identity or McpIdentity(),
             )
+            if tool.operation != "tools/call":
+                return await read_reference(tool, arguments)
             result = await tool.client.call_tool(tool.server_name, tool.provider_tool_id, arguments)
             if tool.manifest.output_schema is not None and not self._is_mcp_error_output(result):
                 validate_tool_schema(tool.manifest.output_schema,

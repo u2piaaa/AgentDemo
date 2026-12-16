@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { McpServices } from "../runtime/ToolCatalog";
 import {
   ArrowDownWideNarrow, Box, ChevronDown, Cpu, Database, Globe2, Layers3, MessagesSquare, Plug, ScanText,
 } from "lucide-react";
@@ -88,12 +90,6 @@ function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
   if (id === "mcp") return (
     <div className="service-current">
       {catalog.mcp_client ? "已按工作区设置筛选服务。" : "MCP 客户端已关闭。"}
-      {catalog.mcp_servers?.map((server) => (
-        <div key={server.name}>{server.name} · {server.transport} · {
-          server.status === "ready" ? "可用" : server.status === "disabled" ? "已停用"
-            : server.status === "error" ? "连接失败" : "已配置"
-        }</div>
-      ))}
     </div>
   );
   return null;
@@ -101,6 +97,7 @@ function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
 
 export function ModelServices() {
   const { identity, catalog } = useWorkspace();
+  const [showMcp, setShowMcp] = useState(false);
   const native = inClient() || (onDevice() && !!identity);
   return (
     <section className="model-services" aria-labelledby="service-title">
@@ -124,7 +121,8 @@ export function ModelServices() {
         const detail = detailsFor(id, catalog);
         const incomplete = catalog.incomplete_services?.includes(id);
         return (
-          <details className="service-role" data-service={id} key={id}>
+          <details className="service-role" data-service={id} key={id}
+            onToggle={id === "mcp" ? e => setShowMcp(e.currentTarget.open) : undefined}>
             <summary>
               <Icon size={17} />
               <strong>{title}</strong>
@@ -140,6 +138,7 @@ export function ModelServices() {
                 : "部分配置未启用。请核对协议、地址、模型、维度及密钥。远程地址需使用 HTTPS。"}</p>}
               <LiveSettings id={id} catalog={catalog} />
               <p>{help}</p>
+              {id === "mcp" && showMcp && catalog.mcp_client && <McpServices />}
               <ServiceTemplate id={id} title={title} />
             </div>
           </details>

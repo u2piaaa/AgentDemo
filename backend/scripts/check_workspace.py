@@ -118,6 +118,7 @@ def prepare(root: Path, db_url: str, model: str) -> dict[str, str]:
         "PATHEXT",
         "COMSPEC",
         "CHROME_PATH",
+        "AGENTDEMO_QA_REPORT_DIR",
         "XDG_RUNTIME_DIR",
         "CI",
     }
@@ -125,6 +126,8 @@ def prepare(root: Path, db_url: str, model: str) -> dict[str, str]:
     server = {
         "transport": "stdio",
         "protocol_mode": "legacy",
+        "resources": [{"name": "交接说明", "uri": "memo://project/handoff", "text": "资料正文"}],
+        "prompts": [{"name": "review", "messages": [{"content": "只列出待确认的事项"}]}],
         "command": sys.executable,
         "args": [str(BACKEND / "scripts" / "browser_fetch.py"), str(root / "fetch.txt")],
     }

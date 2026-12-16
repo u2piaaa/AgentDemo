@@ -121,6 +121,7 @@ class McpClientManager:
             {
                 "name": server.name,
                 "transport": server.transport,
+                "discovery_mode": server.discovery_mode,
                 **deepcopy(self._state[server.name]),
             }
             for server in self.config.servers
@@ -402,8 +403,12 @@ class McpClientManager:
             raise RuntimeError(f"MCP server is not enabled: {name}")
         return server
 
-    def invalidate_catalogs(self):
-        self._catalogs.clear()
+    def invalidate_catalogs(self, server_name: str | None = None):
+        if server_name is None:
+            self._catalogs.clear()
+            return
+        for kind in ("tools", "prompts", "resources"):
+            self._catalogs.pop((server_name, kind), None)
 
     @staticmethod
     def _has_transport(server):

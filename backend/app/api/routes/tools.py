@@ -1,6 +1,9 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.routes.auth import CurrentUser
+from app.core.mcp_security import McpIdentity
+from app.db.database import get_session
 from app.schemas import ToolManifestRead, ToolRunRequest, ToolRunResponse
 from app.services.tool_executor import ToolExecutor
 
@@ -19,6 +22,7 @@ async def run_tool(
     payload: ToolRunRequest,
     request: Request,
     current_user: CurrentUser,
+    session: AsyncSession = Depends(get_session),
 ) -> ToolRunResponse:
     registry = request.app.state.tool_registry
     tool = registry.get(tool_name)
@@ -28,5 +32,6 @@ async def run_tool(
         tool,
         payload.arguments,
         confirmed=payload.confirmed,
-        user_id=current_user.id,
+        session=session, user_id=current_user.id,
+        identity=McpIdentity(user_id=current_user.id),
     )

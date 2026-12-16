@@ -1,3 +1,4 @@
+import { ToolCatalog } from "./features/runtime/ToolCatalog";
 import { FormEvent, Fragment, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
@@ -12,7 +13,6 @@ import {
   ClipboardList,
   Edit2,
   FileUp,
-  Hammer,
   Loader2,
   LogIn,
   LogOut,
@@ -51,10 +51,6 @@ import {
   getConversations,
   getDocuments,
   getChatWindow,
-  getMcpPrompts,
-  getMcpResources,
-  getMcpServers,
-  refreshMcpServers,
   getTasks,
   getTaskSchedules,
   getTools,
@@ -114,9 +110,6 @@ import type {
   Citation,
   Conversation,
   KnowledgeDocument,
-  McpPrompt,
-  McpResource,
-  McpServer,
   StreamEvent,
   Task,
   TaskSchedule,
@@ -150,11 +143,6 @@ export function App() {
   const windowedChat = useChatWindow();
   const { messages, setMessages, earlierTools, messageListRef, followLatest } = windowedChat;
   const [tools, setTools] = useState<ToolManifest[]>([]);
-  const [mcpServers, setMcpServers] = useState<McpServer[]>([]);
-  const [mcpResources, setMcpResources] = useState<McpResource[]>([]);
-  const [mcpPrompts, setMcpPrompts] = useState<McpPrompt[]>([]);
-  const [mcpError, setMcpError] = useState("");
-  const [isLoadingMcp, setIsLoadingMcp] = useState(true);
   const [input, setInput] = useState("");
   const [status, setStatus] = useState("就绪");
   const [isStreaming, setIsStreaming] = useState(false);
@@ -355,7 +343,6 @@ export function App() {
 
   useEffect(() => {
     if (!currentUser) {
-      setIsLoadingMcp(false);
       return;
     }
     let active = true;
@@ -375,38 +362,8 @@ export function App() {
       desk.setOptions(selected ? selected.last_workspace ?? freshOptions() : null);
     }).catch(failed);
     getTools().then((items) => { if (active) setTools(items); }).catch(failed);
-    setIsLoadingMcp(true);
-    Promise.all([getMcpServers(), getMcpResources(), getMcpPrompts()])
-      .then(([servers, resources, prompts]) => {
-        if (!active) return;
-        setMcpServers(servers);
-        setMcpResources(resources);
-        setMcpPrompts(prompts);
-        setMcpError("");
-      })
-      .catch((error) => { if (active) setMcpError(error instanceof Error ? error.message : "无法载入 MCP 服务"); })
-      .finally(() => { if (active) setIsLoadingMcp(false); });
     return () => { active = false; };
   }, [currentUser]);
-
-  async function refreshMcp() {
-    setIsLoadingMcp(true);
-    setMcpError("");
-    try {
-      await refreshMcpServers();
-      const [resources, prompts, availableTools] = await Promise.all([
-        getMcpResources(), getMcpPrompts(), getTools()
-      ]);
-      setMcpServers(await getMcpServers());
-      setMcpResources(resources);
-      setMcpPrompts(prompts);
-      setTools(availableTools);
-    } catch (error) {
-      setMcpError(error instanceof Error ? error.message : "无法刷新 MCP 服务");
-    } finally {
-      setIsLoadingMcp(false);
-    }
-  }
 
   useEffect(() => {
     if (isStreaming || streamStopped.current) {
@@ -778,9 +735,6 @@ export function App() {
     setActiveConversationId(null);
     setInput("");
     setTools([]);
-    setMcpServers([]);
-    setMcpResources([]);
-    setMcpPrompts([]);
     setLogoutError("");
     setStatus("就绪");
     setIsSidebarOpen(false);
@@ -1949,83 +1903,9 @@ export function App() {
               </div>
             </section>
 
-            <section hidden={inspectorTab !== "tools"}>
-              <div className="section-title">
-                <Settings2 size={18} aria-hidden="true" />
-                <h3>MCP</h3>
-                <button type="button" className="icon-button text-button mcp-refresh" onClick={() => void refreshMcp()} disabled={isLoadingMcp}>
-                  {isLoadingMcp ? "正在检查…" : "刷新 MCP"}
-                </button>
-              </div>
-              <div className="stack-list">
-                {mcpError ? <p className="inline-error">{mcpError}</p> : null}
-                {isLoadingMcp ? (
-                  <p className="muted">正在加载 MCP 服务…</p>
-                ) : mcpServers.length === 0 ? (
-                  <p className="muted">尚未配置 MCP 服务。</p>
-                ) : (
-                  mcpServers.map((server) => {
-                    const availableToolCount = tools.filter(
-                      (tool) => tool.server_name === server.name
-                    ).length;
-                    const resourceCount = mcpResources.filter(
-                      (resource) => resource.server_name === server.name
-                    ).length;
-                    const promptCount = mcpPrompts.filter(
-                      (prompt) => prompt.server_name === server.name
-                    ).length;
-                    return (
-                      <div className="mini-card" key={server.name}>
-                        <div className="history-card-title">
-                          <strong>{server.name}</strong>
-                          <span className={`status-pill ${server.status}`}>{displayLabel(server.status)}</span>
-                        </div>
-                        <span>{server.transport}</span>
-                        {server.protocol_version ? <span>协议 {server.protocol_version}</span> : null}
-                        {server.last_checked_at ? <span>上次检查 {new Date(server.last_checked_at).toLocaleString()}</span> : null}
-                        <p>
-                          {availableToolCount} 个可用工具 · {resourceCount} 个资源 · {promptCount} 个提示词
-                        </p>
-                        {server.error ? <p className="inline-error">{server.error}</p> : null}
-                      </div>
-                    );
-                  })
-                )}
-                {mcpResources.slice(0, 4).map((resource) => (
-                  <div className="mini-card" key={`${resource.server_name}-${resource.uri}`}>
-                    <strong>{resource.name || resource.uri}</strong>
-                    <span>{resource.server_name}</span>
-                    <code>{resource.uri}</code>
-                  </div>
-                ))}
-                {mcpPrompts.slice(0, 4).map((prompt) => (
-                  <div className="mini-card" key={`${prompt.server_name}-${prompt.name}`}>
-                    <strong>{prompt.name}</strong>
-                    <span>{prompt.server_name}</span>
-                    {prompt.description ? <p>{prompt.description}</p> : null}
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            <section hidden={inspectorTab !== "tools"}>
-              <div className="section-title">
-                <Hammer size={18} aria-hidden="true" />
-                <h3>工具</h3>
-              </div>
-              <div className="stack-list">
-                {tools.map((tool) => (
-                  <div className="mini-card" key={tool.name}>
-                    <div className="history-card-title">
-                      <strong>{tool.name}</strong>
-                      <span className="provider-pill">{providerLabel(tool.provider)}</span>
-                    </div>
-                    <span>{tool.requires_confirmation ? `${displayLabel(tool.permission)} · 需确认` : displayLabel(tool.permission)}</span>
-                    <p>{displayLabel(tool.description)}</p>
-                  </div>
-                ))}
-              </div>
-            </section>
+            {isInspectorOpen && inspectorTab === "tools" && (
+              <ToolCatalog tools={tools} onTools={setTools} />
+            )}
 
             <section hidden={inspectorTab !== "tools"}>
               <div className="section-title">

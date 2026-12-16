@@ -12,7 +12,10 @@ from app.models.knowledge import KnowledgeDocument
 from app.schemas import KnowledgeDocumentCreate, KnowledgeDocumentRead, McpResourceImportRequest
 from app.services.file_import import extract_document, read_file
 from app.services.rag import RagService
+from app.core.mcp_security import McpIdentity
+from app.mcp.references import reference_tool
 from app.mcp.resources import extract_mcp_resource_text
+from app.services.tool_executor import ToolExecutor
 
 router = APIRouter(prefix="/knowledge", tags=["knowledge"])
 
@@ -76,7 +79,21 @@ async def import_mcp_resource(
 ) -> KnowledgeDocumentRead:
     if payload.conversation_id is not None:
         await require_owned_conversation(session, payload.conversation_id, current_user.id)
-    resource = await request.app.state.mcp_client.read_resource(payload.server_name, payload.uri)
+    tool = reference_tool(request.app.state.mcp_client, f"mcp_ref.{payload.server_name}.resource")
+    if tool is None:
+        raise HTTPException(404, "MCP 服务不存在或已停用")
+    result = await ToolExecutor().run(
+        tool, {"uri": payload.uri}, confirmed=payload.confirmed, session=session,
+        user_id=current_user.id, conversation_id=payload.conversation_id,
+        identity=McpIdentity(user_id=current_user.id),
+    )
+    if result.approval_required:
+        raise HTTPException(409, "请核对 MCP 服务和资源地址，确认后再导入。")
+    if result.status != "success" or not isinstance(result.output, dict):
+        raise HTTPException(422, "无法读取此 MCP 资源，请检查地址及服务权限。")
+    resource = result.output
+    if resource.get("_truncated"):
+        raise HTTPException(422, "资源超过单次工具读取上限，请分段导入。")
     content = extract_mcp_resource_text(resource)
     if not content.strip():
         raise HTTPException(status_code=422, detail="MCP resource did not contain text")

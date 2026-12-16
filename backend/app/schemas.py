@@ -355,6 +355,7 @@ class KnowledgeDocumentCreate(BaseModel):
 
 
 class McpResourceImportRequest(BaseModel):
+    confirmed: bool = False
     server_name: str = Field(min_length=1)
     uri: str = Field(min_length=1)
     title: str | None = None

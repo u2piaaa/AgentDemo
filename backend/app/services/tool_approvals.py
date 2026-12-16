@@ -111,6 +111,10 @@ class ToolApprovalStore:
         continuation = message.metadata_.get("continuation", {})
         if self.registry is not None:
             expected = continuation.get("dispatch_signature")
+            server = (message.metadata_.get("tool_calls") or [{}])[-1].get("server_name")
+            if expected and server and hasattr(self.registry, "ensure_server"):
+                if not await self.registry.ensure_server(server):
+                    raise HTTPException(409, "工具目录尚未就绪，请刷新对应服务后重试。")
             current = tool_signature(self.registry.get(approval["tool_name"]))
             if not expected or expected != current:
                 raise HTTPException(

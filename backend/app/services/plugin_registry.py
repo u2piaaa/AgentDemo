@@ -37,6 +37,7 @@ class RegisteredTool:
     server_name: str | None = None
     client: Any = None
     code_digest: str | None = None
+    operation: str = "tools/call"
 
     def to_read_model(self) -> ToolManifestRead:
         return ToolManifestRead(

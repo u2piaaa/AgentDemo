@@ -101,6 +101,10 @@ export type McpServer = {
   status: "connected" | "disconnected" | "error" | "disabled" | string;
   tool_count: number;
   registered_tool_count?: number;
+  discovery_mode?: "background" | "on-demand";
+  checking?: boolean;
+  discovered?: boolean;
+  discovery_ms?: number | null;
   resource_count: number;
   prompt_count: number;
   protocol_version?: string | null;
@@ -119,6 +123,7 @@ export type McpPrompt = {
   server_name: string;
   name: string;
   description?: string;
+  arguments?: { name: string; required?: boolean }[];
 };
 
 export type Task = {

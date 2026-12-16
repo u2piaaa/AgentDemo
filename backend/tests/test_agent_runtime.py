@@ -1251,10 +1251,12 @@ async def test_runtime_answers_fetch_mcp_tool_availability() -> None:
 @pytest.mark.asyncio
 async def test_github_repo_url_uses_github_mcp_before_fetch() -> None:
     session = FakeSession()
-    registry = await make_mcp_github_registry()
+    github_registry = await make_mcp_github_registry()
     fetch_registry = await make_mcp_fetch_registry()
-    for tool in fetch_registry.list_tools():
-        registry._mcp_tools[tool.manifest.name] = tool
+    servers = [*github_registry.mcp_client.config.servers, *fetch_registry.mcp_client.config.servers]
+    registry = UnifiedToolRegistry(PluginRegistry(Path(".")), McpClientManager(McpConfig(servers=servers)))
+    await registry.refresh_mcp_tools()
+    assert registry.get("mcp.fetch.fetch") is not None
     runtime = AgentRuntime(
         session=session,
         plugin_registry=registry,  # type: ignore[arg-type]

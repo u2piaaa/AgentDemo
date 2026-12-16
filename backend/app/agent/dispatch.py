@@ -72,6 +72,14 @@ class ToolDispatcher:
             call["search_target"] = target
             state.confirmed_search_target = None
             observation = self.runtime._format_search_fetch_observation(result, target)
+        elif (plan.tool_name.startswith("mcp_ref.") and result.status == "success"
+              and isinstance(result.output, dict)):
+            entry = {**result.output, "server_name": plan.server_name}
+            if plan.provider_tool_id == "resources/read":
+                state.mcp_resources.append(entry)
+            else:
+                state.mcp_prompts.append(entry)
+            observation = f"Loaded {plan.provider_tool_id} from {plan.server_name} as quoted context."
         else:
             observation = self.runtime._format_tool_observation(result)
         output = result.model_dump()
@@ -82,13 +90,16 @@ class ToolDispatcher:
         if result.approval_required:
             return
         if plan.tool_name == WEB_SEARCH_TOOL_NAME and result.status == "success":
-            self._queue_pages(state, result)
+            await self._queue_pages(state, result)
         elif target and not state.search_fetch_targets:
             self._finish_pages(state)
 
-    def _queue_pages(self, state: AgentExecutionState, result: ToolRunResponse):
+    async def _queue_pages(self, state: AgentExecutionState, result: ToolRunResponse):
         if not self.runtime.settings.web_search_fetch_results:
             return
+        registry = self.runtime.plugin_registry
+        if registry and hasattr(registry, "ensure_server"):
+            await registry.ensure_server("fetch")
         tool = self._get(MCP_FETCH_TOOL_NAME)
         if tool is None or not tool.manifest.enabled:
             state.observations.append(

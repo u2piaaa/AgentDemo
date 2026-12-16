@@ -245,20 +245,23 @@ export async function getMcpServers(): Promise<McpServer[]> {
   return response.json();
 }
 
-export async function refreshMcpServers(): Promise<McpServer[]> {
-  const response = await request("/api/mcp/refresh", { method: "POST", headers: authHeaders() });
+export async function refreshMcpServers(name?: string): Promise<McpServer[]> {
+  const query = name ? "?server_name=" + encodeURIComponent(name) : "";
+  const response = await request("/api/mcp/refresh" + query, { method: "POST", headers: authHeaders() });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "无法刷新 MCP 服务"));
   return response.json();
 }
 
-export async function getMcpResources(): Promise<McpResource[]> {
-  const response = await request("/api/mcp/resources", { headers: authHeaders() });
+export async function getMcpResources(name?: string): Promise<McpResource[]> {
+  const query = name ? "?server_name=" + encodeURIComponent(name) : "";
+  const response = await request("/api/mcp/resources" + query, { headers: authHeaders() });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "无法载入 MCP 资源"));
   return response.json();
 }
 
-export async function getMcpPrompts(): Promise<McpPrompt[]> {
-  const response = await request("/api/mcp/prompts", { headers: authHeaders() });
+export async function getMcpPrompts(name?: string): Promise<McpPrompt[]> {
+  const query = name ? "?server_name=" + encodeURIComponent(name) : "";
+  const response = await request("/api/mcp/prompts" + query, { headers: authHeaders() });
   if (!response.ok) throw new ApiError(response.status, await readError(response, "无法载入 MCP 提示词"));
   return response.json();
 }

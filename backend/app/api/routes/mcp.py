@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from app.api.routes.auth import CurrentUser
 
@@ -22,7 +22,10 @@ async def list_mcp_servers(request: Request, current_user: CurrentUser) -> list[
     enriched = []
     for server in servers:
         server_name = str(server["name"])
-        item = {**server, "registered_tool_count": registered_counts.get(server_name, 0)}
+        item = {
+            **server, "registered_tool_count": registered_counts.get(server_name, 0),
+            **tool_registry.discovery_status(server_name),
+        }
         if server_name in errors:
             item["status"] = "error"
             item["error"] = errors[server_name]
@@ -30,18 +33,45 @@ async def list_mcp_servers(request: Request, current_user: CurrentUser) -> list[
     return enriched
 
 
+def _service(request: Request, name: str | None):
+    if name is not None and not any(
+        row["name"] == name and row["status"] != "disabled"
+        for row in request.app.state.mcp_client.list_servers()
+    ):
+        raise HTTPException(404, "MCP 服务不存在或已停用")
+    return name
+
+
+async def _catalog(request: Request, kind: str, server_name: str | None):
+    name = _service(request, server_name)
+    client = request.app.state.mcp_client
+    try:
+        items = await (client.list_resources(name) if kind == "resources" else client.list_prompts(name))
+    except RuntimeError as exc:
+        raise HTTPException(502, "无法读取该服务的目录，请检查连接和权限。") from exc
+    # Configured catalogs can contain complete resources and private prompt bodies.
+    # Browsing a catalog is distinct from requesting its contents.
+    public = ("server_name", "transport", "name", "description", "uri", "mimeType", "arguments")
+    return [{k: v for k, v in item.items() if k in public} for item in items]
+
+
 @router.post("/refresh")
-async def refresh_mcp_servers(request: Request, current_user: CurrentUser) -> list[dict]:
-    request.app.state.mcp_client.invalidate_catalogs()
-    await request.app.state.tool_registry.refresh_mcp_tools()
+async def refresh_mcp_servers(
+    request: Request, current_user: CurrentUser, server_name: str | None = None,
+) -> list[dict]:
+    await request.app.state.tool_registry.refresh_mcp_tools(_service(request, server_name), force=True)
     return await list_mcp_servers(request, current_user)
 
 
 @router.get("/resources")
-async def list_mcp_resources(request: Request, current_user: CurrentUser) -> list[dict]:
-    return await request.app.state.mcp_client.list_resources()
+async def list_mcp_resources(
+    request: Request, current_user: CurrentUser, server_name: str | None = None,
+) -> list[dict]:
+    return await _catalog(request, "resources", server_name)
 
 
 @router.get("/prompts")
-async def list_mcp_prompts(request: Request, current_user: CurrentUser) -> list[dict]:
-    return await request.app.state.mcp_client.list_prompts()
+async def list_mcp_prompts(
+    request: Request, current_user: CurrentUser, server_name: str | None = None,
+) -> list[dict]:
+    return await _catalog(request, "prompts", server_name)
