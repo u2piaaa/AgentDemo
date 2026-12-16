@@ -137,8 +137,8 @@ machines whose `.env` contains credentials. Run it explicitly when needed:
 .\.venv\Scripts\python.exe -m pytest -m live
 ```
 
-It still skips automatically when the configured provider requires a key and
-neither `LLM_API_KEY` nor the default DeepSeek compatibility key is available.
+It skips when the primary chat service is incomplete. The public template enables no
+model API. Select this live test only when you intend to contact your configured service.
 
 ## Scenario-Based Agent Evaluations
 
@@ -163,8 +163,7 @@ Default CI and local QA should pass with empty model API keys:
 - Runtime tests use fake gateways.
 - RAG fallback tests can force empty embeddings.
 - Live model tests must remain excluded unless they are intentionally selected.
-- Do not add mandatory tests that depend on OpenAI, DeepSeek, MoleAPI, or any
-  other paid or account-bound service.
+- Keep mandatory tests independent of any hosted model provider or external account.
 
 If a feature needs an external integration test, mark it clearly as live or
 integration-only and skip it when the required environment variable is unset.

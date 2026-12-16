@@ -1,6 +1,8 @@
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+models.dat
+models.dat.*
 mcp.servers.json
 .venv/
 __pycache__/

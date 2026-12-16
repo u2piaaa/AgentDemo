@@ -57,15 +57,15 @@ a Jina-compatible service, configure the backend environment:
 
 ```dotenv
 RAG_RERANK_MODE=api
-RAG_RERANK_URL=https://api.jina.ai/v1/rerank
-RAG_RERANK_MODEL=jina-reranker-v3.5
-RAG_RERANK_API_KEY=<your-service-key>
+RAG_RERANK_URL=
+RAG_RERANK_MODEL=
+RAG_RERANK_API_KEY=
 RAG_RERANK_TIMEOUT_SECONDS=3
 RAG_RERANK_CANDIDATES=24
 ```
 
-A self-hosted compatible endpoint can replace the URL/model; the key is optional
-for a local endpoint. Enabling an external endpoint sends the query and selected
+Set your own full POST URL, model ID and key. Keys are optional for loopback.
+Enabling an external endpoint sends the query and selected
 document snippets to that service. Keys belong in ignored local configuration.
 The adapter bounds query/document sizes, response bytes and duration, does not
 follow redirects or retry, and validates a complete permutation of candidate

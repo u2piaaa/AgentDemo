@@ -44,11 +44,8 @@ class FakeSession:
 @pytest.mark.live
 async def test_agent_runtime_streams_live_reply() -> None:
     settings = get_settings()
-    has_key = settings.llm_api_key or (
-        settings.llm_provider == "deepseek" and settings.deepseek_api_key
-    )
-    if settings.llm_api_key_required and not has_key:
-        pytest.skip("Chat model API key is not configured")
+    if not settings.primary.enabled:
+        pytest.skip("No primary chat service is configured")
     runtime = AgentRuntime(session=FakeSession(), plugin_registry=None)  # type: ignore[arg-type]
 
     events = []
