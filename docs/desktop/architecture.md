@@ -52,7 +52,7 @@ flowchart LR
 | `Personal\.local\postgres` | 独立模式的集群、专用端口和连接资料。此处含数据库访问凭据 |
 | `%LOCALAPPDATA%\AgentDemo\Profiles\<id>` | 按工作区隔离的窗口偏好、WebView2 用户数据和可选的加密模型配置 |
 | `<工作区>\.local\desktop` | 实例签名文件 `instance-*.key` 在正常关闭后移除。身份与启动设置 `account-*.dat` 长期保留，需要加密备份。均不得公开 |
-| `<仓库>\.local\releases` | 开发机生成的安装包与 SHA-256 文件。不可加入 Git |
+| `<仓库>\.local\releases` | 开发机生成的安装包、SHA-256 文件与离线使用指南。不可加入 Git |
 
 独立模式只在全新目录执行 `initdb`。生成不同的随机数据库口令，要求 SCRAM 认证，只监听回环地址。先构建临时目录，完成后切入数据目录。创建普通角色与 UTF-8 资料库后以管理员权限启用 vector，再由应用账号迁移到 `0014_episode_ranges`。初始化中断会依据已完成的步骤继续。发现已有数据缺失、主版本不匹配或服务端口占用时停止，不自动重置个人资料。参考 [PostgreSQL initdb](https://www.postgresql.org/docs/16/app-initdb.html)、[pg_ctl](https://www.postgresql.org/docs/16/app-pg-ctl.html) 和 [密码认证](https://www.postgresql.org/docs/16/auth-password.html)。
 
@@ -68,7 +68,7 @@ flowchart LR
 git worktree list
 git branch --show-current
 git status --short --branch
-.\desktop\Build-Windows.ps1 -Cache .\.local\windows-1.1
+.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.1
 Get-FileHash .\.local\releases\AgentDemo-Setup.exe -Algorithm SHA256
 Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```
@@ -77,7 +77,8 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备 CPython、后端和 Fetch。两个 Python 项目都按锁定哈希安装。每次打包重新验证运行环境清单。指定 `-Cache` 可复用受信任的构建缓存，脚本或锁变化时改用新缓存目录。
 3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
 4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
-5. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
+5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存三个合成资料场景的截图。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
+6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
 
 ## 关联已有项目

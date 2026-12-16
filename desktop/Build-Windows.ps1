@@ -42,7 +42,19 @@ try {
     if (-not $SkipInstallerSmoke) {
         $setup = Join-Path $OutputDirectory 'AgentDemo-Setup.exe'
         $checks = @('-B', 'desktop/verify_release.py', '--setup', $setup)
-        if ($CheckBrowser) { $checks += '--browser' }
-        Invoke-CheckedBuild 'python' $checks
+        if ($CheckBrowser) {
+            $pictures = Join-Path $root '.local\desktop-qa'
+            [IO.Directory]::CreateDirectory($pictures) | Out-Null
+            $previousPictures = $env:AGENTDEMO_QA_PICTURES
+            try {
+                $env:AGENTDEMO_QA_PICTURES = $pictures
+                Invoke-CheckedBuild 'python' ($checks + '--browser')
+            } finally {
+                $env:AGENTDEMO_QA_PICTURES = $previousPictures
+            }
+            Invoke-CheckedBuild 'node' @('frontend/qa/desktop-guide.mjs', $OutputDirectory, $pictures)
+        } else {
+            Invoke-CheckedBuild 'python' $checks
+        }
     }
 } finally { Pop-Location }
