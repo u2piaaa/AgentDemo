@@ -60,7 +60,9 @@ class WorkspaceChanges:
         }
 
 
-def area_for(path: str) -> str | None:
+def area_for(path: str, method: str = "POST") -> str | None:
+    if method == "DELETE" and path.startswith("/api/conversations/"):
+        return "all"
     if path.startswith(("/api/conversations", "/api/knowledge")):
         # A new message may also remember an episode in the library.
         return "all" if "/chat/" in path else "chats"
@@ -82,7 +84,7 @@ class ChangeMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         if (scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}
-                or not (area := area_for(scope["path"]))):
+                or not (area := area_for(scope["path"], scope["method"]))):
             await self.app(scope, receive, send)
             return
         successful = False

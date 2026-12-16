@@ -16,6 +16,7 @@ from app.api.routes import (
     knowledge,
     mcp,
     memory,
+    memories,
     task_schedules,
     tasks,
     tools,
@@ -99,6 +100,7 @@ def create_app() -> FastAPI:
     app.include_router(task_schedules.router, prefix="/api")
     app.include_router(knowledge.router, prefix="/api")
     app.include_router(memory.router, prefix="/api")
+    app.include_router(memories.router, prefix="/api")
     app.include_router(workspace.router, prefix="/api")
     app.include_router(transfer.router, prefix="/api")
     app.include_router(history.router, prefix="/api")

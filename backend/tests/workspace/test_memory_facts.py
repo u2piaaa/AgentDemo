@@ -153,3 +153,104 @@ async def test_semantic_space_ambiguity_and_manual_selection(ws, monkeypatch):
     assert ambiguous["workspace"]["memory_saved"][0]["space_id"] is None
     manual = await send(c, "记住，周六绿道旁提供早餐", second)
     assert manual["workspace"]["memory_saved"][0]["space_id"] == second
+
+
+async def test_corrections_revision_forget_and_revoked_citations(ws):
+    from fastapi import HTTPException
+    from app.core.config import get_settings
+    from app.services.workspace_turn import validate_pending_workspace
+
+    c = ws.client
+    first = await space(c, "小河")
+    await send(c, "项目预算定为17万元", first)
+    citation = await send(c, "经费有多少？", first)
+    cid = UUID(citation["conversation_id"])
+    async with ws.sessions() as db:
+        await validate_pending_workspace(db, ws.owner, get_settings(), citation, cid)
+    result = (await c.get("memories", params={"space_id": first, "q": "预算"})).json()
+    assert result["total"] == 1
+    [entry] = result["items"]
+    target = "memories/" + entry["id"]
+    edit = {"content": "项目预算定为19万元", "revision": 1}
+    ws.uid = ws.other
+    assert (await c.get("memories")).json()["total"] == 0
+    assert (await c.patch(target, json=edit)).status_code == 404
+    assert (await c.delete(target + "?revision=1")).status_code == 404
+    ws.uid = ws.owner
+    assert (await c.patch(target, json={**edit, "content": "密码 abc"})).status_code == 422
+    changed = (await c.patch(target, json=edit)).json()
+    assert changed["quote"] == entry["content"] and changed["revision"] == 2
+    assert "19万" in str(memories(await send(c, "成本上限？", first)))
+    assert (await c.patch(target, json=edit)).status_code == 409
+    assert (await c.delete(target + "?revision=1")).status_code == 409
+    async with ws.sessions() as db:
+        with pytest.raises(HTTPException, match="审批中的记忆"):
+            await validate_pending_workspace(db, ws.owner, get_settings(), citation, cid)
+    assert (await c.delete(target + "?revision=2")).status_code == 204
+    assert (await c.get("memories")).json()["total"] == 0
+    assert not memories(await send(c, "经费？", first))
+    assert (await c.post("memories/preview")).json()["items"] == []
+
+
+async def test_explicit_history_preview_is_subset_bound_and_cannot_overwrite_newer(ws):
+    from app.models import Conversation
+
+    c = ws.client
+    async with ws.sessions() as db:
+        for scope in ("none", "conversation", "universal"):
+            chat = Conversation(user_id=ws.owner, metadata_={"memory_scope": {"mode": scope}})
+            db.add(chat)
+            await db.flush()
+            db.add(Message(role="user", content="我叫" + scope, conversation_id=chat.id))
+            db.add(Message(role="assistant", content="我住在模型村", conversation_id=chat.id))
+        db.add(Message(role="user", content="我喜欢拿铁", conversation_id=chat.id))
+        db.add(
+            Message(
+                role="user",
+                content="我家的猫叫团团",
+                conversation_id=chat.id,
+                metadata_={"agent_task_id": "task"},
+            )
+        )
+        await db.commit()
+    preview = (await c.post("memories/preview")).json()["items"]
+    assert len(preview) == 2 and "universal" in str(preview)
+    assert (await c.get("memories")).json()["total"] == 0
+    key = next(p["key"] for p in preview if "拿铁" in p["content"])
+    name = next(p["key"] for p in preview if p["key"] != key)
+    ws.uid = ws.other
+    assert (await c.post("memories/apply", json={"keys": [key]})).status_code == 409
+    ws.uid = ws.owner
+    saved = (await c.post("memories/apply", json={"keys": [key]})).json()
+    assert len(saved["saved"]) == 1 and (await c.get("memories")).json()["total"] == 1
+    assert (await c.post("memories/apply", json={"keys": [key]})).status_code == 409
+    await send(c, "我叫小叶")
+    assert (await c.post("memories/apply", json={"keys": [name]})).status_code == 409
+    assert "小叶" in str(memories(await send(c, "我叫什么？")))
+
+
+async def test_one_click_backfill_only_touches_owned_library_and_is_resumable(ws, monkeypatch):
+    c = ws.client
+
+    async def unavailable(texts):
+        return []
+
+    monkeypatch.setattr(local_encoder, "encode", unavailable)
+    result = await c.post("items", json={"title": "资料", "content": "航站楼" * 5000})
+    assert result.status_code == 201 and not result.json()["local_index"]
+    stats = (await c.get("memories/index")).json()
+    assert stats["total"] == stats["missing"] > 16
+    assert (await c.post("memories/index")).status_code == 503
+    ws.uid = ws.other
+    assert (await c.post("memories/index")).json()["total"] == 0
+    ws.uid = ws.owner
+
+    async def fake(texts):
+        return [[1.0] + [0.0] * 511 for _ in texts]
+
+    monkeypatch.setattr(local_encoder, "encode", fake)
+    first = (await c.post("memories/index")).json()
+    assert first["missing"] == stats["missing"] - 16
+    assert not (await c.post("memories/index")).json()["missing"]
+    assert not (await c.post("memories/index")).json()["missing"]
+    assert (await c.get("items")).json()["items"][0]["local_index"]
