@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from app.models.task import TASK_STATUSES
 from app.workspace_schemas import WorkspaceOptions
@@ -141,6 +141,13 @@ class MessageRead(BaseModel):
     content: str
     created_at: datetime
     metadata_: dict[str, Any] = Field(serialization_alias="metadata")
+
+    @field_serializer("metadata_")
+    def public_metadata(self, metadata):
+        # The client receives the public tool trace and the approval it must display.
+        # Recovery state can include private routing bindings, redundant observations
+        # and document fingerprints. Never send it to a browser.
+        return {k: v for k, v in metadata.items() if k != "continuation"}
 
 
 class TaskRead(BaseModel):

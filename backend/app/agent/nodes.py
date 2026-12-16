@@ -118,6 +118,19 @@ class AgentGraphNodes:
             emit_event("plan", plan.model_dump())
             return {"plan": plan}
 
+        queue = state.get("search_fetch_targets")
+        if queue:
+            plan = self.runtime.dispatcher.page_plan(queue[0])
+            if plan is None:
+                plan = AgentToolPlan(reason="Fetch is unavailable. Use the saved search snippets.")
+                emit_event("plan", plan.model_dump())
+                return {"plan": plan, "search_fetch_targets": []}
+            emit_event("plan", plan.model_dump())
+            return {
+                "plan": plan, "search_fetch_targets": queue[1:],
+                "confirmed_search_target": queue[0],
+            }
+
         if state.get("tool_rounds", 0) >= state.get("max_tool_rounds", 0):
             plan = AgentToolPlan(
                 no_tool=True,
@@ -142,8 +155,7 @@ class AgentGraphNodes:
             and state.get("confirmed_tool_name") == execution_state.plan.tool_name
             and state.get("confirmed_arguments") == execution_state.plan.arguments
         )
-        async for event in self.runtime._maybe_execute_tool(execution_state, confirmed=approved):
-            emit_runtime_event(event)
+        await self.runtime.dispatcher.execute(execution_state, confirmed=approved)
         last = execution_state.tool_calls[-1]
         return {
             **execution_state_updates(execution_state),
@@ -164,6 +176,8 @@ class AgentGraphNodes:
                 execution_state, state["route"], state.get("task_type", "conversation"),
                 self.runtime.settings.agent_approval_ttl_seconds,
                 context_refs=self.runtime.context_refs,
+                signature=self.runtime.dispatcher.pending_signature,
+                step_limit=state["max_tool_rounds"],
             )
         emit_runtime_event(done_event(state["conversation_id"], execution_state, state["route"]))
         return execution_state_updates(execution_state)

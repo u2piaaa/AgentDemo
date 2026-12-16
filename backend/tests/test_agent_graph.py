@@ -110,3 +110,57 @@ async def test_confirmation_does_not_reset_the_step_budget():
     events = await resume(runtime, assistant_messages(session)[-1])
     assert len(events[-1][1]["tool_calls"]) == 1
     assert any(e == "token" for e, _ in events)
+
+
+async def test_old_approval_cannot_authorize_changed_definition_or_target():
+    import pytest
+    from fastapi import HTTPException
+
+    from app.mcp.client import McpClientManager
+    from app.mcp.config import McpConfig, McpServerConfig
+    from app.schemas import MessageRead
+    from test_agent_runtime import make_mcp_fetch_tool
+    from datetime import datetime, UTC
+
+    server = McpServerConfig(name="fetch", url="https://first.example/mcp", transport="http")
+    tool = make_mcp_fetch_tool(McpClientManager(McpConfig(servers=[server])))
+    session = FakeSession()
+    runtime = AgentRuntime(
+        session=session, plugin_registry=FakeRegistry(tool),
+        model_gateway=FakeGateway(), rag_service=FakeRag(),
+    )
+    await collect_events(runtime, "Please summarize https://example.org/paper")
+    pending = assistant_messages(session)[-1]
+    pending.created_at = datetime.now(UTC)
+    private = pending.metadata_["continuation"]
+    assert len(private["dispatch_signature"]) == 64
+    public = MessageRead.model_validate(pending).model_dump(by_alias=True)
+    assert "continuation" not in public["metadata"]
+    assert public["metadata"]["approval"]["status"] == "pending"
+    request = resume_request(pending)
+    server.url = "https://second.example/mcp"
+    with pytest.raises(HTTPException) as changed:
+        await runtime.approvals.claim(None, request)
+    assert changed.value.status_code == 409
+    server.url = "https://first.example/mcp"
+    tool.manifest.parameters["required"] = ["url", "other"]
+    with pytest.raises(HTTPException) as schema:
+        await runtime.approvals.claim(None, request)
+    assert schema.value.status_code == 409
+    assert pending.metadata_["approval"]["status"] == "pending"
+
+
+async def test_a_fresh_runtime_cannot_increase_saved_budget():
+    session = FakeSession()
+    registry = FakeRegistry(make_read_file_tool(successful_read_file, requires_confirmation=True))
+
+    def fresh(limit):
+        return TwoSteps(
+            session=session, plugin_registry=registry, model_gateway=FakeGateway(),
+            rag_service=FakeRag(), max_tool_rounds=limit,
+        )
+
+    await collect_events(fresh(1), "Check both parts.")
+    events = await resume(fresh(5), assistant_messages(session)[-1])
+    assert len(events[-1][1]["tool_calls"]) == 1
+    assert any(e == "token" for e, _ in events)

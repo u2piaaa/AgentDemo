@@ -29,7 +29,7 @@ from app.agent.constants import (
 from app.agent.response_policy import AgentResponsePolicy, AnswerStream
 from app.agent.state import AgentGraphState
 from app.core.config import get_settings
-from app.core.mcp_security import McpIdentity
+from app.agent.dispatch import ToolDispatcher
 from app.mcp.resources import extract_mcp_resource_text
 from app.models.conversation import Conversation, MemorySummary, Message
 from app.models.base import utc_now
@@ -200,7 +200,8 @@ class AgentRuntime(AgentResponsePolicy):
         self.tool_executor = tool_executor or ToolExecutor()
         self.max_tool_rounds = max(max_tool_rounds, 0)
         self.settings = get_settings()
-        self.approvals = approval_store or ToolApprovalStore(session)
+        self.approvals = approval_store or ToolApprovalStore(session, plugin_registry)
+        self.dispatcher = ToolDispatcher(self)
         self.turn: WorkspaceTurn | None = None
         self._source_message: UUID | None = None
         self._candidates: list[Candidate] = []
@@ -268,6 +269,7 @@ class AgentRuntime(AgentResponsePolicy):
         # A late approval must never load a newer conversation window into
         # the original model. Legacy requests have no approved history IDs.
         self._approved_refs = continuation.get("context_refs") or {}
+        self.dispatcher.approved_signature = continuation.get("dispatch_signature")
         self.context_refs = {}
         workspace = approval.metadata_.get("workspace")
         if workspace:
@@ -295,7 +297,7 @@ class AgentRuntime(AgentResponsePolicy):
             "final_answer": "",
             "trace_id": trace_id,
             "tool_rounds": sum(not item.get("search_enrichment") for item in continuation.get("tool_calls", [])),
-            "max_tool_rounds": self.max_tool_rounds,
+            "max_tool_rounds": min(self.max_tool_rounds, continuation.get("step_limit") or self.max_tool_rounds),
             "save_user_message": False,
             "workspace": workspace,
             "confirmed_tool_name": request.tool_name,
@@ -378,9 +380,10 @@ class AgentRuntime(AgentResponsePolicy):
 
     def _graph_config(self, state: AgentGraphState) -> dict:
         conversation_id = state.get("conversation_id")
-        if conversation_id is None:
-            return {}
-        return {"configurable": {"thread_id": str(conversation_id)}}
+        config = {"recursion_limit": 16 + 2 * state["max_tool_rounds"] + 2 * SEARCH_FETCH_MAX_PAGES}
+        if conversation_id is not None:
+            config["configurable"] = {"thread_id": str(conversation_id)}
+        return config
 
     async def _ensure_conversation_from_state(self, state: AgentGraphState) -> Conversation:
         conversation = await self._ensure_conversation(
@@ -868,171 +871,8 @@ class AgentRuntime(AgentResponsePolicy):
             requires_confirmation=tool.manifest.requires_confirmation,
         )
 
-    async def _maybe_execute_tool(
-        self, state: AgentExecutionState, *, confirmed: bool = False
-    ) -> AsyncIterator[dict[str, str]]:
-        plan = state.plan
-        if plan.no_tool or plan.tool_name is None:
-            return
-
-        yield self._event(
-            "tool_call",
-            {
-                "tool_name": plan.tool_name,
-                "provider": plan.provider,
-                "provider_tool_id": plan.provider_tool_id,
-                "server_name": plan.server_name,
-                "arguments": plan.arguments,
-                "reason": plan.reason,
-                "requires_confirmation": plan.requires_confirmation,
-                "trace_id": state.trace_id,
-            },
-        )
-        result = await self._execute_tool_plan(state, confirmed=confirmed)
-        state.tool_calls.append(
-            {
-                "tool_name": plan.tool_name,
-                "provider": plan.provider,
-                "provider_tool_id": plan.provider_tool_id,
-                "server_name": plan.server_name,
-                "arguments": plan.arguments,
-                "reason": plan.reason,
-                "requires_confirmation": plan.requires_confirmation,
-                "result": result.model_dump(),
-            }
-        )
-        if state.confirmed_search_target:
-            state.tool_calls[-1].update(search_enrichment=True, search_target=state.confirmed_search_target)
-            state.observations.append(self._format_search_fetch_observation(result, state.confirmed_search_target))
-            state.confirmed_search_target = None
-        else:
-            state.observations.append(self._format_tool_observation(result))
-        yield self._event("tool_result", result.model_dump())
-        if (result.status == "success" and plan.tool_name == WEB_SEARCH_TOOL_NAME
-                and self.settings.web_search_fetch_results):
-            async for event in self._enrich_web_search_with_fetch(state, result):
-                yield event
-        elif state.tool_calls[-1].get("search_enrichment") and self.settings.web_search_fetch_results:
-            async for event in self._fetch_search_targets(state):
-                yield event
-
-    async def _execute_tool_plan(self, state: AgentExecutionState, *, confirmed: bool = False) -> ToolRunResponse:
-        plan = state.plan
-        if plan.tool_name is None:
-            return ToolRunResponse(
-                tool_name="unknown",
-                status="failed",
-                error="Tool plan did not include a tool name",
-            )
-        tool = self.plugin_registry.get(plan.tool_name) if self.plugin_registry else None
-        if tool is None:
-            return ToolRunResponse(
-                tool_name=plan.tool_name,
-                status="failed",
-                error=f"Tool is not available: {plan.tool_name}",
-            )
-        return await self.tool_executor.run(
-            tool,
-            plan.arguments,
-            confirmed=confirmed,
-            require_confirmation=plan.requires_confirmation,
-            session=self.session,
-            user_id=state.user_id,
-            conversation_id=state.conversation_id,
-            task_id=state.task_id,
-            identity=McpIdentity(user_id=state.user_id),
-        )
-
-    async def _enrich_web_search_with_fetch(
-        self, state: AgentExecutionState, search_result: ToolRunResponse
-    ) -> AsyncIterator[dict[str, str]]:
-        tool = self.plugin_registry.get(MCP_FETCH_TOOL_NAME) if self.plugin_registry else None
-        if tool is None:
-            state.observations.append(
-                "Search result page content was not fetched because the Fetch MCP tool "
-                f"`{MCP_FETCH_TOOL_NAME}` is not available. Fall back to the web search "
-                "titles, snippets, and source URLs."
-            )
-            return
-
-        targets = self._search_result_fetch_targets(search_result)
-        if not targets:
-            state.observations.append(
-                "Search result page content was not fetched because the web search results "
-                "did not include any unique http/https URLs. Fall back to the search snippets."
-            )
-            return
-
-        state.search_fetch_targets = targets
-        async for event in self._fetch_search_targets(state):
-            yield event
-
-    async def _fetch_search_targets(self, state: AgentExecutionState) -> AsyncIterator[dict[str, str]]:
-        tool = self.plugin_registry.get(MCP_FETCH_TOOL_NAME) if self.plugin_registry else None
-        if tool is None:
-            state.search_fetch_targets = []
-            state.observations.append("Fetch MCP is unavailable. Use the saved search snippets and URLs.")
-            return
-        while state.search_fetch_targets:
-            target = state.search_fetch_targets.pop(0)
-            arguments = {"url": target["url"], "max_length": self._fetch_max_length()}
-            reason = "Fetch this search result page to supplement the saved search snippets."
-            yield self._event(
-                "tool_call",
-                {
-                    "tool_name": tool.manifest.name,
-                    "provider": tool.provider,
-                    "provider_tool_id": tool.provider_tool_id,
-                    "server_name": tool.server_name,
-                    "arguments": arguments,
-                    "reason": reason,
-                    "requires_confirmation": tool.manifest.requires_confirmation,
-                    "trace_id": state.trace_id,
-                    "search_enrichment": True,
-                },
-            )
-            result = await self.tool_executor.run(
-                tool,
-                arguments,
-                confirmed=False,
-                session=self.session,
-                user_id=state.user_id,
-                conversation_id=state.conversation_id,
-                task_id=state.task_id,
-                identity=McpIdentity(user_id=state.user_id),
-            )
-            state.tool_calls.append(
-                {
-                    "tool_name": tool.manifest.name,
-                    "provider": tool.provider,
-                    "provider_tool_id": tool.provider_tool_id,
-                    "server_name": tool.server_name,
-                    "arguments": arguments,
-                    "reason": reason,
-                    "requires_confirmation": tool.manifest.requires_confirmation,
-                    "search_enrichment": True,
-                    "search_target": target,
-                    "result": result.model_dump(),
-                }
-            )
-            state.observations.append(self._format_search_fetch_observation(result, target))
-            yield self._event("tool_result", result.model_dump())
-            if result.approval_required:
-                return
-
-        attempts = [call for call in state.tool_calls if call.get("search_enrichment")]
-        successes = sum(call["result"]["status"] == "success" for call in attempts)
-        failures = [f"{call['arguments']['url']}: {call['result'].get('error') or call['result']['status']}"
-                    for call in attempts if call["result"]["status"] != "success"]
-        if successes == 0:
-            detail = "; ".join(failures) if failures else "no fetch attempts completed"
-            state.observations.append(
-                "All search result page fetches failed. Fall back to the web search titles, "
-                f"snippets, and URLs, and explain that page-body fetching failed: {detail}"
-            )
-            fallback = self._search_results_fallback_answer(state)
-            if fallback is not None:
-                state.final_answer = fallback
+    async def _execute_tool_plan(self, state: AgentExecutionState) -> ToolRunResponse:
+        return await self.dispatcher.run(state)
 
     async def _load_mcp_resources_for_context(self, message: str) -> list[dict[str, str]]:
         if self.mcp_client is None:

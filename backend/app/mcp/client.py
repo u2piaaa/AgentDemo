@@ -99,6 +99,20 @@ class McpClientManager:
             for server in self.config.servers
         }
 
+    def target_identity(self, name: str) -> dict:
+        """Approval binding only. Never serialize credentials or evaluate environment variables."""
+        server = self._get_server(name)
+        return {
+            "transport": server.transport,
+            "command": server.command,
+            "args": server.args,
+            "url": server.url,
+            "framing": server.stdio_framing,
+            "protocol": server.protocol_mode,
+            "environment_keys": sorted(server.env),
+            "header_names": sorted(set(server.headers) | set(server._session_headers)),
+        }
+
     def active_desktop_servers(self) -> set[str]:
         return {s.name for s in self.config.servers if s._desktop and s.enabled}
 

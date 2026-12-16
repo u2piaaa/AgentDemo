@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,6 +36,7 @@ class RegisteredTool:
     transport: str = "python"
     server_name: str | None = None
     client: Any = None
+    code_digest: str | None = None
 
     def to_read_model(self) -> ToolManifestRead:
         return ToolManifestRead(
@@ -89,4 +91,7 @@ class PluginRegistry:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         handler = getattr(module, function_name)
-        return RegisteredTool(manifest=manifest, handler=handler, base_dir=manifest_path.parent)
+        return RegisteredTool(
+            manifest=manifest, handler=handler, base_dir=manifest_path.parent,
+            code_digest=sha256(module_path.read_bytes()).hexdigest(),
+        )

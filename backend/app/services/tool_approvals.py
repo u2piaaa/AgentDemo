@@ -16,16 +16,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.conversation import Conversation, Message
 from app.core.config import get_settings
 from app.services.workspace_turn import validate_pending_workspace
+from app.services.tool_identity import tool_signature
 from app.schemas import AgentExecutionState, ToolConfirmationRequest
 
 
 class ToolApprovalStore:
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(self, session: AsyncSession, registry=None) -> None:
         self.session = session
+        self.registry = registry
 
     async def create(
         self, state: AgentExecutionState, route, task_type: str, ttl_seconds: int,
         *, context_refs: dict[str, dict[str, str]] | None = None,
+        signature: str | None = None, step_limit: int | None = None,
     ) -> None:
         approval_id = uuid4()
         expires_at = datetime.now(UTC) + timedelta(seconds=ttl_seconds)
@@ -43,6 +46,8 @@ class ToolApprovalStore:
                 "model_route": asdict(route), "citations": state.citations,
                 **({"workspace": deepcopy(state.workspace)} if state.workspace else {}),
                 "continuation": {
+                    "dispatch_signature": signature,
+                    "step_limit": step_limit,
                     "context_refs": deepcopy(context_refs or {}),
                     "citations": state.citations, "mcp_resources": state.mcp_resources,
                     "mcp_prompts": state.mcp_prompts,
@@ -103,6 +108,14 @@ class ToolApprovalStore:
         )):
             raise HTTPException(status_code=409, detail="Confirmation does not match the stored tool plan")
         await self._require_pending(message)
+        continuation = message.metadata_.get("continuation", {})
+        if self.registry is not None:
+            expected = continuation.get("dispatch_signature")
+            current = tool_signature(self.registry.get(approval["tool_name"]))
+            if not expected or expected != current:
+                raise HTTPException(
+                    409, "工具或服务配置已变化，或暂不可用。请核对工具状态，重新提交请求。"
+                )
         if message.metadata_.get("workspace"):
             await validate_pending_workspace(
                 self.session, user_id, get_settings(), message.metadata_, message.conversation_id,
