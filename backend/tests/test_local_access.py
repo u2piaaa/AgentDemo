@@ -255,3 +255,26 @@ async def test_linked_page_refreshes_do_not_evict_password_sessions(desktop, mon
         assert (await client.post("/api/auth/login", json=account)).status_code == 200
     assert (await client.get("/api/auth/me", headers=authorization(ordinary))).status_code == 401
     assert (await client.get("/api/auth/me", headers=authorization(fresh))).status_code == 200
+
+
+async def test_only_local_owner_can_signal_native_settings_without_any_configuration(desktop):
+    client, app, store, account, _ = desktop
+    local = authorization(await client.post(LOCAL + "open", json={}))
+    regular = authorization(await client.post("/api/auth/register", json=account))
+    path = LOCAL + "model-settings"
+    assert (await client.post(path, json={}, headers=local)).status_code == 404
+    calls = []
+    app.state.show_model_settings = lambda: calls.append(True)
+    assert (await client.post(path, json={}, headers=regular)).status_code == 403
+    assert (await client.post(path, json={}, headers={**local, "origin": "https://example.org"})).status_code == 403
+    store.same_user = False
+    assert (await client.post(path, json={}, headers=local)).status_code == 403
+    store.same_user = True
+    for url, payload in ((path, {"key": "never-echo"}), (path + "?url=never-echo", {})):
+        bad = await client.post(url, json=payload, headers=local)
+        assert bad.status_code == 400 and "never-echo" not in bad.text
+    assert calls == []
+    old = store.payload
+    response = await client.post(path, json={}, headers=local)
+    assert response.status_code == 204 and not response.content
+    assert calls == [True] and store.payload == old

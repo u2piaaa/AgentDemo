@@ -145,6 +145,18 @@ async def changing(
 Changing = Annotated[LocalContext, Depends(changing)]
 
 
+@router.post("/model-settings", status_code=204)
+async def open_model_settings(request: Request, access: Changing) -> Response:
+    """The verified local owner may ask Windows to show the dialog. Never transport model data."""
+    show = getattr(request.app.state, "show_model_settings", None)
+    if show is None:
+        raise HTTPException(404, "请在客户端打开模型设置。")
+    if request.query_params or (await request.body()).strip() != b"{}":
+        raise HTTPException(400, "此操作仅打开客户端窗口，不接受配置。")
+    show()
+    return Response(status_code=204)
+
+
 @router.post("/link")
 async def link_account(payload: AuthCredentials, request: Request, access: Changing) -> Ready:
     try:

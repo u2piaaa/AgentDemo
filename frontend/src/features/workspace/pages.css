@@ -118,7 +118,7 @@
 .catalog-create:hover { border-color: var(--primary); background: var(--primary-soft); }
 .trait-list { margin-top: 32px; display: grid; gap: 2px; }
 .trait-list h3 { margin-bottom: 10px; }
-.trait-list button, .model-row { border: 0; border-bottom: 1px solid var(--line); background: none; display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 13px 7px; font-size: 14px; text-align: left; }
+.trait-list button { border: 0; border-bottom: 1px solid var(--line); background: none; display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 13px 7px; font-size: 14px; text-align: left; }
 .trait-list button:hover { background: var(--surface-soft); }
 .trait-list button span { display: inline-flex; align-items: center; gap: 7px; }
 .trait-list svg { color: var(--primary); }
@@ -162,9 +162,6 @@
 .settings-stack h3 { display: flex; align-items: center; gap: 9px; margin-bottom: 14px; }
 .settings-stack h3 svg { color: var(--primary); }
 .settings-stack p { margin: 10px 0; font-size: 14px; line-height: 1.9; color: var(--text-soft); }
-.model-row { flex-wrap: wrap; padding: 10px 0; }
-.model-row span + span { color: var(--text-muted); font-size: 13px; }
-.model-row small { margin-left: 10px; }
 
 @media (max-width: 1100px) {
   .work-page .filter-chip, .work-page .guide-actions button { min-height: 44px; }
@@ -281,4 +278,43 @@
   .thread-navigation { justify-content:center; padding:1px; }
   .thread-navigation .icon-button { min-width:36px; }
   .thread-navigation .pagination { font-size:11px; }
+}
+
+
+/* Service details are safe to display on both the local and hosted settings page. */
+.model-services { container: model-services / inline-size; min-width: 0; }
+.service-heading, .service-local, .service-template > div { display: flex; align-items: center; gap: 9px; }
+.service-heading { justify-content: space-between; flex-wrap: wrap; margin-bottom: 15px; }
+.settings-stack .service-heading h3 { margin: 0; }
+button.native-settings { background: none; color: var(--primary); padding: 4px 0; border: none; }
+.service-heading .web-entry { min-height: 36px; color: var(--primary); font-size: 14px; }
+.service-local { color: var(--success); background: var(--success-soft); padding: 12px; border-radius: 11px; font-size: 13px; line-height: 1.65; }
+.service-local svg { flex-shrink: 0; }
+.service-role { border-bottom: 1px solid var(--line); }
+.service-role summary {
+  display: grid; grid-template-columns: auto 77px minmax(0, 1fr) auto auto;
+  gap: 11px; align-items: center; padding: 13px 4px; list-style: none;
+  cursor: pointer; min-height: 54px; font-size: 14px;
+}
+.service-role summary::-webkit-details-marker { display: none; }
+.service-role summary:hover, .service-role[open] summary { color: var(--primary); }
+.service-role summary > svg:first-child { color: var(--primary); }
+.service-destination { font-size: 13px; line-height: 1.65; color: var(--text-soft); overflow-wrap: anywhere; }
+.service-state { border-radius: 6px; padding: 3px 8px; font-size: 12px; color: var(--text-soft); background: var(--surface-soft); white-space: nowrap; }
+.service-state.active { color: var(--success); background: var(--success-soft); }
+.service-state.invalid { color: var(--danger); background: var(--danger-soft); }
+.service-chevron { color: var(--text-muted); }
+.service-role[open] .service-chevron { transform: rotate(180deg); }
+.service-explanation { margin: 0 29px 16px 32px; }
+.service-explanation p { margin: 0 0 10px; }
+.service-explanation p.service-warning { color: var(--danger); }
+.service-template { min-width: 0; padding: 8px 14px 12px; border-radius: 10px; background: var(--surface-soft); }
+.service-template > div { justify-content: space-between; font-size: 13px; color: var(--text-soft); flex-wrap: wrap; }
+.service-template pre { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; user-select: all; font-size: 13px; padding: 0; margin: 4px 0 0; color: var(--text); }
+.settings-stack .service-note { font-size: 13px; margin-bottom: 0; }
+@container model-services (max-width: 650px) {
+  .service-role summary { grid-template-columns: auto minmax(0, 1fr) auto auto; row-gap: 5px; }
+  .service-destination { grid-column: 2 / 5; grid-row: 2; }
+  .service-explanation { margin-inline: 0; }
+  .service-heading .web-entry, .service-template .copy-button { min-height: 44px; }
 }

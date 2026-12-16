@@ -48,6 +48,7 @@ export type Catalog = {
   models: Model[];
   default_id: string;
   route_groups?: string[][];
+  incomplete_services?: string[];
   embedding_host: string | null;
   local_encoder?: string | null;
   rerank_host: string | null;

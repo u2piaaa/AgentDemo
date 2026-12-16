@@ -150,6 +150,10 @@ export async function updateLocalWorkspace({ action, ...payload }: LocalChange):
   return (await localRequest(action, payload)).json();
 }
 
+export async function openModelSettings(): Promise<void> {
+  await localRequest("model-settings", {});
+}
+
 export async function lockLocalWorkspace(): Promise<void> {
   await localRequest("lock", {});
 }

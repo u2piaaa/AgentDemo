@@ -305,7 +305,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
 }
 
 function ModelEditor() {
-  const { options, setOptions, catalog, local } = useWorkspace();
+  const { options, setOptions, catalog, local, identity, navigate } = useWorkspace();
   const [compare, setCompare] = useState(!options.auto_route && options.model_ids.length > 1);
   const targets = catalog?.models ?? [];
   const ids = options.model_ids;
@@ -409,7 +409,7 @@ function ModelEditor() {
                   ? "本机查找原文，不联网、不生成回答"
                   : t.provider === "loopback"
                     ? "本机推理 · " + t.host
-                    : t.host
+                    : t.id === "openai" ? "第二对话 · " + t.host : t.host
               }
               active={ids.includes(t.id)}
               click={() => select(t.id)}
@@ -438,16 +438,21 @@ function ModelEditor() {
           {!local && <p className="control-hint">仅支持推理强度的模型可手动调整。</p>}
         </>
       )}
-      {onDevice() && (
-        <div className="model-setup">
-          {targets.length === 1 && targets[0].id === "local" && (
-            <p className="control-hint">需要生成回答时，可以接入本机模型或兼容服务。</p>
-          )}
-          {inClient() ? <ModelSettingsLink /> : (
-            <p className="control-hint">右键系统托盘中的 AgentDemo 图标，选择「模型设置」。</p>
-          )}
-        </div>
-      )}
+      <div className="model-setup">
+        {targets.length === 1 && targets[0].id === "local" && (
+          <p className="control-hint">需要生成回答时，可以接入本机模型或兼容服务。</p>
+        )}
+        {inClient() || (identity && onDevice()) ? (
+          <ModelSettingsLink />
+        ) : (
+          <>
+            {onDevice() && <p className="control-hint">使用 Windows 客户端时，右键系统托盘中的 AgentDemo 图标，选择「模型设置」。</p>}
+            <button className="text-link" type="button" onClick={() => navigate("settings")}>
+              查看模型配置方法<ArrowUpRight size={14} />
+            </button>
+          </>
+        )}
+      </div>
     </>
   );
 }

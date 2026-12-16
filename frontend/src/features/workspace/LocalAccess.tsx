@@ -1,5 +1,6 @@
 import { Check, Copy, ExternalLink, Globe2, Monitor, Settings2 } from "lucide-react";
 import { useState } from "react";
+import { openModelSettings } from "../../api";
 import { useWorkspace } from "./Workspace";
 
 const chatHash = /^#chat\/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i;
@@ -27,7 +28,27 @@ export function WebEntry({ chat, compact = false }: { chat?: string | null; comp
 }
 
 export function ModelSettingsLink() {
-  if (!inClient()) return null;
+  const { identity, notify } = useWorkspace();
+  const [opening, setOpening] = useState(false);
+  async function showDialog() {
+    setOpening(true);
+    try {
+      await openModelSettings();
+      notify("请在 Windows 的模型设置窗口中继续");
+    } catch {
+      notify("请右键系统托盘中的 AgentDemo 图标，选择「模型设置」。");
+    } finally {
+      setOpening(false);
+    }
+  }
+  if (!inClient()) {
+    if (!onDevice() || !identity) return null;
+    return (
+      <button className="web-entry native-settings" type="button" onClick={showDialog} disabled={opening}>
+        <Settings2 size={15} />{opening ? "正在打开…" : "打开模型设置"}
+      </button>
+    );
+  }
   return (
     <a className="web-entry" href={location.origin + "/#setup-models"} target="_blank" rel="noopener noreferrer">
       <Settings2 size={15} />打开模型设置

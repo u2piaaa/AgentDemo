@@ -31,6 +31,7 @@ async def test_public_install_has_no_external_model_targets(source):
     catalog = model_catalog(settings)
     assert list(targets(settings)) == [catalog["default_id"]] == ["local"]
     assert not catalog["embedding_host"] and not catalog["rerank_host"]
+    assert not catalog["incomplete_services"]
     for service in (settings.primary, settings.secondary, settings.embedding, settings.reranker):
         assert not any((service.url, service.model, service.key, service.enabled))
     async with httpx.AsyncClient(transport=httpx.MockTransport(reject)) as client:
@@ -80,6 +81,7 @@ def test_only_fully_configured_services_are_offered_and_old_keys_do_not_enable_d
     assert list(targets(settings)) == ["local"]
     assert not model_catalog(settings)["rerank_host"]
     assert not model_catalog(settings)["embedding_host"]
+    assert model_catalog(settings)["incomplete_services"] == ["secondary", "embedding", "rerank"]
     second = settings.model_copy(update={"secondary_llm_base_url": "https://test.example/v1"})
     assert model_catalog(second)["default_id"] == "openai"
 

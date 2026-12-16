@@ -151,6 +151,11 @@ namespace AgentDemo
             try
             {
                 await host.StartAsync(new Progress<string>(stage => {
+                    if (stage == "OPEN_MODELS")
+                    {
+                        if (ready && !busy && !exiting && host.OwnsProcess) OpenModels();
+                        return;
+                    }
                     if (!exiting && busy && !ready) Stage(stage);
                 }), lifetime.Token);
                 if (exiting) return;

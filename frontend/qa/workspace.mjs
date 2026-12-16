@@ -324,6 +324,23 @@ async function pairedViews() {
   await q(".local-address").waitFor();
   assert.match(await q(".local-address").innerText(), /127\.0\.0\.1/);
   await scan("Local settings");
+  const services = q(".model-services");
+  const rows = services.locator(".service-role");
+  assert.equal(await rows.count(), 5);
+  assert.match(await rows.first().innerText(), /Orchid/);
+  await page.setViewportSize({ width: 320, height: 620 });
+  for (const [i, variable] of [
+    "LLM_API_KEY", "SECONDARY_LLM_API_KEY", "LOCAL_LLM_MODELS", "EMBEDDING_API_KEY", "RAG_RERANK_API_KEY",
+  ].entries()) {
+    const row = rows.nth(i);
+    await row.locator("summary").click();
+    const template = await row.locator("pre").innerText();
+    assert(template.includes(variable + "="));
+    assert.doesNotMatch(template, /Orchid|Cedar|secret|test-key/);
+    assert(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+  }
+  await scan("Narrow self-hosted model templates");
+  console.log("PASS separate service status, blank deployment examples and 320px settings");
   await second.close();
   await ctx.close();
   console.log("PASS independent sessions, exact chat, cross-view updates, drafts, approvals, library and logout");

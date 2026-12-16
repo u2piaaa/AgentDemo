@@ -168,6 +168,8 @@ class Settings(BaseSettings):
         # None means absent. Even a blank override disables inheritance for
         # this entire role so another host cannot receive a legacy credential.
         if url is None and model is None and key is None:
+            if not legacy_model:
+                return ModelService("", "", "")
             return ModelService(
                 self.openai_base_url, legacy_model, self.openai_api_key, allow_keyless_local=False,
             )

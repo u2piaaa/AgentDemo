@@ -1,7 +1,6 @@
 import {
   ArrowLeft,
   ArrowUpRight,
-  Box,
   CircleHelp,
   Files,
   FolderPlus,
@@ -26,12 +25,13 @@ import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { LocalIdentitySettings } from "./LocalIdentity";
-import { LocalAccess, ModelSettingsLink, onDevice } from "./LocalAccess";
+import { LocalAccess } from "./LocalAccess";
+import { ModelServices } from "./ModelServices";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
 function SettingsPage() {
-  const { catalog, refresh, navigate, open, compose } = useWorkspace();
+  const { refresh, navigate, open, compose } = useWorkspace();
   return (
     <>
       <PageHeading title="工作区设置" subtitle="模型服务、数据去向与本地使用方式">
@@ -67,55 +67,8 @@ function SettingsPage() {
           </div>
         </section>
         <LocalAccess />
+        <ModelServices />
         <NewChatDefaults />
-        <section>
-          <h3>
-            <Box size={18} />
-            可选模型与检索服务
-          </h3>
-          <ModelSettingsLink />
-          {catalog?.models.map((model) => (
-            <div className="model-row" key={model.id}>
-              <span>
-                {model.name}
-                <small>
-                  {model.id === "local"
-                    ? "直接返回原文"
-                    : model.provider === "loopback"
-                      ? "本机推理"
-                      : model.provider}
-                </small>
-              </span>
-              <span>{model.host}</span>
-            </div>
-          ))}
-          {catalog?.embedding_host && (
-            <div className="model-row">
-              <span>向量化 · 可选</span>
-              <span>{catalog.embedding_host}</span>
-            </div>
-          )}
-          {catalog?.rerank_host && (
-            <div className="model-row">
-              <span>重排 · 可选</span>
-              <span>{catalog.rerank_host}</span>
-            </div>
-          )}
-          <p>
-            这里列出已配置的服务，连通性以实际请求为准。{onDevice()
-              ? "在客户端的托盘菜单里打开「模型设置」。保存时可以选择立即重新连接，或在下次启动时生效。"
-              : "请在服务器的 backend/.env 调整模型并重启后端。"}密钥不传给浏览器。
-          </p>
-          <p>
-            同一个服务配置两个及以上模型后，可在模型菜单开启自动选择，自己指定常用与深度分析模型。以本轮文本按规则选择，不用其他服务判断。模型选择记录可在回答下方查看。
-          </p>
-          <p>
-            {onDevice()
-              ? "已有本机推理服务时，在模型设置中选择「接入本机模型」，填写服务根地址和模型名称。"
-              : "已有本机推理服务时，可设置 LOCAL_LLM_BASE_URL 和 LOCAL_LLM_MODELS。"}
-            选择本机模型时默认关闭工具和外部语义检索。若同时选择远端模型，远端也会收到相同上下文。
-          </p>
-        </section>
         <section>
           <h3>
             <ShieldCheck size={18} />

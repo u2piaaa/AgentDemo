@@ -147,8 +147,17 @@ def choose_lane(prompt: str) -> tuple[int, str]:
 
 def model_catalog(settings: Settings) -> dict:
     routes = targets(settings)
+    # Report incomplete roles, never raw addresses, provider responses or credentials.
+    incomplete = []
+    for role, service in (("primary", settings.primary), ("secondary", settings.secondary),
+                          ("embedding", settings.embedding), ("rerank", settings.reranker)):
+        if role == "rerank" and settings.rag_rerank_mode != "api":
+            continue
+        if not service.enabled and (service.url or service.model or role == "rerank"):
+            incomplete.append(role)
     return {
         "models": [route.describe() for route in routes.values()],
+        "incomplete_services": incomplete,
         "default_id": next(iter(routes)),
         "route_groups": route_groups(routes),
         "local_encoder": local_encoder.MODEL_ID if local_encoder.available() else None,

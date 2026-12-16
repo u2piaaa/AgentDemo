@@ -103,11 +103,13 @@ async def run(
                 app.state.desktop_key = key
                 if desktop:
                     if sys.platform == "win32":
+                        from app.desktop_database import report
                         from app.desktop_windows import WindowsAccount
                         from app.services.local_access import LocalAccess
 
                         store = WindowsAccount((home or ROOT) / ".local" / "desktop")
                         app.state.local_access = LocalAccess(store, ui_port)
+                        app.state.show_model_settings = lambda: report("OPEN_MODELS")
                     watch_parent(server)
                 await server.serve(sockets=sockets)
         finally:

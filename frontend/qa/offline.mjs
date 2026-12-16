@@ -96,6 +96,13 @@ async function first(page) {
   await b("已有账号？关联原有资料").click();
   await b("设置启动密码").waitFor();
   await picture(page, "account-settings");
+  const services = q(".model-services");
+  await services.locator(".service-state").first().waitFor();
+  assert.equal(await services.locator(".service-role").count(), 5);
+  assert.equal(await services.locator(".service-state.active, .service-state.invalid").count(), 0);
+  await services.evaluate((node) => node.scrollIntoView({ block: "center" }));
+  await scan(page, "Service settings");
+  await picture(page, "model-services");
   await b("返回对话").click();
   await b("选择模型，本地摘录").click();
   const link = page.getByRole("link", { name: "打开模型设置" });
@@ -125,6 +132,14 @@ async function first(page) {
   await q("dialog").waitFor({ state: "hidden" });
   const web = await view(false);
   await localAnswer(web);
+  await button("选择模型，本地摘录", web).click();
+  const signal = web.waitForResponse((response) => response.url() === origin + "api/auth/local/model-settings");
+  await button("打开模型设置", web).click();
+  const request = await signal;
+  assert.equal(request.status(), 204);
+  assert.equal(request.request().postData(), "{}");
+  assert.equal((await request.body()).length, 0);
+  await web.keyboard.press("Escape");
   // Reload more than the normal per-account session cap without evicting the desktop.
   for (let n = 0; n < 6; n++) {
     await web.reload();
@@ -167,6 +182,9 @@ async function upgrade(page) {
   await page.getByLabel("当前启动密码").fill(updated);
   await button("确认关闭启动密码", page).click();
   await button("设置启动密码", page).waitFor();
+  await page.locator(".service-state.active").first().waitFor();
+  assert.equal(await page.locator(".service-state.active").count(), 5);
+  assert.doesNotMatch(await page.locator(".model-services").innerText(), /test-\d+|Bearer|\/main/);
   await locked.bringToFront();
   await localAnswer(locked);
   await locked.context().close();

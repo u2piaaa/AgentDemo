@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  checkLocalSession, clearAccessToken, clearAuthToken, lockLocalWorkspace, openLocalWorkspace,
+  checkLocalSession, clearAccessToken, clearAuthToken, lockLocalWorkspace, openLocalWorkspace, openModelSettings,
   setAccessToken, setAuthToken, updateLocalWorkspace,
 } from "./api";
 
@@ -57,3 +57,15 @@ it.each([["1", "agent-local-reopen"], ["0", "agent-local-expired"]])(
     expect(handler).toHaveBeenCalledOnce();
   },
 );
+
+
+it("opens the native settings dialog with an empty same-origin request", async () => {
+  const post = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", post);
+  setAuthToken("local.test");
+  await openModelSettings();
+  expect(post).toHaveBeenCalledWith("/api/auth/local/model-settings", expect.objectContaining({
+    method: "POST", mode: "same-origin", body: "{}",
+    headers: expect.objectContaining({ Authorization: "Bearer local.test", "x-agentdemo-local": "1" }),
+  }));
+});
