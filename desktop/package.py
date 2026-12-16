@@ -3,11 +3,11 @@
 import argparse
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import struct
 import subprocess
+from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -47,7 +47,7 @@ def frontend_notices():
             continue
         source = frontend / module
         for item in source.iterdir():
-            if item.is_file() and re.match(r"^(?:license|licence|notice|copying)\b", item.name, re.I):
+            if item.is_file() and re.match(r"^(?:license|licence|notice|copying)\b", item.name, re.IGNORECASE):
                 name = module.replace("node_modules/", "")
                 yield f"licenses/frontend/{name}/{item.name}", item
 

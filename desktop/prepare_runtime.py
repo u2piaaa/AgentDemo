@@ -6,14 +6,14 @@ No copy of a development venv, PostgreSQL installation or data directory is used
 """
 
 import argparse
-from hashlib import file_digest, sha256
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from hashlib import file_digest, sha256
+from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -23,7 +23,8 @@ PG_FILE = "postgresql-16.16-4-windows-x64-binaries.zip"
 PG_SHA = "0e826c1a89861d42ebd2cbbb39a98a6ee500e5a4777851b28649351813a9dd96"
 VECTOR = "f37c13f68b57d2c3472b2214fbcff699d6d34876"  # v0.8.7
 VECTOR_SHA = "14fb69184eb46cb3d2de3b09b8e45f9e270076bc1eca4674dadd6b5b219bde95"
-PYTHON = "3.12.16"
+# 3.12 could leave a Proactor TCP transport open after a browser reset on Windows.
+PYTHON = "3.14.11"
 PG_COMMANDS = {
     "initdb.exe", "postgres.exe", "pg_ctl.exe", "pg_isready.exe", "pg_dump.exe",
     "psql.exe", "pg_restore.exe", "pg_controldata.exe", "pg_dumpall.exe",
@@ -66,7 +67,14 @@ def visual_cpp():
     vcvars = directory / "Auxiliary/Build/vcvars64.bat"
     if not vcvars.is_file():
         raise FileNotFoundError("Install Visual Studio with MSVC x64 build tools")
-    crt = sorted((directory / "Redist/MSVC").glob("14.*/x64/Microsoft.VC*.CRT"))[-1]
+    candidates = (directory / "Redist/MSVC").glob("14.*/x64/Microsoft.VC*.CRT")
+    crt = max(
+        (item for item in candidates if all(n.isdigit() for n in item.parents[1].name.split("."))),
+        key=lambda item: tuple(map(int, item.parents[1].name.split("."))),
+        default=None,
+    )
+    if crt is None:
+        raise FileNotFoundError("Install the MSVC x64 redistributable files in Visual Studio")
     return vcvars, crt
 
 

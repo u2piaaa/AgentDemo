@@ -1,19 +1,19 @@
 """Exercise the real installer and Windows host against an entirely disposable profile."""
 
 import argparse
-from contextlib import contextmanager, nullcontext
-from hashlib import file_digest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import secrets
 import shutil
 import socket
 import subprocess
 import threading
 import time
+from contextlib import contextmanager, nullcontext
+from hashlib import file_digest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import build_opener, ProxyHandler, Request
+from urllib.request import ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKS = ROOT / "desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe"

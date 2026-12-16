@@ -108,6 +108,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.0
+        with:
+          version: "0.13.16"
+          enable-cache: false
+      - name: Check loopback shutdown on the exact Windows desktop Python
+        run: |
+          $pin = Select-String -LiteralPath desktop/prepare_runtime.py -Pattern '^PYTHON = "(\d+\.\d+\.\d+)"$'
+          $version = $pin.Matches[0].Groups[1].Value
+          uv run --no-project --python $version python -IB desktop/check_shutdown.py
       - name: Build Windows x64 client with the locked WebView2 SDK
         run: dotnet build desktop/Checks -c Release -p:RestoreLockedMode=true
       - name: Verify native startup, navigation and process ownership

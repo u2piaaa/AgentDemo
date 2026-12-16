@@ -43,6 +43,8 @@ try {
     }
     Invoke-CheckedBuild '.\desktop\Checks\bin\Release\net48\win-x64\AgentDemo.Checks.exe' @()
     Invoke-CheckedBuild 'python' @('-B', 'desktop/prepare_runtime.py', '--cache', $Cache)
+    $bundledPython = Join-Path $Cache 'prepared/runtime/python/python.exe'
+    Invoke-CheckedBuild $bundledPython @('-I', '-B', 'desktop/check_shutdown.py')
     Invoke-CheckedBuild 'python' @('-B', 'desktop/package.py', '--cache', $Cache, '--out', $OutputDirectory)
     if (-not $SkipInstallerSmoke) {
         $setup = Join-Path $OutputDirectory 'AgentDemo-Setup.exe'
