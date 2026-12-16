@@ -23,3 +23,18 @@
 4. 问句、假设、模型猜测、敏感口令和工具返回不会自行成为长期事实。历史资料只在用户主动选择时整理。
 5. 没有对话模型时，可以仅靠本机摘录找回记忆和原文。切断网络、关掉外部向量服务和更换模型不应破坏已存证据。
 6. 测试升级、重启、客户端与浏览器交接、工具确认、窄屏、旧数据与备份恢复。保留已有 SSE 事件和工具审计边界。
+
+## 01 · 在目标电脑上选模型
+
+在 Windows x64 上以 ONNX Runtime CPU、两条计算线程、批量编码 24 条短文，逐条查询。样本见 [compare_memory_models.py](../../backend/scripts/compare_memory_models.py)，包含 24 个正确来源和 4 个无关问题。对照同一组原文，原来的关键词提取有 13 问能在正确原文中找到至少一个词。这个数字只衡量词面覆盖。下表衡量单独使用向量时的排名，耗时包含分词和余弦排序，不含首次加载、数据库、对话模型和界面耗时。
+
+| 量化权重和固定版本 | ONNX 文件大小 | 第一名 | 前三名 | 平均倒数排名 | 热查询中位数 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [BGE small 中文 v1.5](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781) | 24.0 MB | 24/24 | 24/24 | 1.000 | 1.3 ms |
+| [multilingual MiniLM L12 v2](https://huggingface.co/Xenova/paraphrase-multilingual-MiniLM-L12-v2/tree/2c4055b12046f11709e9df2c122e59ffbdc2f900) | 118.3 MB | 18/24 | 23/24 | 0.849 | 2.9 ms |
+
+选择 BGE 的 512 维 CLS 向量。4 问无关问题最高相似度为 0.318、0.356、0.380、0.398，最弱的正确结果为 0.397。分数有交叠，所以召回还需检查范围、实体和证据强度。短句排名不能代表整套记忆的准确率。保留关键词通道和原有远端索引。
+
+桌面构建阶段校验模型和分词器的 SHA-256，附带[许可说明](../../desktop/model-NOTICE.txt)。推理发生在本机，长片段切成重叠窗口并合并，各窗口只取首向量。文件缺失、损坏或运行库不可用时降级。模型和第三方运行库不进 Git。
+
+源码环境在 `backend` 内执行 `uv sync --locked --extra dev --extra local-memory`。在仓库根目录执行 `python desktop/prepare_runtime.py --model-only --cache .local/windows-model` 准备 BGE。对比时将两个固定版本的 `tokenizer.json` 和 `onnx/model_quantized.onnx` 分别放入独立目录，每个权重文件改名为 `model.onnx`。在激活后端环境后执行 `python -m scripts.compare_memory_models <BGE目录> <MiniLM目录> --verbose`。

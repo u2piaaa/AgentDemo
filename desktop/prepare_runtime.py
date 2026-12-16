@@ -124,11 +124,28 @@ def build_postgres(cache: Path, target: Path):
         run(target / "bin/postgres.exe", "--version")
 
 
+def prepare_encoder(cache: Path, target: Path):
+    # The source module contains only constants and lazy imports. The installer
+    # does not need a network connection and never imports code from the Hub.
+    from runpy import run_path
+
+    spec = run_path(str(ROOT / "backend/app/services/local_encoder.py"))
+    target.mkdir(parents=True, exist_ok=True)
+    cache.mkdir(parents=True, exist_ok=True)
+    base = f"https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/{spec['REVISION']}"
+    for name, (remote, expected) in spec["ASSETS"].items():
+        source = fetch(cache / name, f"{base}/{remote}", expected)
+        if source.resolve() != (target / name).resolve():
+            shutil.copyfile(source, target / name)
+    shutil.copyfile(ROOT / "desktop/model-NOTICE.txt", target / "NOTICE.txt")
+
+
 def install_wheels(py, project, target):
     # A disposable export keeps local paths out of the release. No source builds.
     with tempfile.TemporaryDirectory() as tmp:
         requirements = Path(tmp) / "requirements.txt"
-        run("uv", "export", "--project", project, "--locked", "--no-dev", "--no-emit-project",
+        extras = ["--extra", "local-memory"] if project == ROOT / "backend" else []
+        run("uv", "export", "--project", project, "--locked", "--no-dev", "--no-emit-project", *extras,
             "--output-file", requirements, stdout=subprocess.DEVNULL)
         run("uv", "pip", "install", "--python", py, "--target", target,
             "--no-config", "--only-binary", ":all:", "--no-deps", "--require-hashes",
@@ -161,7 +178,13 @@ def build_python(cache, target):
     install_wheels(py, ROOT / "backend", packages)
     (packages / "workspace.pth").write_text("../../../../backend\n", encoding="ascii")
     install_wheels(py, ROOT / "mcp/fetch", target / "fetch")
-    run(py, "-I", "-B", "-c", "import asyncpg, langgraph, mcp, fastapi, pgvector, sqlalchemy")
+    model = target / "models/bge-small-zh-v1.5-q8"
+    prepare_encoder(cache / "bge", model)
+    run(py, "-I", "-B", "-c", "import asyncpg, langgraph, mcp, fastapi, pgvector, sqlalchemy; "
+        "from pathlib import Path; import runpy, sys; "
+        "encoder = runpy.run_path(sys.argv[1])['Encoder'](Path(sys.argv[2])); "
+        "assert len(encoder.run(['检查本机检索'])[0]) == 512",
+        ROOT / "backend/app/services/local_encoder.py", model)
 
 
 def allowed(path: Path):
@@ -176,7 +199,8 @@ def files(directory):
 
 def input_key():
     key = sha256()
-    for path in (Path(__file__), ROOT / "backend/uv.lock", ROOT / "mcp/fetch/uv.lock"):
+    for path in (Path(__file__), ROOT / "backend/uv.lock", ROOT / "mcp/fetch/uv.lock",
+                 ROOT / "backend/app/services/local_encoder.py", ROOT / "desktop/model-NOTICE.txt"):
         key.update(path.read_bytes().replace(b"\r\n", b"\n"))
     return key.hexdigest()
 
@@ -203,8 +227,12 @@ def verify(cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=DEFAULT)
+    parser.add_argument("--model-only", action="store_true", help="Prepare just the optional source checkout model")
     args = parser.parse_args()
     cache = args.cache.resolve()
+    if args.model_only:
+        prepare_encoder(cache / "bge", ROOT / ".local/memory-models/bge")
+        return
     cache.mkdir(exist_ok=True, parents=True)
     location = cache / "prepared"
     if not location.exists():
