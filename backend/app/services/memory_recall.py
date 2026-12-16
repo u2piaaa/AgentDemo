@@ -1,6 +1,6 @@
 """Scoped, time-aware selection of user evidence for the existing citation channel."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 import re
 from uuid import UUID
@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import MemoryFact as Fact, MemorySpace, Message
 from app.services import memory_facts
-from app.services.memory_extract import LABELS, normalize, preference_topic, project_name, sensitive
+from app.services.memory_extract import (
+    LABELS,
+    extract,
+    normalize,
+    preference_topic,
+    project_name,
+    sensitive,
+)
 from app.services.rag import Citation, IDENTIFIER, RagService
 from app.workspace_schemas import MemoryScope
 
@@ -142,6 +149,75 @@ class Match:
         )
 
 
+_PERSON_PROJECT = re.compile(
+    r"^(?:(?:请问|帮我查一下|请告诉我|查一下|请查一下|我想知道|看看|关于|由)\s*)*"
+    r"([\w·-]{2,24}?)(?:在|所)?(?:负责|牵头|管理|对接)(?:的|哪些|的是哪个|哪个|了哪些)(?:那个|这个|哪些|几个)?项目"
+)
+
+
+async def from_person(
+    db: AsyncSession,
+    user_id: UUID,
+    scope: MemoryScope,
+    person: str,
+    keys: set[str],
+    limit: int,
+) -> list[Citation]:
+    """Follow a supported person → project → attribute path with both citations.
+
+    A guessed semantic neighbour is never used to infer project membership.
+    An unlabelled fact in universal scope cannot connect two unrelated records.
+    """
+    base = memory_facts.visible(
+        select(Fact, Message.conversation_id, MemorySpace.name)
+        .join(Message, Message.id == Fact.message_id)
+        .outerjoin(MemorySpace, MemorySpace.id == Fact.space_id)
+        .where(Fact.retired_at.is_(None), Fact.assignment != "semantic"),
+        user_id,
+        scope,
+    )
+    edges = await db.execute(
+        base.where(
+            Fact.category.in_(("owner", "contact")),
+            func.lower(Fact.content).contains(person.lower(), autoescape=True),
+        )
+        .order_by(Fact.recorded_at.desc())
+        .limit(24)
+    )
+    targets = keys - {"owner", "contact"}
+    path = []
+    for fact, cid, name in edges:
+        if not (fact.space_id or fact.subject):
+            continue
+        if not any(
+            item.category == fact.category and normalize(item.value) == normalize(person)
+            for item in extract(fact.content)
+        ):
+            continue
+        path.append(Match(fact, cid, name, 2, 0).citation())
+        if targets and len(path) < limit:
+            subjects = {fact.subject}
+            if name and (
+                not fact.subject or normalize(name).removesuffix("项目") == normalize(fact.subject)
+            ):
+                subjects.update(["", name, name.removesuffix("项目")])
+            found = await db.execute(
+                base.where(
+                    Fact.category.in_(targets),
+                    Fact.space_id == fact.space_id,
+                    Fact.subject.in_(subjects),
+                )
+                .order_by(Fact.recorded_at.desc())
+                .limit(limit - len(path))
+            )
+            for linked, origin, project in found:
+                hit = Match(linked, origin, project, 1.5, 0).citation()
+                path.append(replace(hit, evidence={**hit.evidence, "via_memory_id": str(fact.id)}))
+        if len(path) >= limit:
+            break
+    return path
+
+
 async def recall(
     db: AsyncSession,
     owner: UUID,
@@ -158,6 +234,13 @@ async def recall(
         return []
     history = timeline(query)
     keys = intents(query)
+    if person := _PERSON_PROJECT.match(query.strip()):
+        if person[1] not in {"哪个人", "什么人", "由谁", "谁在", "目前", "现在"}:
+            # A historical join requires overlapping validity intervals. Prefer
+            # abstention to combining a former owner with a later decision.
+            if history != "current":
+                return []
+            return await from_person(db, owner, scope, person[1], keys, limit)
     project = named_project(query)
     normalized = normalize(query)
     topic = preference_topic(query)

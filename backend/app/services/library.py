@@ -16,7 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import KnowledgeDocument as Doc, LibraryItem, MemorySpace, Message
-from app.models import KnowledgeChunk, SpaceLink
+from app.models import KnowledgeChunk, MemoryFact, SpaceLink
 from app.models.base import utc_now
 from app.schemas import KnowledgeDocumentCreate
 from app.services.excerpts import extract
@@ -101,6 +101,14 @@ async def selected_items(
 
 
 async def list_spaces(session: AsyncSession, user_id: UUID) -> list[SpaceView]:
+    facts = {
+        sid: (count, stamp) for sid, count, stamp in await session.execute(
+            select(MemoryFact.space_id, func.count(), func.max(MemoryFact.updated_at)).where(
+                MemoryFact.user_id == user_id, MemoryFact.space_id.is_not(None),
+                MemoryFact.retired_at.is_(None),
+            ).group_by(MemoryFact.space_id)
+        )
+    }
     docs = func.count(LibraryItem.id).filter(LibraryItem.kind == "document")
     episodes = func.count(LibraryItem.id).filter(LibraryItem.kind == "episode")
     rows = await session.execute(
@@ -120,7 +128,8 @@ async def list_spaces(session: AsyncSession, user_id: UUID) -> list[SpaceView]:
             update={
                 "documents": d,
                 "episodes": e,
-                "updated_at": max(s.updated_at, latest or s.updated_at),
+                "facts": facts[s.id][0] if s.id in facts else 0,
+                "updated_at": max(s.updated_at, latest or s.updated_at, facts.get(s.id, (0, s.updated_at))[1]),
             }
         )
         for s, d, e, latest in rows

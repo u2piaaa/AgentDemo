@@ -254,3 +254,93 @@ async def test_one_click_backfill_only_touches_owned_library_and_is_resumable(ws
     assert not (await c.post("memories/index")).json()["missing"]
     assert not (await c.post("memories/index")).json()["missing"]
     assert (await c.get("items")).json()["items"][0]["local_index"]
+
+
+async def test_graph_follows_current_evidence_memberships_and_owner(ws):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("青岚", "红叶")]
+    await send(c, "青岚项目的负责人是北川，预算定为12万元，正式上线时间定在2027年5月20日")
+    await send(c, "负责人改为小陈", a)
+    await send(c, "红叶项目的负责人是白晓")
+    doc = (
+        await c.post(
+            "items",
+            json={
+                "title": "测试纪要",
+                "content": "说明文字" * 180 + "唯一字段月光",
+                "space_ids": [a, b],
+                "tags": ["里程碑", "纪要"],
+            },
+        )
+    ).json()
+    await c.post("items", json={"title": "红叶文档", "content": "远方", "space_ids": [b]})
+    url = "knowledge-map?space_id=" + a
+    result = await c.get(url)
+    assert result.status_code == 200
+    graph = result.json()
+    assert graph["counts"] == {"document": 1, "episode": 0, "memory": 3}
+    assert not any(label in result.text for label in ("红叶", "白晓", "北川", b))
+    edges = {(t["kind"], t["label"]) for s in graph["sources"] for t in s["links"]}
+    assert {
+        ("person", "小陈"),
+        ("date", "2027年5月20日"),
+        ("amount", "12万元"),
+        ("tag", "里程碑"),
+        ("space", "青岚"),
+    } <= edges
+    assert not graph["limited"]
+    assert (await c.get(url + "&q=红叶")).json()["sources"] == []
+    [hit] = (await c.get(url + "&q=唯一字段")).json()["sources"]
+    assert hit["id"] == doc["id"] and "月光" in hit["preview"]
+    assert (await c.get(url + "&kind=memory")).json()["counts"]["document"] == 0
+    ws.uid = ws.other
+    assert (await c.get(url)).status_code == 404
+    assert not (await c.get("knowledge-map")).json()["sources"]
+    ws.uid = ws.owner
+    response = await c.delete("items/" + doc["id"])
+    assert response.status_code == 204 and "里程碑" not in (await c.get(url)).text
+    assert (await c.delete("spaces/" + a)).status_code == 204
+    assert "小陈" not in (await c.get("knowledge-map")).text
+
+
+async def test_map_similarity_edges_are_supported_and_scoped(ws, monkeypatch):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("雨", "星")]
+
+    async def fake(texts):
+        return [[1.0] + [0.0] * 511 for _ in texts]
+
+    monkeypatch.setattr(local_encoder, "encode", fake)
+    ids = []
+    for i, sid in enumerate([a, a, b]):
+        doc = (
+            await c.post(
+                "items",
+                json={
+                    "title": str(i),
+                    "content": "晚上看星星" + str(i),
+                    "space_ids": [sid],
+                },
+            )
+        ).json()
+        ids.append(doc["id"])
+    graph = (await c.get("knowledge-map")).json()
+    [edge] = graph["similar"]
+    assert {edge["left"], edge["right"]} == set(ids[:2]) and edge["score"] == 1
+    assert not (await c.get("knowledge-map?space_id=" + b)).json()["similar"]
+
+
+async def test_person_to_project_to_current_attribute_follows_both_evidence_edges(ws):
+    c = ws.client
+    a, b = [await space(c, name) for name in ("沙洲", "蔚蓝")]
+    await send(c, "沙洲项目由叶秋负责，预算为18万元", a)
+    await send(c, "蔚蓝项目由西风负责，预算为35万元", b)
+    question = "叶秋负责的项目预算是多少？"
+    path = memories(await send(c, question))
+    assert len(path) == 2 and "叶秋" in path[0]["content"] and "18万" in path[1]["content"]
+    assert path[1]["metadata"]["via_memory_id"] == path[0]["document_id"]
+    assert "35万" not in str(path) and not memories(await send(c, question, b))
+    await send(c, "负责人换成杨敏", a)
+    assert not memories(await send(c, question))
+    after = memories(await send(c, "杨敏负责的项目预算是多少？"))
+    assert "18万" in after[-1]["content"]

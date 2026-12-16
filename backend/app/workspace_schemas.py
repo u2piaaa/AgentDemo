@@ -92,6 +92,7 @@ class SpaceView(SpaceInput):
     updated_at: datetime
     documents: int = 0
     episodes: int = 0
+    facts: int = 0
 
 
 class Trait(StrictInput):

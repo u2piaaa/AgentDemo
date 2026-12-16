@@ -18,6 +18,7 @@ from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspaceP
 from app.models.base import utc_now
 from app.services import attachments, excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
+from app.services.knowledge_map import knowledge_map
 from app.services.library import owned, workspace_write
 from app.services.rag import RagService
 from app.workspace_schemas import (
@@ -58,6 +59,15 @@ async def changes(
 @router.get("/models")
 async def available_models(user: CurrentUser):
     return model_catalog(get_settings())
+
+
+@router.get("/knowledge-map")
+async def map_sources(
+    user: CurrentUser, db: DB, space_id: UUID | None = None,
+    q: Annotated[str, Query(max_length=160)] = "",
+    kind: Literal["all", "document", "episode", "memory"] = "all",
+):
+    return await knowledge_map(db, user.id, space_id=space_id, q=q, kind=kind)
 
 
 @router.get("/spaces", response_model=list[SpaceView])
