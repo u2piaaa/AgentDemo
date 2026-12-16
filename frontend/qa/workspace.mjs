@@ -350,7 +350,9 @@ async function pairedViews() {
     assert(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   }
   const connections = rows.last().locator(".mcp-catalog");
-  const refresh = b("刷新服务 fetch");
+  const refresh = connections.getByRole("button", { name: "刷新服务 fetch", exact: true });
+  // Opening the MCP section mounts it lazily. Do not hold its initial servers GET.
+  await refresh.click({ trial: true });
   // Reproduce the browser ordering that used to close a newly opened directory.
   // Delay only the status GET. Both the refresh and catalog still use the real server.
   const statusEndpoint = "**/api/mcp/servers";
@@ -362,7 +364,13 @@ async function pairedViews() {
   }, {times: 1});
   const catalog = connections.getByText("@resource(fetch) <memo://project/handoff>");
   try {
-    await Promise.all([page.waitForRequest(statusEndpoint), refresh.click()]);
+    const [rescan] = await Promise.all([
+      page.waitForResponse(origin + "api/mcp/refresh?server_name=fetch"),
+      page.waitForRequest(statusEndpoint),
+      refresh.click(),
+    ]);
+    assert.equal(rescan.request().method(), "POST");
+    assert.equal(rescan.status(), 200);
     await b("资源目录").click();
     await catalog.waitFor();
   } catch (error) {
