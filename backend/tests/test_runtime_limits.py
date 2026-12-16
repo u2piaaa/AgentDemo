@@ -198,3 +198,87 @@ async def test_empty_approval_messages_do_not_trigger_memory_summary():
     runtime.session.history = [Message(role="assistant", content="") for _ in range(10)]
     await runtime._maybe_update_memory_summary(ChatRequest(message="hello").conversation_id)
     assert runtime.model_gateway.summary_calls == []
+
+
+async def test_sse_disconnect_waits_for_the_graph_before_reusing_the_session():
+    """A streaming response may be level-cancelled mid-commit from another graph task."""
+    from test_agent_graph import TwoSteps, resume_request
+
+    session = FakeSession()
+    runtime = TwoSteps(
+        session=session, plugin_registry=FakeRegistry(
+            make_read_file_tool(successful_read_file, requires_confirmation=True)
+        ), model_gateway=FakeGateway(), rag_service=FakeRag(),
+    )
+    await collect_events(runtime, "Read both files.")
+    original = assistant_messages(session)[-1]
+    request = resume_request(original)
+    order = []
+    finished = asyncio.Event()
+    interrupt = runtime.approvals.interrupt
+    with anyio.fail_after(4):
+        with anyio.CancelScope() as disconnect:
+            async def slow_create(*args, **kwargs):
+                order.append("write")
+                disconnect.cancel()
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    await asyncio.sleep(0.025)
+                    order.append("released")
+                    finished.set()
+
+            async def finalize(message):
+                order.append("rollback")
+                await interrupt(message)
+
+            runtime.approvals.create = slow_create
+            runtime.approvals.interrupt = finalize
+            async for _ in runtime.stream_confirmed_tool(request):
+                pass
+        order.append("stream closed")
+        await asyncio.wait_for(finished.wait(), 1)
+    assert order == ["write", "released", "rollback", "stream closed"]
+    assert original.metadata_["approval"]["status"] == "interrupted"
+
+
+async def test_closing_a_slow_reader_releases_graph_with_events_still_buffered():
+    gateway = WaitingGateway()
+
+    async def burst(**kwargs):
+        try:
+            for index in range(24):
+                yield f"content {index} "
+            gateway.entered.set()
+            await asyncio.Event().wait()
+        finally:
+            gateway.closed.set()
+
+    gateway.stream_reply = burst
+    stream = runtime_with(gateway).stream(ChatRequest(message="hello"))
+    async with asyncio.timeout(3):
+        async for event in stream:
+            if event["event"] == "token":
+                break
+        await gateway.entered.wait()
+        await asyncio.sleep(0)
+        await stream.aclose()
+    assert gateway.closed.is_set()
+    assert not any(t.get_name() == "agent-graph" and not t.done() for t in asyncio.all_tasks())
+
+
+async def test_failed_resume_preparation_records_interruption_before_sending_error():
+    runtime, _, request = await blocked_runtime()
+    approval = await runtime.approvals.claim(runtime.user_id, request)
+    approval.metadata_["workspace"] = {"options": {}}
+    runtime.prepare_workspace = AsyncMock(side_effect=RuntimeError("private model configuration"))
+    stream = runtime.stream_confirmed_tool(request, approval=approval)
+    try:
+        result = await anext(stream)
+        assert result["event"] == "error"
+        assert "private model configuration" not in result["data"]
+        assert approval.metadata_["approval"]["status"] == "interrupted"
+        assert approval.metadata_["tool_calls"][-1]["approval_status"] == "interrupted"
+        assert not runtime.model_gateway.stream_calls
+    finally:
+        await stream.aclose()

@@ -42,3 +42,23 @@ it("makes bidi changes visible and handles missing optional metadata", () => {
   expect(container.querySelector("time")).toBeNull();
   expect(actionTitle({tool_name:"constructor", provider:"mcp_server"} as ToolTrace)).toBe("调用 MCP 工具");
 });
+
+it("waits for a stored approval id before exposing any confirmation actions", () => {
+  const initial = { ...call, approval_id: undefined, approval_status: undefined,
+    approval_expires_at: undefined, search_enrichment: true };
+  const pending = traceFromMessage({id:"live", role:"assistant", content:"",
+    metadata:{tool_calls:[initial]}})!;
+  const saved = traceFromMessage({id:"saved", role:"assistant", content:"",
+    metadata:{tool_calls:[call]}})!;
+  const actions = {onConfirm: vi.fn(), onCancel: vi.fn(), decisions: {}};
+  const {rerender} = render(<ExecutionTraceCard trace={pending} {...actions} active busy/>);
+  expect(screen.getAllByText("正在保存审批请求").length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", {name:"确认执行"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"用已有内容回答"})).toBeNull();
+  expect(screen.queryByRole("button", {name:"取消"})).toBeNull();
+  rerender(<ExecutionTraceCard trace={saved} {...actions} active={false} busy={false}/>);
+  expect(screen.getByRole("button", {name:"确认执行"}).hasAttribute("disabled")).toBe(false);
+  rerender(<ExecutionTraceCard trace={pending} {...actions} active={false} busy={false}/>);
+  expect(screen.getByText(/缺少可用的审批编号/)).toBeTruthy();
+  expect(screen.queryByRole("button", {name:"确认执行"})).toBeNull();
+});

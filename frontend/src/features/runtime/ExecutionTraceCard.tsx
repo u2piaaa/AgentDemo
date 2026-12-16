@@ -48,11 +48,13 @@ function RunProgress({ run, label }: { run: AgentRun; label: string }) {
   );
 }
 
-function ToolStep({ tool, decision, actions }: {
-  tool: ToolTrace; decision?: ConfirmationDecision; actions: TraceActions;
+function ToolStep({ tool, decision, actions, active }: {
+  tool: ToolTrace; decision?: ConfirmationDecision; actions: TraceActions; active: boolean;
 }) {
   const decided = decision === "confirmed" || decision === "cancelled" || decision === "skipped";
   const pending = !decided && isPending(tool);
+  const ready = pending && !!tool.approval_id;
+  const pendingLabel = ready ? "待确认" : active ? "正在保存审批请求" : "缺少审批编号";
   const status = decided ? decision === "confirmed" ? "approved" : decision : tool.status;
   const Icon = pending ? ShieldCheck : status === "running" ? Loader2 :
     status === "success" || status === "approved" ? CheckCircle2 : ["cancelled", "skipped"].includes(status) ? PauseCircle : XCircle;
@@ -61,14 +63,14 @@ function ToolStep({ tool, decision, actions }: {
   const showReason = tool.reason && !["model", "approved"].includes(tool.source ?? "");
   return (
     <div className={`execution-step tool-step ${status}`}
-      data-approval={pending ? tool.approval_id : undefined}
-      role={pending ? "group" : undefined} aria-label={pending ? "待核对的操作" : undefined}
-      tabIndex={pending ? -1 : undefined}>
+      data-approval={ready ? tool.approval_id : undefined}
+      role={ready ? "group" : undefined} aria-label={ready ? "待核对的操作" : undefined}
+      tabIndex={ready ? -1 : undefined}>
       <Icon className={status === "running" ? "spin" : ""} size={16} aria-hidden="true" />
       <div>
         <div className="step-heading">
           <strong>{tool.step ? `${tool.step}. ` : ""}{actionTitle(tool)}</strong>
-          <span>{pending ? "待确认" : displayLabel(status)}
+          <span>{pending ? pendingLabel : displayLabel(status)}
             {["success", "timeout", "failed"].includes(status) && tool.duration_ms != null &&
               " · " + formatDuration(tool.duration_ms)}</span>
         </div>
@@ -83,26 +85,26 @@ function ToolStep({ tool, decision, actions }: {
           <pre aria-label="工具参数" dir="ltr">{compactSummary(tool.arguments, 500)}</pre>}
         {tool.output_summary && <p>{displayLabel(compactToolSummary(tool.output_summary))}</p>}
         {tool.error && !pending && !decided && <p className="inline-error">{displayLabel(tool.error)}</p>}
-        {pending && (
+        {pending && !ready && !active && <p>此记录缺少可用的审批编号，请重新提问。</p>}
+        {ready && (
           <div className="confirmation-box">
             <p>{tool.search_enrichment ? "可确认读取此页，或跳过剩余网页，用已有内容回答。" :
               "请核对目标与完整参数。本次只批准上面这一项操作。"}</p>
             <div className="confirmation-actions">
-              <button className="primary-action compact" type="button" disabled={actions.busy || !tool.approval_id}
+              <button className="primary-action compact" type="button" disabled={actions.busy}
                 onClick={() => actions.onConfirm(tool)}>
                 <Check size={15} aria-hidden="true"/>确认执行
               </button>
               {tool.search_enrichment && <button className="secondary-action compact" type="button"
-                disabled={actions.busy || !tool.approval_id} onClick={() => actions.onConfirm(tool, true)}>
+                disabled={actions.busy} onClick={() => actions.onConfirm(tool, true)}>
                 用已有内容回答
               </button>}
-              <button className="secondary-action compact" type="button" disabled={actions.busy || !tool.approval_id}
+              <button className="secondary-action compact" type="button" disabled={actions.busy}
                 onClick={() => actions.onCancel(tool)}>
                 <X size={15} aria-hidden="true"/>取消
               </button>
             </div>
             <ApprovalTime date={tool.approval_expires_at}/>
-            {!actions.busy && !tool.approval_id && <p>此记录缺少可用的审批编号，请重新提问。</p>}
           </div>
         )}
       </div>
@@ -115,10 +117,11 @@ export function ExecutionTraceCard({ trace, decisions, active, ...actions }: Tra
 }) {
   const { run, statuses, toolCalls, error, plans } = trace;
   const latest = toolCalls.at(-1);
-  const pending = toolCalls.some(t => isPending(t) && !["cancelled", "confirmed", "skipped"].includes(decisions[t.id]));
+  const pending = toolCalls.find(t => isPending(t) && !["cancelled", "confirmed", "skipped"].includes(decisions[t.id]));
   const decided = latest && decisions[latest.id];
   const approval = latest?.approval_status;
-  const label = pending ? "等待确认" : error ? "运行中断" :
+  const pendingLabel = pending?.approval_id ? "等待确认" : active ? "正在保存审批请求" : "缺少审批编号";
+  const label = pending ? pendingLabel : error ? "运行中断" :
     decided === "skipped" || approval === "skipped" ? "已跳过" :
     decided === "cancelled" || approval === "cancelled" ? "已取消" :
     approval === "expired" ? "已过期" : approval === "failed" ? "运行中断" :
@@ -128,7 +131,7 @@ export function ExecutionTraceCard({ trace, decisions, active, ...actions }: Tra
   const extra = plans.filter(p => p.no_tool || !toolCalls.some(t => t.tool_name === p.tool_name)).at(-1);
   return (
     <div className="run-card">
-      <details className="execution-trace" aria-label="执行步骤" open={pending || !!error}>
+      <details className="execution-trace" aria-label="执行步骤" open={!!pending || !!error}>
         <summary>
           <Activity size={15} aria-hidden="true" />
           {run ? <RunProgress run={run} label={label}/> : <>
@@ -137,7 +140,7 @@ export function ExecutionTraceCard({ trace, decisions, active, ...actions }: Tra
         </summary>
         <div className="execution-trace-body">
           {!!statuses?.length && !pending && <p className="execution-stages">{statuses.join(" · ")}</p>}
-          {toolCalls.map(tool => <ToolStep key={tool.id} tool={tool} decision={decisions[tool.id]} actions={actions}/>)}
+          {toolCalls.map(tool => <ToolStep key={tool.id} tool={tool} decision={decisions[tool.id]} actions={actions} active={active}/>)}
           {extra && !reason && !pending && <p className="execution-stages">{displayLabel(extra.reason)}</p>}
           {error && <div className="execution-step failed">
             <AlertCircle size={15} aria-hidden="true" /><div><strong>错误</strong><p>{displayLabel(error)}</p></div>

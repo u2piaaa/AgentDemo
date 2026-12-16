@@ -8,7 +8,7 @@ import re
 from uuid import UUID, uuid4
 
 import httpx
-from anyio import move_on_after
+from anyio import CancelScope, move_on_after
 from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -149,6 +149,37 @@ class AgentRuntime(AgentResponsePolicy):
     ) -> AsyncIterator[dict[str, str]]:
         self._source_message, self._candidates = None, []
         approval = approval or await self.approvals.claim(self.user_id, request)
+        trace_id = uuid4().hex
+        completed = False
+        failure = None
+        try:
+            state = await self._continuation_state(request, approval, trace_id)
+            async with aclosing(self._run_graph(state)) as events:
+                async for event in events:
+                    if event["event"] == "done":
+                        if not state.get("finish_search"):
+                            await self.approvals.finish(approval, "completed")
+                        completed = True
+                    yield event
+        except Exception as exc:
+            logger.error("Confirmed agent stream failed (%s), trace %s", type(exc).__name__, trace_id)
+            failure = self._event("error", {"message": self._exception_message(exc), "trace_id": trace_id})
+        finally:
+            if not completed:
+                try:
+                    # SSE disconnects use level cancellation. Shield bounded DB cleanup
+                    # so the consumed approval can be marked interrupted even then.
+                    with move_on_after(5, shield=True):
+                        await self.approvals.interrupt(approval)
+                except Exception as exc:
+                    # The committed claim still prevents replay even if finalization fails.
+                    logger.error("Could not finalize tool approval (%s), trace %s", type(exc).__name__, trace_id)
+        if failure is not None:
+            yield failure
+
+    async def _continuation_state(
+        self, request: ToolConfirmationRequest, approval: Message, trace_id: str,
+    ) -> AgentGraphState:
         stored = approval.metadata_["approval"]
         continuation = approval.metadata_.get("continuation", {})
         # A late approval must never load a newer conversation window into
@@ -164,7 +195,6 @@ class AgentRuntime(AgentResponsePolicy):
             "arguments": stored["arguments"], "task_type": stored["task_type"],
             "reason": f"Confirmed: {stored['reason']}",
         })
-        trace_id = uuid4().hex
         state: AgentGraphState = {
             "user_id": self.user_id,
             "task_id": self.task_id,
@@ -199,8 +229,7 @@ class AgentRuntime(AgentResponsePolicy):
             )},
             "confirmed_search_target": (approval.metadata_.get("tool_calls") or [{}])[-1].get("search_target"),
         }
-        skipped = stored["status"] == "skipped"
-        if skipped:
+        if stored["status"] == "skipped":
             state.update(
                 finish_search=True, search_fetch_targets=[], confirmed_search_target=None,
                 confirmed_tool_name=None, confirmed_arguments={}, confirmed_reason="",
@@ -208,48 +237,54 @@ class AgentRuntime(AgentResponsePolicy):
             state["observations"] = [*state["observations"],
                 "The user skipped further page reads. Answer only from evidence already available. "
                 "Label search snippets as excerpts. Never claim to have read skipped pages."]
-        completed = False
-        try:
-            async with aclosing(self._run_graph(state)) as events:
-                async for event in events:
-                    if event["event"] == "done":
-                        if not skipped:
-                            await self.approvals.finish(approval, "completed")
-                        completed = True
-                    yield event
-        except Exception as exc:
-            logger.error("Confirmed agent stream failed (%s), trace %s", type(exc).__name__, trace_id)
-            yield self._event(
-                "error", {"message": self._exception_message(exc), "trace_id": trace_id}
-            )
-        finally:
-            if not completed:
-                try:
-                    # SSE disconnects use level cancellation. Shield bounded DB cleanup
-                    # so the consumed approval can be marked interrupted even then.
-                    with move_on_after(5, shield=True):
-                        await self.approvals.interrupt(approval)
-                except Exception:
-                    # The committed claim still prevents replay even if finalization fails.
-                    logger.exception("Could not finalize interrupted tool approval")
+        return state
 
     async def _run_graph(self, state: AgentGraphState) -> AsyncIterator[dict[str, str]]:
         if len(state["message"]) > self.settings.agent_context_max_chars:
             raise ValueError("Current message exceeds the runtime context budget")
+        budget = self.settings.agent_run_timeout_seconds
+        self._run_deadline = asyncio.get_running_loop().time() + budget
+        # SSE cancellation is level-triggered. Give the graph a single owning task so
+        # disconnect cannot repeatedly interrupt LangGraph while it awaits its nodes.
+        events: asyncio.Queue[dict[str, str] | None] = asyncio.Queue(maxsize=1)
+        closing = False
+
+        async def produce():
+            terminal = None
+            try:
+                async with asyncio.timeout(budget):
+                    graph = build_agent_graph()
+                    async with aclosing(graph.astream(
+                        state, config=self._graph_config(state), context=AgentGraphNodes(self),
+                        stream_mode="custom",
+                    )) as stream:
+                        async for event in stream:
+                            if event["event"] == "done":
+                                terminal = event
+                            else:
+                                await events.put(event)
+            except TimeoutError as exc:
+                raise TimeoutError("Agent run exceeded its total time budget") from exc
+            finally:
+                if not closing:
+                    await events.put(None)
+            return terminal
+
+        owner = asyncio.create_task(produce(), name="agent-graph")
         try:
-            budget = self.settings.agent_run_timeout_seconds
-            # Leave a small portion of the run budget to persist completed lanes.
-            self._run_deadline = asyncio.get_running_loop().time() + budget
-            async with asyncio.timeout(budget):
-                graph = build_agent_graph()
-                async with aclosing(graph.astream(
-                    state, config=self._graph_config(state), context=AgentGraphNodes(self),
-                    stream_mode="custom",
-                )) as stream:
-                    async for event in stream:
-                        yield event
-        except TimeoutError as exc:
-            raise TimeoutError("Agent run exceeded its total time budget") from exc
+            while (event := await events.get()) is not None:
+                yield event
+            # A confirmation may update the same session after done. Wait until
+            # all graph work is finished before handing it back to the caller.
+            terminal = await owner
+            if terminal is not None:
+                yield terminal
+        finally:
+            closing = True
+            if not owner.done():
+                owner.cancel()
+            with CancelScope(shield=True):
+                await asyncio.gather(owner, return_exceptions=True)
 
     @staticmethod
     def _exception_message(exc: Exception) -> str:

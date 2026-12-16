@@ -1846,7 +1846,9 @@ export function App() {
                     <div className="mini-card tool-history-card" key={`${tool.id}-${index}`}>
                       <div className="history-card-title">
                         <strong>{tool.tool_name}</strong>
-                        <span className={`status-pill ${tool.status}`}>{tool.status === "blocked" && tool.requires_confirmation ? "待确认" : displayLabel(tool.status)}</span>
+                        <span className={`status-pill ${tool.status}`}>{isPending(tool)
+                          ? tool.approval_id ? "待确认" : isStreaming ? "正在保存审批请求" : "缺少审批编号"
+                          : displayLabel(tool.status)}</span>
                       </div>
                       <div className="provider-row">
                         <span className="provider-pill">{providerLabel(tool.provider, tool.tool_name)}</span>

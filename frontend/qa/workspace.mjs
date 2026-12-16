@@ -496,8 +496,12 @@ async function guidedRun() {
   await page.getByText("第 2 / 3 步", {exact:true}).waitFor();
   await approve.waitFor();
   assert.deepEqual(readLines("meeting.txt"), ["room"]);
+  const secondApproval = await pending.getAttribute("data-approval");
+  assert(secondApproval, "a visible approval must already be stored");
+  assert.match(await pending.innerText(), /有效至/);
   await page.reload();
   await approve.waitFor();
+  assert.equal(await pending.getAttribute("data-approval"), secondApproval);
   await page.getByText("第 2 / 3 步", {exact:true}).waitFor();
   await scan("Second approval after reload");
   assert.match(await pending.innerText(), /青云厅/);

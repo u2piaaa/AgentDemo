@@ -179,7 +179,7 @@ def prepare(root: Path, db_url: str, model: str) -> dict[str, str]:
         "resources": [{"name": "交接说明", "uri": "memo://project/handoff", "text": "资料正文"}],
         "prompts": [{"name": "review", "messages": [{"content": "只列出待确认的事项"}]}],
         "command": sys.executable,
-        "args": [str(BACKEND / "scripts" / "browser_fetch.py"), str(root / "fetch.txt")],
+        "args": ["-B", str(BACKEND / "scripts" / "browser_fetch.py"), str(root / "fetch.txt")],
     }
     config = root / "servers.json"
     config.write_text(json.dumps({"servers": {"fetch": server}}), encoding="utf-8")
