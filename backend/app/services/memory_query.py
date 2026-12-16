@@ -56,6 +56,12 @@ NOISE = {
 
 def intents(text: str) -> set[str]:
     keys = {key for key, pattern in _INTENTS.items() if re.search(pattern, text, re.I)}
+    # A delivery *code* or release checklist is not a request for a date.
+    if re.search(
+        r"(?:验收|交付|发布|上线)(?:的)?(?:口令|口号|编号|代码|密码|清单|资料|报告|标准|条件|说明|流程|步骤|内容|文档|版本|故障)",
+        text,
+    ):
+        keys.difference_update({"launch", "delivery", "deadline"})
     if "contact" in keys:
         keys.add("owner")
     if "technology" in keys:
@@ -99,7 +105,9 @@ def actor(query: str) -> str:
 _PREFIX = re.compile(
     r"^(?:请问|请告诉我|告诉我|请|帮我(?:看下|看看|查下|查询|查查)?|想知道|我想知道|关于|还记得|"
     r"之前的?|现在的?|最初的?|原来的?|一开始的?|以前的?|最新的?|看看|查询|查一下|回忆一下|回忆|"
-    r"谁是|谁负责|谁在负责|那(?!个)|对比一下|对比|比较一下|比较|我们的|我的)"
+    r"(?:根据|对照|参考)(?:之前|以前|给出|现有|本次|上次|我提供)?的?(?:文档|资料|记录|内容)|"
+    r"(?:给出|列出|提供|总结|梳理|整理|查看|查看下|介绍|说明|找出|查找|检索|展示|看看)(?:一下)?|"
+    r"谁是|谁负责|谁在负责|那(?!个)|对比一下|对比|比较一下|比较|把|我们的|我的|我自己的)"
 )
 # Require a specific project field before interpreting an unmarked prefix as
 # a name. A broad Chinese noun phrase in a document search isn't a project.
@@ -110,11 +118,17 @@ _FIELD = re.compile(
     r"技术栈|数据库|后端|前端|还能记得什么"
 )
 _MODIFIERS = re.compile(
-    r"(?:的|分别|最初|一开始|原先|原来|以前|之前|目前|现在|当前|今年|最新|新的?|正式|计划|最终|"
+    r"(?:的|分别|最初|一开始|原先|原来|以前|之前|目前|现在|当前|今年|最新|新的|正式|计划|最终|"
     r"上一个|上一版|什么时候|日期|何时|几月几号|几号|哪天|几月|预计|总共|一共|到底|大概|是多少|是|要|在|由)$"
 )
 _GENERIC = NOISE | {
     "哪个",
+    "我在",
+    "我自己",
+    "上次那个",
+    "这次的",
+    "当前这个",
+    "当前该",
     "所有",
     "全部",
     "各个",
@@ -174,7 +188,13 @@ def project_names(query: str) -> set[str]:
         for _ in range(6):
             focus = _MODIFIERS.sub("", focus)
     names = set()
-    for name in re.split(r"和|与|跟|以及|、|，|,|及", focus):
+    if re.search(
+        r"^(?:在|从|依据|根据|包含|结合|刚刚|刚才|能否|能不能|怎么|是否|如何|这个|那个|这[个份次]|有无|有没有|有关|哪些|为什么|请|查阅)",
+        focus,
+    ):
+        return set()
+    parts = re.split(r"和|与|跟|以及|、|，|,|及", focus)
+    for name in [focus] if any(len(p) < 2 for p in parts) else parts:
         name = normalize(name).removesuffix("项目").strip("的")
         if re.fullmatch(r"[\w·-]{2,24}", name) and name not in _GENERIC:
             names.add(name)
