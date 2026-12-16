@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { AxeBuilder } from "@axe-core/playwright";
+import { knowledge } from "./knowledge.mjs";
 
 const [origin, phase = "first"] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -20,7 +21,7 @@ async function view(desktop) {
   const context = await browser.newContext({
     locale: "zh-CN",
     viewport: { width: 1270, height: 810 },
-    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.1" } : {}),
+    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.2" } : {}),
   });
   const page = await context.newPage();
   page.setDefaultTimeout(14000);
@@ -217,6 +218,7 @@ async function restored(page) {
   await localAnswer(page);
   assert.equal(await page.getByText("原账号中的合成记录").count(), 0);
   console.log("PASS reinstallation, persisted association and original local history after unlink");
+  await knowledge(page, { view, scan, picture });
 }
 
 try {

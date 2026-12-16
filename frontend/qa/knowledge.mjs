@@ -1,0 +1,189 @@
+// Only invoked by offline.mjs inside verify_release.py's disposable local workspace.
+import assert from "node:assert/strict";
+
+export async function knowledge(page, { view, scan, picture }) {
+  const q = (selector) => page.locator(selector);
+  const b = (name, root = page) => root.getByRole("button", { name, exact: true });
+  const label = (name) => page.getByLabel(name, { exact: true });
+  const person = q('.map-dot[aria-label*="周遥"]');
+  const row = (text) => q(".memory-row").filter({ hasText: text });
+  const reply = async (text, expected, options = {}) => {
+    if (!options.draft && !options.continue) await b("新对话").click();
+    if (!options.draft) await q("#chat-input").fill(text);
+    const count = await q(".message.assistant > .message-actions").count();
+    await b("发送消息").click();
+    await q(".message.assistant > .message-actions").nth(count).waitFor();
+    const last = q(".message.assistant").last();
+    await last.filter({ hasText: expected }).waitFor();
+    return last;
+  };
+  const waitMap = async () => {
+    await q(".map-dot").first().waitFor();
+    await page.mouse.move(8, 12);
+    await page.evaluate(() => document.fonts.ready);
+  };
+  const snapshot = async (name) => {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await picture(page, name);
+  };
+  await page.setViewportSize({ width: 1360, height: 864 });
+  await b("知识图谱").click();
+  await b("关系图").waitFor();
+  await b("导入资料").click();
+  await q("dialog input[type=file]")
+    .first()
+    .setInputFiles([
+      {
+        name: "随身行李须知.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("搭乘国内航班时允许随身携带的箱子不能超过七公斤。"),
+      },
+    ]);
+  await b("导入 1 份").click();
+  await b("完成", q("dialog")).click();
+  await q("dialog").waitFor({ state: "hidden" });
+  const semantic = await reply("坐飞机手提行李能有多重？", "七公斤");
+  assert.match(await semantic.innerText(), /随身行李须知/);
+  assert.doesNotMatch(await semantic.innerText(), /语义模型不可用/);
+  for (const name of ["青岚", "小满"]) {
+    await b("新建空间").click();
+    await b("项目", q("dialog")).click();
+    await page.getByLabel("空间名称").fill(name);
+    await page.getByLabel("自动匹配关键词").fill(name);
+    await b("创建空间", q("dialog")).click();
+    await b("在这里提问").waitFor();
+    await q("dialog").waitFor({ state: "hidden" });
+  }
+  await b("资料库").click();
+  await b("导入资料").click();
+  await q("dialog input[type=file]")
+    .first()
+    .setInputFiles(
+      [
+        ["夜间模式调研", "青岚的读者希望夜间模式柔和一些，首页优先呈现上次阅读进度。"],
+        ["首发检查清单", "青岚项目正式发布前，产品和设计需要确认夜间模式以及字体大小。"],
+        ["春季菜单", "小满门店的季节新品包括山茶拿铁和海盐可颂。"],
+        ["开店准备", "小满团队计划先在南区做好陈列和试吃，记录客流量。"],
+      ].map(([name, text]) => ({ name: name + ".txt", mimeType: "text/plain", buffer: Buffer.from(text) })),
+    );
+  await b("导入 4 份").click();
+  await b("完成", q("dialog")).click();
+  await q("dialog").waitFor({ state: "hidden" });
+  await reply("青岚项目的负责人是周遥，预算定为18万元，正式上线时间定在2027年5月20日。", "已记住 3 条记忆");
+  await reply("小满项目由林溪负责，预算定为26万元。", "已记住 2 条记忆");
+  await reply("我喜欢喝燕麦拿铁，不加糖。", "已记住个人偏好");
+  await reply("青岚项目的发布日期改到2027年6月12日。", "已更新上线时间");
+  await page.getByRole("button", { name: /^青岚\s*5$/ }).waitFor();
+  const first = await reply("青岚最初什么时候发布？", "5月20日");
+  assert.doesNotMatch(await first.innerText(), /6月12日/);
+  const current = await reply("现在的上线时间呢？", "6月12日", { continue: true });
+  assert.doesNotMatch(await current.innerText(), /5月20日/);
+  const byPerson = await reply("周遥负责的项目预算是多少？", "18万元");
+  assert.doesNotMatch(await byPerson.innerText(), /小满|26万元/);
+  assert.equal(await byPerson.locator(".citation-list details").count(), 2);
+  await snapshot("knowledge-answer");
+  await b("知识图谱").click();
+  await waitMap();
+  await person.waitFor();
+  assert.equal(await q('.map-dot[aria-label*="5月20日"]').count(), 0);
+  assert.doesNotMatch(await q(".map-explorer").innerText(), /语义模型不可用/);
+  await scan(page, "Knowledge network");
+  await snapshot("knowledge-graph");
+  const dot = await person.boundingBox();
+  const px = dot.x + dot.width / 2,
+    py = dot.y + 12;
+  await page.mouse.move(px, py);
+  await page.mouse.down();
+  await page.mouse.move(px + 25, py + 21, { steps: 5 });
+  await page.mouse.up();
+  assert.ok(Math.abs((await person.boundingBox()).x - dot.x) > 10);
+  assert.equal(await q(".map-inspector h3").innerText(), "近期来源");
+  await b("放大").click();
+  assert.equal(await label("缩放比例").innerText(), "130%");
+  await b("复位视图").click();
+  assert.ok(Math.abs((await person.boundingBox()).x - dot.x) < 1);
+  await person.focus();
+  await page.keyboard.press("Enter");
+  const destination = label("选择关联终点");
+  assert.doesNotMatch(await destination.innerText(), /26万元|林溪/);
+  await destination.selectOption({ label: "金额 · 18万元" });
+  await q(".map-route").waitFor();
+  assert.equal(await q(".map-source-list article").count(), 2);
+  assert.equal(await q(".map-lines line").count(), 4);
+  assert.equal(await q('.map-lines line[data-inferred="true"]').count(), 0);
+  await page.mouse.move(7, 7);
+  await scan(page, "Trace through a common project");
+  await snapshot("knowledge-path");
+  await b("根据路径提问").click();
+  assert.match(await q("#chat-input").inputValue(), /周遥负责的项目预算/);
+  const answer = await reply("", "18万元", { draft: true });
+  assert.equal(await answer.locator(".citation-list details").count(), 2);
+  await b("知识图谱").click();
+  await waitMap();
+  await b("主题词云").click();
+  const blue = q('.map-word[aria-label^="青岚，"]');
+  await blue.waitFor();
+  await blue.click();
+  assert.equal(await q(".map-source-list article").count(), 5);
+  assert.doesNotMatch(await q(".map-source-list").innerText(), /小满|林溪/);
+  await page.mouse.move(8, 11);
+  await scan(page, "Clickable topics");
+  await snapshot("knowledge-cloud");
+  await label("在关联来源中搜索").fill("周遥");
+  assert.equal(await q(".map-source-list article").count(), 1);
+  await b("对话原文", q(".map-source-list")).click();
+  await q(".history-preview article.match").filter({ hasText: "周遥" }).waitFor();
+  await b("长期记忆").click();
+  await row("6月12日").waitFor();
+  await scan(page, "Long term memory");
+  await snapshot("knowledge-list");
+  await b("查看变更", row("6月12日")).click();
+  await q('.memory-row[data-history="true"]').filter({ hasText: "5月20日" }).waitFor();
+  await b("全部记忆").click();
+  const web = await view(false);
+  await b("知识图谱", web).click();
+  const another = web.locator(".map-explorer");
+  await another.locator('.map-dot[aria-label*="18万元"]').waitFor();
+  await b("更正", row("18万元")).click();
+  await q("dialog textarea").fill("青岚项目预算为19万元");
+  await b("保存更正", q("dialog")).click();
+  await row("19万元").waitFor();
+  await web.bringToFront();
+  await another.locator('.map-dot[aria-label*="19万元"]').waitFor();
+  assert.equal(await another.locator('.map-dot[aria-label*="18万元"]').count(), 0);
+  await web.setViewportSize({ width: 320, height: 844 });
+  await web.emulateMedia({ colorScheme: "dark" });
+  await web.getByLabel("图谱空间").selectOption({ label: "青岚" });
+  await another.locator('.map-dot[aria-label*="周遥"]').waitFor();
+  await scan(web, "Narrow graph");
+  await b("主题词云", web).click();
+  await another.locator(".map-word").first().waitFor();
+  await scan(web, "Narrow word cloud");
+  await web.context().close();
+  await page.bringToFront();
+  const corrected = await reply("青岚的预算是多少？", "19万元");
+  assert.doesNotMatch(await corrected.innerText(), /18万元|26万元/);
+  await b("长期记忆").click();
+  await b("忘记", row("19万元")).click();
+  await b("确认忘记", q("dialog")).click();
+  await row("19万元").waitFor({ state: "hidden" });
+  await b("知识图谱").click();
+  await waitMap();
+  await label("搜索图谱与原文").fill("19万元");
+  await page.getByText("没有符合条件的来源", { exact: true }).waitFor();
+  await b("长期记忆").click();
+  await label("自动记忆").click();
+  await page.getByText("自动记忆已暂停", { exact: true }).waitFor();
+  await b("知识图谱").click();
+  await waitMap();
+  assert.equal(await q(".map-dot[data-dot='t-周遥']").count(), 0);
+  assert.match(await q(".map-meta").innerText(), /0 条记忆/);
+  await b("长期记忆").click();
+  await label("自动记忆").click();
+  await page.getByText("自动记忆已开启", { exact: true }).waitFor();
+  await b("知识图谱").click();
+  await person.waitFor();
+  console.log(
+    "PASS offline semantic retrieval, revisions, clickable cloud, grounded paths, original chat navigation, correction sync, forget and pause",
+  );
+}

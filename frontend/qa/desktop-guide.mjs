@@ -43,6 +43,12 @@ function examples(title) {
     h("div", { className: "demo" },
       figure("empty-home", "在新对话首页导入资料，选择本地摘录。"),
       figure("empty-answer", "核对编号 Pine-372，展开摘录来源查看原文。")));
+  if (title === "用图谱找回项目决定") return h("div", { className: "demo" },
+    figure("knowledge-graph", "按项目浏览负责人、日期、预算和相关文档。"),
+    figure("knowledge-path", "从周遥到 18 万元，沿着青岚项目核对两条原始记录。"),
+    figure("knowledge-cloud", "在主题词云中点选青岚，筛选同项目的记忆和文档。"),
+    figure("knowledge-answer", "在新对话中沿人物和项目找回预算，逐条展开依据。"));
+  if (title === "管理长期记忆") return figure("knowledge-list", "从长期记忆返回原始对话、查看变更、更正或忘记。");
   if (title === "找回原账号与设置启动密码") {
     return figure("account-settings", "点击左下角的本地工作区，在设置顶部关联已有账号或设置启动密码。图中网页端口为测试示例，请以本机为准。");
   }
@@ -91,7 +97,7 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), 3);
+  assert.equal(await page.locator("figure img").count(), 8);
   assert(await page.evaluate(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0)));
   assert.equal(await page.locator("footer code").innerText(), hash);
   for (const width of [1160, 375, 320]) {

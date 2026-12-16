@@ -136,7 +136,7 @@ namespace AgentDemo.Setup
             var stage = Path.Combine(root, ".new-" + Guid.NewGuid().ToString("N"));
             var backup = Path.Combine(root, ".old-" + Guid.NewGuid().ToString("N"));
             var drive = new DriveInfo(Path.GetPathRoot(root));
-            if (drive.AvailableFreeSpace < 520L * 1024 * 1024) throw new SetupFailure("SPACE");
+            if (drive.AvailableFreeSpace < 768L * 1024 * 1024) throw new SetupFailure("SPACE");
             Directory.CreateDirectory(stage);
             try
             {
