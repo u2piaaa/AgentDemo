@@ -8,7 +8,6 @@ import {
   BookOpen,
   CalendarClock,
   Check,
-  CheckCircle2,
   CircleDot,
   ClipboardList,
   Edit2,
@@ -21,7 +20,6 @@ import {
   MessageSquare,
   MessageSquarePlus,
   Moon,
-  PauseCircle,
   Search,
   Square,
   Settings2,
@@ -32,7 +30,6 @@ import {
   UserPlus,
   Wrench,
   X,
-  XCircle
 } from "lucide-react";
 import {
   cancelTask,
@@ -90,6 +87,7 @@ import {
   compactSummary,
   compactToolSummary,
   createExecutionTrace,
+  conversationTools,
   extractLatestCitations,
   formatDuration,
   hasPendingConfirmation,
@@ -122,9 +120,7 @@ import { consumeChatLink, inClient, onDevice, WebEntry } from "./features/worksp
 import { useWorkspaceChanges } from "./features/workspace/useWorkspaceChanges";
 import { approvalMessage, useChatWindow } from "./features/workspace/useChatWindow";
 
-function providerLabel(provider: string | undefined): string {
-  return provider === "mcp_server" ? "MCP" : "本机";
-}
+import { ExecutionTraceCard, providerLabel } from "./features/runtime/ExecutionTraceCard";
 
 type Theme = "light" | "dark";
 type InspectorTab = "activity" | "context" | "tools";
@@ -560,17 +556,10 @@ export function App() {
 
   const filteredConversations = conversations;
 
-  const toolHistory = useMemo(() => {
-    const fromMessages = [...earlierTools, ...messages].flatMap((message) => traceFromMessage(message)?.toolCalls ?? []);
-    const fromLive = Object.values(executionTraces).flatMap((trace) => trace.toolCalls);
-    const seen = new Set<string>();
-    return [...fromMessages, ...fromLive].filter((tool) => {
-      const key = `${tool.trace_id ?? tool.id}-${tool.tool_name}-${tool.duration_ms ?? ""}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [executionTraces, messages, earlierTools]);
+  const { history: toolHistory, receipts } = useMemo(
+    () => conversationTools(earlierTools, messages, executionTraces, confirmationDecisions),
+    [executionTraces, messages, earlierTools, confirmationDecisions],
+  );
 
   useEffect(() => {
     setIsEditingTitle(false);
@@ -1072,7 +1061,7 @@ export function App() {
       if (step?.delta) return;
       const label = step
         ? `并排回答 · 已返回 ${step.completed}/${step.models.length}${step.result ? " · " + step.result.name : ""}`
-        : runtimeStatusLabel(event.data.label, event.data.model);
+        : runtimeStatusLabel(event.data.label, event.data.model, event.data);
       setStatus(label);
       updateExecutionTrace(assistantMessageId, (trace) => ({
         ...trace,
@@ -1082,6 +1071,7 @@ export function App() {
     if (event.event === "plan") {
       updateExecutionTrace(assistantMessageId, (trace) => ({
         ...trace,
+        run: event.data.agent_run ?? trace.run,
         plans: [...trace.plans, event.data]
       }));
     }
@@ -1095,6 +1085,9 @@ export function App() {
             ...trace.toolCalls,
             {
               id: toolId,
+              confirmed_approval_id: event.data.confirmed_approval_id,
+              step: event.data.step,
+              source: event.data.source,
               tool_name: event.data.tool_name,
               provider: event.data.provider,
               provider_tool_id: event.data.provider_tool_id,
@@ -1133,7 +1126,7 @@ export function App() {
       const existingTrace = executionTraceRef.current[assistantMessageId];
       const durableTrace = traceFromDoneEvent(event.data);
       const liveTrace = existingTrace ? {
-        ...existingTrace, toolCalls: durableTrace.toolCalls
+        ...existingTrace, run: durableTrace.run ?? existingTrace.run, toolCalls: durableTrace.toolCalls
       } : durableTrace;
       updateExecutionTrace(assistantMessageId, () => liveTrace);
       const awaitingConfirmation = hasPendingConfirmation(liveTrace);
@@ -1142,7 +1135,7 @@ export function App() {
       if (event.data.workspace?.episode_id || event.data.workspace?.memory_saved?.length) desk.refresh();
       setMessages(current => current.map(m => m.id === assistantMessageId ? {
         ...m, metadata: { ...m.metadata, preview: false, workspace: event.data.workspace,
-          answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls }
+          answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls, agent_run: event.data.agent_run }
       } : m));
       setStatus(awaitingConfirmation ? "等待工具确认" : "已完成");
       pendingConfirmationConversationRef.current = awaitingConfirmation ? conversationId : null;
@@ -1283,107 +1276,13 @@ export function App() {
 
   function renderExecutionTrace(message: DraftMessage) {
     const trace = executionTraces[message.id] ?? traceFromMessage(message);
-    if (!hasVisibleTraceSteps(trace ?? undefined)) return null;
-    const needsApproval = trace?.toolCalls.some((tool) => tool.requires_confirmation && tool.status === "blocked"
-      && !["cancelled", "confirmed"].includes(confirmationDecisions[tool.id] ?? ""));
-
+    if (!trace || !hasVisibleTraceSteps(trace)) return null;
     return (
-      <details className="execution-trace" aria-label="执行步骤"
-        open={Boolean(needsApproval) || (!message.content && !message.metadata?.preview && Boolean(trace?.toolCalls.length || trace?.error))}>
-        <summary><Activity size={15} aria-hidden="true" /><span>
-          {needsApproval ? "等待批准" : trace?.error ? "运行中断" : !message.content && isStreaming
-            ? trace?.statuses?.at(-1) || "正在运行" : "查看执行过程"}
-        </span><span className="trace-count">{trace?.toolCalls.length || ""}</span></summary>
-        <div className="execution-trace-body">
-        {trace?.statuses?.map((label, index) => (
-          <div className="execution-step status-step" key={`${label}-${index}`}>
-            <CircleDot size={15} aria-hidden="true" />
-            <div>
-              <strong>状态</strong>
-              <p>{label}</p>
-            </div>
-          </div>
-        ))}
-        {trace?.plans.map((plan, index) => (
-          <div className="execution-step plan-step" key={`${plan.tool_name ?? "plan"}-${index}`}>
-            <ClipboardList size={15} aria-hidden="true" />
-            <div>
-              <strong>计划</strong>
-              <p>{displayLabel(plan.reason || `使用 ${plan.tool_name}`)}</p>
-              {plan.tool_name ? <code>{plan.tool_name}</code> : <code>无需工具</code>}
-              {plan.provider ? <span className="provider-pill">{providerLabel(plan.provider)}</span> : null}
-              {plan.server_name ? <span className="muted">服务 {plan.server_name}</span> : null}
-            </div>
-          </div>
-        ))}
-        {trace?.toolCalls.map((tool) => renderToolStep(message.id, tool))}
-        {trace?.error ? (
-          <div className="execution-step failed">
-            <AlertCircle size={15} aria-hidden="true" />
-            <div>
-              <strong>错误</strong>
-              <p>{displayLabel(trace.error)}</p>
-            </div>
-          </div>
-        ) : null}
-        </div>
-      </details>
-    );
-  }
-
-  function renderToolStep(messageId: string, tool: ToolTrace) {
-    const decision = confirmationDecisions[tool.id];
-    const needsConfirmation =
-      tool.requires_confirmation && tool.status === "blocked" && !["cancelled", "confirmed"].includes(decision ?? "");
-    return (
-      <div className={`execution-step tool-step ${tool.status}`} key={tool.id}>
-        {tool.status === "running" ? (
-          <Loader2 className="spin" size={15} aria-hidden="true" />
-        ) : tool.status === "success" || tool.status === "approved" ? (
-          <CheckCircle2 size={15} aria-hidden="true" />
-        ) : tool.status === "cancelled" ? (
-          <PauseCircle size={15} aria-hidden="true" />
-        ) : (
-          <XCircle size={15} aria-hidden="true" />
-        )}
-        <div>
-          <div className="step-heading">
-            <strong>{tool.tool_name}</strong>
-            <span>{needsConfirmation ? "待批准" : tool.status === "running" ? "执行中" : `${displayLabel(tool.status)} · ${formatDuration(tool.duration_ms)}`}</span>
-          </div>
-          <div className="provider-row">
-            <span className="provider-pill">{providerLabel(tool.provider)}</span>
-            {tool.server_name ? <span>{tool.server_name}</span> : null}
-            {tool.provider_tool_id ? <code>{tool.provider_tool_id}</code> : null}
-          </div>
-          {tool.reason ? <p>{displayLabel(tool.reason)}</p> : null}
-          <pre>{compactSummary(tool.arguments)}</pre>
-          {tool.output_summary ? <p>{displayLabel(compactToolSummary(tool.output_summary))}</p> : null}
-          {tool.error && !needsConfirmation ? <p className="inline-error">{displayLabel(tool.error)}</p> : null}
-          {needsConfirmation ? (
-            <div className="confirmation-box">
-              <p>请核对上方工具和参数，确认后才会执行。</p>
-              <div className="confirmation-actions">
-                <button
-                  className="secondary-action compact"
-                  type="button"
-                  disabled={isStreaming || cancellingApproval || !tool.approval_id}
-                  onClick={() => void handleConfirmTool(messageId, tool)}
-                >
-                  <Check size={15} aria-hidden="true" />
-                  确认执行
-                </button>
-                <button className="danger-action compact" type="button"
-                  disabled={isStreaming || cancellingApproval || !tool.approval_id}
-                  onClick={() => void handleCancelTool(tool)}>
-                  <X size={15} aria-hidden="true" />
-                  取消
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      </div>
+      <ExecutionTraceCard trace={trace} decisions={confirmationDecisions}
+        active={isStreaming && message.id === messages.at(-1)?.id}
+        busy={isStreaming || cancellingApproval}
+        onConfirm={tool => void handleConfirmTool(message.id, tool)}
+        onCancel={tool => void handleCancelTool(tool)}/>
     );
   }
 
@@ -1707,7 +1606,7 @@ export function App() {
                   <SelectedSources/>
                 </div>
               ) : (
-                messages.map((message) => (
+                messages.filter(m => !receipts.has(m.id)).map((message) => (
                   <Fragment key={message.id}>
                     <article className={`message ${message.role}`}>
                       <div className="message-header">
@@ -1920,10 +1819,10 @@ export function App() {
                     <div className="mini-card tool-history-card" key={`${tool.id}-${index}`}>
                       <div className="history-card-title">
                         <strong>{tool.tool_name}</strong>
-                        <span className={`status-pill ${tool.status}`}>{displayLabel(tool.status)}</span>
+                        <span className={`status-pill ${tool.status}`}>{tool.status === "blocked" && tool.requires_confirmation ? "待确认" : displayLabel(tool.status)}</span>
                       </div>
                       <div className="provider-row">
-                        <span className="provider-pill">{providerLabel(tool.provider)}</span>
+                        <span className="provider-pill">{providerLabel(tool.provider, tool.tool_name)}</span>
                         {tool.server_name ? <span>{tool.server_name}</span> : null}
                       </div>
                       <span>{formatDuration(tool.duration_ms)}</span>

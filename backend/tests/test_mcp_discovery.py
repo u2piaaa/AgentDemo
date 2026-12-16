@@ -144,6 +144,7 @@ async def test_explicit_remote_reference_has_approval_and_tool_audit():
     )
     registry = registry_for(server)
     client = registry.mcp_client
+    registry.ensure_server = AsyncMock(return_value=False)
     client.read_resource = AsyncMock(return_value={"contents": [{"text": "Isolated reference"}]})
     client.get_prompt = AsyncMock(return_value={"messages": [{"content": {"text": "Example"}}]})
     session = FakeSession()
@@ -160,6 +161,7 @@ async def test_explicit_remote_reference_has_approval_and_tool_audit():
     client.get_prompt.assert_not_called()
     result = await resume(runtime, assistant_messages(session)[-1])
     client.get_prompt.assert_awaited_once_with("work", "review")
+    registry.ensure_server.assert_not_called()
     assert result[-1][1]["mcp_resources"][0]["text"] == "Isolated reference"
     assert result[-1][1]["mcp_prompts"][0]["content"] == "Example"
     assert [row.status for row in session.items if isinstance(row, ToolCall)] == [

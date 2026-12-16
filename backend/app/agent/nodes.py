@@ -55,18 +55,12 @@ class AgentGraphNodes:
         execution_state = graph_state_to_execution_state(state)
         if not state.get("max_tool_rounds") or (self.runtime.turn and not self.runtime.turn.tools):
             return {}
-        await self.runtime.prepare_tool_route(state["message"])
+        await self.runtime.routes.prepare_tool_route(state["message"])
         plan = self.runtime._plan_early_confirmable_tool(execution_state)
         if plan is None:
             return {}
         emit_status("planning", state)
-        emit_event("plan", plan.model_dump())
-        return {
-            "plan": plan,
-            "route": self.runtime.model_gateway.route(
-                state.get("task_type", "conversation"), state["message"]
-            ),
-        }
+        return self._publish_plan(state, plan)
 
     async def retrieve_context(self, state: AgentGraphState) -> dict[str, Any]:
         if self.runtime.turn and self.runtime.turn.stateless:
@@ -89,60 +83,64 @@ class AgentGraphNodes:
             ),
         }
 
+    def _publish_plan(self, state: AgentGraphState, plan: AgentToolPlan, **extra):
+        update = {"plan": plan, **extra}
+        payload = plan.model_dump()
+        if self.runtime.agent_mode:
+            completed = state["tool_rounds"]
+            run = {
+                "id": (state.get("agent_run") or {}).get("id", state["trace_id"]),
+                "step": completed if plan.no_tool else completed + 1,
+                "limit": state["max_tool_rounds"],
+                "completed": completed,
+                "stage": ("finished" if plan.no_tool else
+                          "approval" if plan.requires_confirmation else "executing"),
+                "stop_code": (plan.stop_code or "complete") if plan.no_tool else None,
+            }
+            update["agent_run"] = payload["agent_run"] = run
+        emit_event("plan", payload)
+        return update
+
     async def plan(self, state: AgentGraphState) -> dict[str, Any]:
         if self.runtime.turn and not self.runtime.turn.tools:
-            plan = AgentToolPlan(no_tool=True, reason="本轮不使用工具")
-            emit_event("plan", plan.model_dump())
-            return {"plan": plan}
-        confirmed_tool_name = state.get("confirmed_tool_name")
-        if confirmed_tool_name:
-            tool = (
-                self.runtime.plugin_registry.get(confirmed_tool_name)
-                if self.runtime.plugin_registry
-                else None
-            )
+            return self._publish_plan(state, AgentToolPlan(reason="本轮不使用工具"))
+        queue = state.get("search_fetch_targets")
+        reached = state.get("tool_rounds", 0) >= state.get("max_tool_rounds", 0)
+        if reached and (self.runtime.agent_mode or not (queue or state.get("confirmed_search_target"))):
+            limit = state["max_tool_rounds"]
             plan = AgentToolPlan(
-                no_tool=False,
-                tool_name=confirmed_tool_name,
+                stop_code="step_limit",
+                reason=(f"本轮已执行 {limit} 步，按已有结果回答。" if self.runtime.agent_mode
+                        else f"Stopped after the maximum of {limit} tool round(s)."),
+            )
+            return self._publish_plan(state, plan, search_fetch_targets=[])
+        if name := state.get("confirmed_tool_name"):
+            tool = self.runtime.plugin_registry.get(name) if self.runtime.plugin_registry else None
+            plan = AgentToolPlan(
+                no_tool=False, source="approved", tool_name=name,
                 provider=tool.provider if tool else "local_plugin",
-                provider_tool_id=tool.provider_tool_id if tool else confirmed_tool_name,
+                provider_tool_id=tool.provider_tool_id if tool else name,
                 server_name=tool.server_name if tool else None,
                 arguments=state.get("confirmed_arguments", {}),
                 reason=state.get("confirmed_reason", "Confirmed by the user."),
-                requires_confirmation=False,
             )
-            emit_event("plan", plan.model_dump())
-            return {"plan": plan}
-
-        queue = state.get("search_fetch_targets")
+            return self._publish_plan(state, plan)
         if queue:
             plan = self.runtime.dispatcher.page_plan(queue[0])
             if plan is None:
                 plan = AgentToolPlan(reason="Fetch is unavailable. Use the saved search snippets.")
-                emit_event("plan", plan.model_dump())
-                return {"plan": plan, "search_fetch_targets": []}
-            emit_event("plan", plan.model_dump())
-            return {
-                "plan": plan, "search_fetch_targets": queue[1:],
-                "confirmed_search_target": queue[0],
-            }
-
-        if state.get("tool_rounds", 0) >= state.get("max_tool_rounds", 0):
-            plan = AgentToolPlan(
-                no_tool=True,
-                reason=(
-                    f"Stopped after the maximum of {state.get('max_tool_rounds', 0)} "
-                    "tool round(s)."
-                ),
+                return self._publish_plan(state, plan, search_fetch_targets=[])
+            return self._publish_plan(
+                state, plan, search_fetch_targets=queue[1:], confirmed_search_target=queue[0],
             )
-            emit_event("plan", plan.model_dump())
-            return {"plan": plan}
 
-        emit_status("planning", state)
-        execution_state = graph_state_to_execution_state(state)
-        plan = await self.runtime._plan_next_step(execution_state)
-        emit_event("plan", plan.model_dump())
-        return {"plan": plan}
+        if self.runtime.agent_mode:
+            emit_status("selecting_tool", state, step=state["tool_rounds"] + 1,
+                        limit=state["max_tool_rounds"])
+        else:
+            emit_status("planning", state)
+        plan = await self.runtime._plan_next_step(graph_state_to_execution_state(state))
+        return self._publish_plan(state, plan)
 
     async def execute_tool(self, state: AgentGraphState) -> dict[str, Any]:
         execution_state = graph_state_to_execution_state(state)
@@ -160,7 +158,9 @@ class AgentGraphNodes:
             "confirmed_tool_name": None,
             "confirmed_arguments": {},
             "confirmed_reason": "",
-            "tool_rounds": state.get("tool_rounds", 0) + (not state.get("confirmed_search_target")),
+            "tool_rounds": state.get("tool_rounds", 0) + int(
+                self.runtime.agent_mode or not state.get("confirmed_search_target")
+            ),
         }
 
     async def await_confirmation(self, state: AgentGraphState) -> dict[str, Any]:
@@ -227,6 +227,7 @@ class AgentGraphNodes:
 def graph_state_to_execution_state(state: AgentGraphState) -> AgentExecutionState:
     return AgentExecutionState(
         workspace=state.get("workspace"),
+        agent_run=state.get("agent_run"),
         answers=state.get("answers", []),
         user_id=state.get("user_id"),
         task_id=state.get("task_id"),
@@ -252,6 +253,7 @@ def graph_state_to_execution_state(state: AgentGraphState) -> AgentExecutionStat
 def execution_state_updates(state: AgentExecutionState) -> dict[str, Any]:
     return {
         "workspace": state.workspace,
+        "agent_run": state.agent_run,
         "answers": state.answers,
         "conversation_id": state.conversation_id,
         "history": state.history,

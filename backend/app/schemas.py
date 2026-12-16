@@ -100,6 +100,8 @@ class ChatEvent(BaseModel):
 
 class AgentToolPlan(BaseModel):
     no_tool: bool = True
+    source: Literal["direct", "model", "page", "approved"] = "direct"
+    stop_code: str | None = None
     tool_name: str | None = None
     provider: str = "local_plugin"
     provider_tool_id: str | None = None
@@ -110,6 +112,7 @@ class AgentToolPlan(BaseModel):
 
 
 class AgentExecutionState(BaseModel):
+    agent_run: dict[str, Any] | None = None
     workspace: dict[str, Any] | None = None
     answers: list[dict[str, Any]] = Field(default_factory=list)
     user_id: UUID | None = None

@@ -167,6 +167,9 @@ class Settings(BaseSettings):
     agent_run_timeout_seconds: float = Field(default=180, gt=0, le=3600)
     agent_retrieval_timeout_seconds: float = Field(default=12, gt=0, le=120)
     agent_context_max_chars: int = Field(default=48000, ge=1000, le=1_000_000)
+    agent_max_steps: int = Field(default=6, ge=1, le=12)
+    agent_planner_timeout_seconds: float = Field(default=20, gt=0, le=120)
+    agent_planner_max_tools: int = Field(default=8, ge=1, le=24)
     agent_approval_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
     agent_task_max_concurrency: int = 2
     agent_task_default_max_attempts: int = 3

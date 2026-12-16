@@ -125,11 +125,14 @@ async def test_stateless_bypasses_optional_context_and_tools(ws, gateway, monkey
         "_load_recent_history",
         "_load_active_memory_summaries",
         "_retrieve_context",
-        "_load_mcp_resources_for_context",
         "_plan_next_step",
         "_maybe_update_memory_summary",
     ):
         monkeypatch.setattr("app.agent.runtime.AgentRuntime." + name, forbidden)
+    monkeypatch.setattr("app.agent.routes.DirectRoutes.prepare_tool_route", forbidden)
+    for method in ("list_resources", "list_prompts", "read_resource", "get_prompt"):
+        monkeypatch.setattr("app.mcp.client.McpClientManager." + method, forbidden)
+    monkeypatch.setattr("app.services.model_gateway.ModelGateway.decide_tool", forbidden)
     prompt = "Read README.md and find the project date in my files"
     events, done = sse(
         await c.post(
@@ -601,13 +604,15 @@ async def test_can_use_own_model_or_disable_tools_without_losing_vault_context(
         pytest.fail("Do not run planners, plugin inventory or MCP on tool-free turns")
 
     for name in (
-        "_load_mcp_resources_for_context",
-        "_load_mcp_prompts_for_context",
         "_plan_early_confirmable_tool",
         "_plan_next_step",
         "_available_tools_context",
     ):
         monkeypatch.setattr("app.agent.runtime.AgentRuntime." + name, forbidden)
+    monkeypatch.setattr("app.agent.routes.DirectRoutes.prepare_tool_route", forbidden)
+    for method in ("list_resources", "list_prompts", "read_resource", "get_prompt"):
+        monkeypatch.setattr("app.mcp.client.McpClientManager." + method, forbidden)
+    monkeypatch.setattr("app.services.model_gateway.ModelGateway.decide_tool", forbidden)
     for opts in (
         {"model_ids": [route.key]},
         {"model_ids": ["default"], "tools_enabled": False},

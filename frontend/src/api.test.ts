@@ -5,6 +5,17 @@ import { cancelToolApproval, parseSseChunk, streamChat, streamConfirmedTool } fr
 afterEach(() => vi.unstubAllGlobals());
 
 describe("parseSseChunk", () => {
+  it("keeps validated live progress in status, plan and done events", () => {
+    const run = { id: "unique", limit: 3, step: 1, completed: 0, stage: "approval", stop_code: null };
+    const parse = (event: string, data: unknown) => parseSseChunk("event: " + event + "\ndata: " + JSON.stringify(data))[0].data;
+    expect(parse("status", {label:"selecting_tool", step:1, limit:3})).toMatchObject({step:1,limit:3});
+    expect(parse("status", {label:"discovering_tools", server:"docs"})).toMatchObject({server:"docs"});
+    for (const event of ["plan","done"]) {
+      expect(parse(event, {conversation_id: "c", agent_run:run})).toMatchObject({agent_run:run});
+      expect(parse(event, {conversation_id: "c", agent_run:{...run,limit:500000}})).toMatchObject({agent_run:undefined});
+    }
+  });
+
   it("parses a typed status event", () => {
     expect(
       parseSseChunk('event: status\ndata: {"label":"planning","model":"agent"}')

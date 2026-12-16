@@ -38,6 +38,7 @@ async def earlier_tools(session: AsyncSession, cid: UUID, first: Message) -> lis
         select(
             Message.id,
             meta["tool_calls"],
+            meta["agent_run"],
             case(
                 (meta["approval"]["status"].astext == "pending", meta["approval"]["message"].astext)
             ),
@@ -57,10 +58,11 @@ async def earlier_tools(session: AsyncSession, cid: UUID, first: Message) -> lis
             "content": "",
             "metadata": {
                 "tool_calls": calls,
+                **({"agent_run": run} if run else {}),
                 **({"approval": {"message": prompt}} if prompt else {}),
             },
         }
-        for mid, calls, prompt in traces
+        for mid, calls, run, prompt in traces
     ]
 
 

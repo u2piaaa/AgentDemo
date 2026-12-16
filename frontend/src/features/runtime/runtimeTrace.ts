@@ -1,5 +1,6 @@
 import type {
   AgentPlanData,
+  AgentRun,
   Citation,
   Message,
   StreamEvent,
@@ -29,11 +30,15 @@ export type ToolTrace = {
   duration_ms?: number;
   trace_id?: string;
   requires_confirmation?: boolean;
+  step?: number;
+  source?: string;
   approval_id?: string;
+  confirmed_approval_id?: string;
   approval_status?: string;
 };
 
 export type ExecutionTrace = {
+  run?: AgentRun;
   statuses?: string[];
   plans: AgentPlanData[];
   toolCalls: ToolTrace[];
@@ -71,13 +76,16 @@ export function appendTraceStatus(statuses: string[] | undefined, label: string)
   return [...current, label].slice(-8);
 }
 
-export function runtimeStatusLabel(label: string, model?: string): string {
+export function runtimeStatusLabel(label: string, model?: string, details?: { step?: number; limit?: number; server?: string }): string {
   const labels: Record<string, string> = {
     ensure_conversation: "正在准备对话",
     load_history: "正在加载历史对话",
     save_user_message: "正在保存提问",
     retrieving_context: "正在查找相关资料，请稍候",
     planning: "正在规划下一步",
+    discovering_tools: details?.server ? `正在连接 ${details.server}，读取工具目录` : "正在读取工具目录",
+    selecting_tool: details?.step && details.limit
+      ? `正在选择下一步工具 · 第 ${details.step}/${details.limit} 步` : "正在选择下一步工具",
     generating: model ? `${model} 正在回答` : "正在生成回答",
     save_assistant_message: "正在保存回答",
     update_memory_summary: "正在更新记忆",
@@ -110,26 +118,35 @@ export function formatDuration(durationMs: number | undefined): string {
   return `${(durationMs / 1000).toFixed(1)} s`;
 }
 
+export function normalizeRun(raw: unknown): AgentRun | undefined {
+  if (!isRecord(raw) || typeof raw.id !== "string") return;
+  const { id, step, limit, completed, stage, stop_code } = raw;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 12 ||
+      typeof step !== "number" || !Number.isInteger(step) || step < 0 || step > limit ||
+      typeof completed !== "number" || !Number.isInteger(completed) || completed < 0 || completed > step ||
+      (stage !== "approval" && stage !== "executing" && stage !== "finished")) return;
+  return { id, step, limit, completed, stage, stop_code: typeof stop_code === "string" ? stop_code : null };
+}
+
 export function traceFromMessage(message: DraftMessage): ExecutionTrace | null {
   const metadata = messageMetadata(message);
   const toolCalls = normalizePersistedToolCalls(metadata?.tool_calls);
   const plans = normalizePersistedPlans(metadata?.tool_calls);
-  return toolCalls.length || plans.length ? { statuses: [], plans, toolCalls } : null;
+  const run = normalizeRun(metadata?.agent_run);
+  return toolCalls.length || plans.length || run ? { statuses: [], plans, toolCalls, run } : null;
 }
 
 export function hasVisibleTraceSteps(trace: ExecutionTrace | undefined): trace is ExecutionTrace {
-  return Boolean(trace?.statuses?.length || trace?.plans.length || trace?.toolCalls.length || trace?.error);
+  return Boolean(trace?.run || trace?.statuses?.length || trace?.plans.length || trace?.toolCalls.length || trace?.error);
+}
+
+export function isPending(tool: ToolTrace): boolean {
+  return Boolean(tool.requires_confirmation && tool.status === "blocked" &&
+    (!tool.approval_status || tool.approval_status === "pending"));
 }
 
 export function hasPendingConfirmation(trace: ExecutionTrace | undefined): boolean {
-  return Boolean(
-    trace?.toolCalls.some(
-      (tool) =>
-        tool.requires_confirmation &&
-        tool.status === "blocked" &&
-        tool.error === "Tool requires confirmation before execution"
-    )
-  );
+  return Boolean(trace?.toolCalls.some(isPending));
 }
 
 export function traceFromDoneEvent(
@@ -138,7 +155,8 @@ export function traceFromDoneEvent(
   const toolCalls = normalizePersistedToolCalls(data.tool_calls);
   const plans = normalizePersistedPlans(data.tool_calls);
   return {
-    statuses: ["Done"],
+    statuses: ["已完成"],
+    run: normalizeRun(data.agent_run),
     plans: plans.length
       ? plans
       : [
@@ -167,6 +185,7 @@ export function mergeToolResult(toolCalls: ToolTrace[], result: ToolResultData):
     server_name: result.server_name,
     status: normalizeToolStatus(result.status),
     arguments: {},
+    requires_confirmation: result.approval_required,
     output_summary: result.output_summary,
     error: result.error,
     duration_ms: result.duration_ms,
@@ -176,7 +195,7 @@ export function mergeToolResult(toolCalls: ToolTrace[], result: ToolResultData):
   if (index === -1) return [...toolCalls, nextCall];
   const existing = toolCalls[index];
   const status =
-    existing.requires_confirmation && result.error === "Tool requires confirmation before execution"
+    result.approval_required || (existing.requires_confirmation && result.error === "Tool requires confirmation before execution")
       ? "blocked"
       : normalizeToolStatus(result.status);
   return toolCalls.map((tool, currentIndex) =>
@@ -184,6 +203,7 @@ export function mergeToolResult(toolCalls: ToolTrace[], result: ToolResultData):
       ? {
           ...tool,
           status,
+          requires_confirmation: result.approval_required ?? tool.requires_confirmation,
           provider: result.provider ?? tool.provider,
           provider_tool_id: result.provider_tool_id ?? tool.provider_tool_id,
           server_name: result.server_name ?? tool.server_name,
@@ -253,6 +273,8 @@ function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
       : approvalStatus === "expired" ? "Approval expired; send a new request." : null;
     return [
       {
+        step: typeof item.step === "number" ? item.step : undefined,
+        source: typeof item.source === "string" ? item.source : undefined,
         id: approvalId ?? `${result?.trace_id ?? item.tool_name}-${index}`,
         tool_name: item.tool_name,
         provider: typeof item.provider === "string" ? item.provider : stringFromRecord(result, "provider"),
@@ -271,8 +293,9 @@ function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
         error: resolved ? approvalError : typeof result?.error === "string" ? result.error : null,
         duration_ms: typeof result?.duration_ms === "number" ? result.duration_ms : undefined,
         trace_id: typeof result?.trace_id === "string" ? result.trace_id : undefined,
-        requires_confirmation: !resolved && Boolean(item.requires_confirmation),
+        requires_confirmation: !resolved && isConfirmationBlock(item, result),
         approval_id: approvalId,
+        confirmed_approval_id: stringFromRecord(item, "confirmed_approval_id"),
         approval_status: approvalStatus
       }
     ];
@@ -299,5 +322,36 @@ function normalizePersistedPlans(raw: unknown): AgentPlanData[] {
 }
 
 function isConfirmationBlock(item: Record<string, unknown>, result: Record<string, unknown> | undefined) {
-  return Boolean(item.requires_confirmation) && result?.error === "Tool requires confirmation before execution";
+  return result?.approval_required === true || (Boolean(item.requires_confirmation) &&
+    (item.approval_status === "pending" || result?.error === "Tool requires confirmation before execution"));
+}
+
+// Each continuation includes the preceding calls. Collapse only receipts that
+// have an exact matching execution in this window. Never hide an orphan, an
+// error, a cancelled request, or a still actionable approval.
+export function conversationTools(
+  earlier: DraftMessage[], messages: DraftMessage[], traces: Record<string, ExecutionTrace>,
+  decisions: Record<string, ConfirmationDecision>,
+) {
+  const entries = [...earlier, ...messages].map(m => ({
+    message: m, calls: (traces[m.id] ?? traceFromMessage(m))?.toolCalls ?? [],
+  }));
+  const calls = entries.flatMap(e => e.calls);
+  const resolved = new Set(calls.map(t => t.confirmed_approval_id).filter(Boolean));
+  const covered = (tool: ToolTrace) => tool.approval_id && resolved.has(tool.approval_id) &&
+    (tool.status === "approved" || decisions[tool.id] === "confirmed");
+  const receipts = new Set<string>();
+  for (const { message, calls } of entries) {
+    const last = calls.at(-1);
+    if (message.role === "assistant" && !message.content && last && covered(last)) receipts.add(message.id);
+  }
+  const seen = new Set<string>();
+  const history = calls.filter(tool => {
+    if (covered(tool)) return false;
+    const key = tool.approval_id ?? tool.trace_id ?? tool.id;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { history, receipts };
 }

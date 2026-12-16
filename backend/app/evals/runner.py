@@ -9,7 +9,7 @@ from typing import Any
 
 from app.agent.runtime import AgentRuntime
 from app.schemas import AgentExecutionState
-from app.services.model_gateway import ModelRoute, StructuredToolPlan
+from app.services.model_gateway import ModelRoute
 from app.services.plugin_registry import PluginManifest, RegisteredTool
 from app.services.rag import RagService
 
@@ -22,23 +22,6 @@ class EvalGateway:
 
     def route(self, task_type: str, prompt: str) -> ModelRoute:
         return ModelRoute(model_name="offline-eval", provider="offline", reason=task_type)
-
-    def plan_tool_call(
-        self,
-        prompt: str,
-        candidates: list[dict[str, Any]],
-    ) -> StructuredToolPlan:
-        lowered = prompt.casefold()
-        for tool in candidates:
-            names = (tool.get("name"), tool.get("provider_tool_id"))
-            if any(str(name or "").casefold() in lowered for name in names if name):
-                return StructuredToolPlan(
-                    no_tool=False,
-                    tool_name=str(tool["name"]),
-                    arguments={},
-                    reason="The scenario explicitly named an available tool.",
-                )
-        return StructuredToolPlan(no_tool=True, reason="No MCP tool matched the scenario.")
 
     async def normalize_web_search_query(self, message: str) -> str:
         return ""

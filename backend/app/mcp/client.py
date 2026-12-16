@@ -426,7 +426,10 @@ class McpClientManager:
 
     def _environment(self, server):
         # The SDK inherits only OS essentials; provider credentials require explicit mapping.
-        return {key: self._expand(value) for key, value in server.env.items()}
+        # Prevent Windows subprocesses using the ANSI code page for UTF-8 JSONL.
+        return {"PYTHONIOENCODING": "utf-8"} | {
+            key: self._expand(value) for key, value in server.env.items()
+        }
 
     @staticmethod
     def _expand(value):

@@ -70,11 +70,36 @@ def fixture_model(root: Path):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             messages = body["messages"]
             material = "\n".join(message["content"] for message in messages)
+            if body.get("tools"):
+                assert body["stream"] is False and body["parallel_tool_calls"] is False
+                prompt = json.loads(messages[-1]["content"])
+                actions = prompt["actions"]
+                assert "参会" in prompt["request"]
+                fn = next(t["function"] for t in body["tools"] if "check_meeting" in t["function"]["name"])
+                message = {"role": "assistant", "content": "仅用于工具规划，不应显示在回复中。"}
+                choice = {"message": message, "finish_reason": "stop"}
+                if len(actions) < 2:
+                    args = {"field": "room"}
+                    if actions:
+                        assert "青云厅" in actions[-1]["evidence"]
+                        args = {"field": "people", "room": "青云厅"}
+                    message["tool_calls"] = [{
+                        "id": "step", "type": "function",
+                        "function": {"name": fn["name"], "arguments": json.dumps(args)},
+                    }]
+                    choice["finish_reason"] = "tool_calls"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"choices": [choice]}).encode())
+                return
             markers = [code for code in CODES if code in material]
             record = {"model": body["model"], "markers": markers, "count": len(messages)}
             with lock, (root / "calls.jsonl").open("a", encoding="utf-8") as log:
                 log.write(json.dumps(record) + "\n")
             answer = " ".join(f"**{code}** [1]" for code in markers) or "本轮没有项目资料。"
+            if "青云厅" in material and "16 位参会者" in material:
+                answer = "会议地点为**青云厅**，已有 **16 人**登记参会。"
             if "协议测试" in material:
                 answer = (
                     '<｜DSML｜tool_calls><｜DSML｜invoke name="invalid"></｜DSML｜invoke>'

@@ -15,6 +15,8 @@ export type Options = {
   auto_route?: boolean;
   effort: "low" | "medium" | "high" | null;
   tools_enabled?: boolean | null;
+  agent_mode?: boolean;
+  agent_steps?: number;
   summaries_enabled?: boolean;
   recall_earlier?: boolean;
   semantic: boolean;
@@ -49,6 +51,7 @@ export type Model = {
 export type Catalog = {
   models: Model[];
   default_id: string;
+  agent_max_steps?: number;
   route_groups?: string[][];
   incomplete_services?: string[];
   search?: {
@@ -160,6 +163,24 @@ export const freshOptions = (): Options => ({
 export function toolsEnabled(opts: Options) {
   if (opts.scope.mode === "none" || opts.model_ids.includes("local")) return false;
   return opts.tools_enabled ?? !opts.model_ids.some((id) => id.startsWith("loop-"));
+}
+
+export function agentLimit(catalog: Catalog | null): number {
+  return Math.max(1, Math.min(12, catalog?.agent_max_steps ?? 6));
+}
+
+export function allowsAgent(opts: Options): boolean {
+  return opts.scope.mode !== "none" && opts.model_ids.length === 1 &&
+    !opts.auto_route && !opts.model_ids.includes("local");
+}
+
+// An invalid combination must turn the mode off, including when a saved
+// conversation is restored or the user switches away and then switches back.
+export function normalizeAgent(opts: Options, limit = 12): Options {
+  if (!opts.agent_mode) return opts;
+  if (!allowsAgent(opts) || opts.tools_enabled !== true) return { ...opts, agent_mode: false };
+  const steps = Math.min(limit, Math.max(1, opts.agent_steps ?? 4));
+  return steps === opts.agent_steps ? opts : { ...opts, agent_steps: steps };
 }
 
 export function sameScope(a: MemoryScope, b: MemoryScope) {

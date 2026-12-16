@@ -4,6 +4,9 @@ const labels: Record<string, string> = {
   queued: "排队中", stale: "已中断", pending: "等待中", blocked: "已拦截", cancelled: "已取消",
   approved: "已批准", completed: "已完成", disabled: "已停用", ready: "就绪", available: "可用",
   unavailable: "不可用", connected: "已连接", error: "异常", read: "读取", network: "网络",
+  "Tool configuration changed. Check the target and submit a new request.": "工具配置已变化，请核对目标并重新请求。",
+  "Fetch is unavailable. Use the saved search snippets.": "网页读取不可用，回答会使用已有的搜索摘要。",
+  "Confirmed by the user.": "已通过本次确认。",
   "The requested file has already been read.": "已读取所需文件。",
   "The requested GitHub repository content has already been read.": "已读取 GitHub 仓库内容。",
   "The requested web page has already been fetched.": "已获取网页内容。",
@@ -35,5 +38,8 @@ const labels: Record<string, string> = {
   "Search the public web for current or external information.": "联网检索最新信息或外部资料。",
 };
 export function displayLabel(value: string) {
-  return Object.hasOwn(labels, value) ? labels[value] : value;
+  const approved = value.startsWith("Confirmed: ");
+  const label = approved ? value.slice(11) : value;
+  const text = Object.hasOwn(labels, label) ? labels[label] : label;
+  return approved ? "已确认 · " + text : text;
 }

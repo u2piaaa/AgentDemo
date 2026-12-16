@@ -95,6 +95,7 @@ async function open(mobile = false, desktopShell = false) {
 
 async function desktop() {
   const { page, ctx, q, b, send, scan, compare } = await open();
+  const start = calls().length;
   for (const name of ["雨岸", "云顶"]) {
     await b("新建空间").click();
     await b("项目", q("dialog")).click();
@@ -130,12 +131,12 @@ async function desktop() {
   assert.match(content, /Rain-291/);
   assert.doesNotMatch(content, /Cloud-882|DSML|tool_calls|invoke/);
   assert.deepEqual(
-    calls()
+    calls().slice(start)
       .map((c) => c.model)
       .sort(),
     ["Cedar", "Orchid"],
   );
-  for (const call of calls()) assert.deepEqual(call.markers, ["Rain-291"]);
+  for (const call of calls().slice(start)) assert.deepEqual(call.markers, ["Rain-291"]);
   await scan("Model comparison");
   await q(".citation-list details").first().locator("summary").click();
   await b("在原文中定位").first().click();
@@ -377,6 +378,59 @@ async function pairedViews() {
   console.log("PASS independent sessions, exact chat, cross-view updates, drafts, approvals, library and logout");
 }
 
+async function guidedRun() {
+  const { page, ctx, b, q, send, scan } = await open();
+  await b(/分步执行，/).click();
+  await page.getByLabel("开启分步执行").check();
+  await page.getByLabel("分步执行上限").selectOption("3");
+  await scan("Agent settings");
+  await capture(page, "agent-settings");
+  await page.keyboard.press("Escape");
+  await send("帮我查一下会议在哪个厅举行，再核对这个厅有多少人登记参会。");
+  const pending = q(".tool-step.blocked").filter({ has: b("确认执行") });
+  const approve = b("确认执行");
+  await approve.waitFor();
+  assert.match(await pending.innerText(), /check_meeting/);
+  assert.deepEqual(readLines("meeting.txt"), []);
+  await capture(page, "first-step");
+  assert.match(await q(".message-list").innerText(), /第 1 \/ 3 步/);
+  await approve.click();
+  await page.getByText("第 2 / 3 步", {exact:true}).waitFor();
+  await approve.waitFor();
+  assert.deepEqual(readLines("meeting.txt"), ["room"]);
+  await page.reload();
+  await approve.waitFor();
+  await page.getByText("第 2 / 3 步", {exact:true}).waitFor();
+  await scan("Second approval after reload");
+  assert.match(await pending.innerText(), /青云厅/);
+  assert.deepEqual(readLines("meeting.txt"), ["room"]);
+  await capture(page, "agent-approval");
+  await page.setViewportSize({ width: 320, height: 700 });
+  await approve.scrollIntoViewIfNeeded();
+  assert(await q(".chat-controls").evaluate(n => n.scrollWidth <= n.clientWidth + 1));
+  await scan("320px second approval");
+  await capture(page, "agent-phone");
+  await approve.click();
+  await page.getByText("16 人", {exact:true}).waitFor();
+  await b("发送消息").waitFor();
+  assert.deepEqual(readLines("meeting.txt"), ["room", "people"]);
+  await page.reload();
+  await page.getByText("已执行 2 步", {exact:true}).waitFor();
+  await page.setViewportSize({ width: 1366, height: 858 });
+  await q(".message.assistant").last().locator("summary").first().click();
+  await q(".message.assistant").last().getByText("16 人", {exact:true}).waitFor();
+  assert.equal(await q(".message.assistant").count(), 1);
+  assert.equal(await q(".tool-step.success").count(), 2);
+  await scan("Agent answer");
+  await q(".message.assistant").last().getByText("16 人", {exact:true}).scrollIntoViewIfNeeded();
+  await capture(page, "agent-result");
+  assert.doesNotMatch(await q(".message-list").innerText(), /仅用于工具规划|tool_calls/);
+  assert.equal(await approve.count(), 0);
+  assert.deepEqual(readLines("meeting.txt"), ["room", "people"]);
+  await ctx.close();
+  console.log("PASS native planning, two independent approvals, mid-run reload, real stdio calls, final evidence");
+}
+
 async function mobile() {
   const { page, ctx, q, b, send, scan, compare } = await open(true);
   await compare();
@@ -421,6 +475,7 @@ async function mobile() {
 }
 
 try {
+  await guidedRun();
   await desktop();
   await pairedViews();
   await mobile();

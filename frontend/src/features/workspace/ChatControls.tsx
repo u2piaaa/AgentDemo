@@ -27,6 +27,7 @@ import {
   Sparkles,
   UserRound,
   UserRoundPlus,
+  Workflow,
   Wand2,
   X,
   type LucideIcon,
@@ -41,6 +42,8 @@ import { ModelSettingsLink, inClient, onDevice } from "./LocalAccess";
 import { fetchedSources } from "./fetchedSources";
 import { useAction, useWorkspace } from "./Workspace";
 import {
+  agentLimit,
+  allowsAgent,
   freshOptions,
   sameScope,
   spaceLabel,
@@ -488,6 +491,8 @@ export function ChatControls({
     preferences,
   } = useWorkspace();
   const scope = opts.scope;
+  const stepLimit = agentLimit(catalog);
+  const steps = Math.min(opts.agent_steps ?? 4, stepLimit);
   const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "不可用");
   const persona = presets.find((p) => p.id === opts.persona_id);
   const canRemember = scope.space_ids.length === 1 && scope.edition === "current" && !local;
@@ -549,7 +554,7 @@ export function ChatControls({
             <Choice
               icon={CalendarClock}
               label="定时执行"
-              disabled={!canTask}
+              disabled={!canTask || opts.agent_mode}
               click={() => {
                 close();
                 schedule();
@@ -558,13 +563,14 @@ export function ChatControls({
             <Choice
               icon={ClipboardList}
               label="后台执行"
-              disabled={!canTask}
+              disabled={!canTask || opts.agent_mode}
               click={() => {
                 close();
                 background();
               }}
             />
-            {!canTask && <p className="control-hint">输入任务后即可选择执行方式。</p>}
+            {opts.agent_mode ? <p className="control-hint">分步执行需要你在对话中确认。关闭后可设置后台或定时任务。</p>
+              : !canTask && <p className="control-hint">输入任务后即可选择执行方式。</p>}
           </>
         )}
       </Menu>
@@ -693,6 +699,45 @@ export function ChatControls({
           )}
         </Menu>
       )}
+      {!local && scope.mode !== "none" && (
+        <Menu icon={Workflow} title="分步执行" style={opts.agent_mode ? "agent-control active" : "agent-control"}
+          label={opts.agent_mode ? `分步 · ${steps}` : "分步"} disabled={busy || !catalog}>
+          {() => (
+            <>
+              <label className="check-option">
+                <input type="checkbox" checked={!!opts.agent_mode} disabled={!allowsAgent(opts)}
+                  onChange={(e) => setOptions({
+                    ...opts, agent_mode: e.target.checked, agent_steps: steps,
+                    ...(e.target.checked ? { tools_enabled: true } : {}),
+                  })} />
+                开启分步执行
+              </label>
+              {!allowsAgent(opts)
+                ? <p className="control-hint">请先选择一个对话模型，并关闭自动选择或并排回答。</p>
+                : (
+                  <>
+                    <p className="control-hint">
+                      {toolsEnabled(opts) ? "" : "开启后也会允许使用工具。"}
+                      模型可根据上一步的结果选择下一个工具，每次执行前都需要你确认。取消即停止。
+                    </p>
+                    <label className="agent-step-limit">
+                      最多执行
+                      <select value={steps} aria-label="分步执行上限"
+                        onChange={(e) => setOptions({ ...opts, agent_steps: Number(e.target.value) })}>
+                        {Array.from({ length: stepLimit }, (_, index) => (
+                          <option key={index} value={index + 1}>{index + 1} 步</option>
+                        ))}
+                      </select>
+                    </label>
+                    <p className="control-hint">
+                      问题、候选工具说明和已执行的结果片段会发给所选模型。搜索和逐页读取各占一步，达到上限后按已有内容回答。
+                    </p>
+                  </>
+                )}
+            </>
+          )}
+        </Menu>
+      )}
       <Menu
         icon={local ? ScanText : Sparkles}
         title="选择模型"
@@ -761,6 +806,7 @@ export function RoutingHint() {
   return (
     <span>
       {prefix} → {hosts.join("、")}
+      {options.agent_mode && ` · 逐步确认，最多 ${options.agent_steps} 步`}
       {options.auto_route && " · 自动选择一个模型"}
       {options.include_global && preferences.traits.some((t) => t.enabled) && " · 通用特征"}
       {options.remember && " · 自动保存问答"}

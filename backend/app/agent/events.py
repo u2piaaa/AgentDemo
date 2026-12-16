@@ -36,6 +36,7 @@ def done_event(conversation_id: UUID, state: AgentExecutionState, route) -> dict
             "tool_calls": state.tool_calls,
             "trace_id": state.trace_id,
             "model_route": asdict(route),
+            **({"agent_run": state.agent_run} if state.agent_run else {}),
             **({"workspace": state.workspace, "answers": state.answers} if state.workspace else {}),
         },
     )

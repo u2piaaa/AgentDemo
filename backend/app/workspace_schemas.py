@@ -221,6 +221,8 @@ class WorkspaceOptions(StrictInput):
     auto_route: bool = False
     effort: Literal["low", "medium", "high"] | None = None
     tools_enabled: bool | None = None
+    agent_mode: bool = False
+    agent_steps: int = Field(default=4, ge=1, le=12)
     summaries_enabled: bool = True
     recall_earlier: bool = False
     semantic: bool = False
@@ -228,6 +230,11 @@ class WorkspaceOptions(StrictInput):
 
     @model_validator(mode="after")
     def compatible(self):
+        if self.agent_mode and (
+            self.scope.mode == "none" or self.tools_enabled is not True
+            or "local" in self.model_ids or len(self.model_ids) > 1 or self.auto_route
+        ):
+            raise ValueError("分步执行需要选择单个对话模型、允许使用工具和有效的记忆范围")
         if self.scope.mode != "conversation":
             self.recall_earlier = False
         if self.scope.mode == "none" or "local" in self.model_ids:

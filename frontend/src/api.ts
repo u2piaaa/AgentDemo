@@ -1,3 +1,4 @@
+import { normalizeRun } from "./features/runtime/runtimeTrace";
 import type {
   AuthResponse,
   Conversation,
@@ -560,6 +561,8 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
   if (eventName === "status" && isRecord(data) && typeof data.label === "string") {
     return [{ event: "status", data: {
       label: data.label,
+      server: stringOrUndefined(data.server),
+      ...(typeof data.step === "number" && typeof data.limit === "number" ? {step: data.step, limit: data.limit} : {}),
       model: stringOrUndefined(data.model),
       ...(data.label === "comparing" ? {comparison:parseComparison(data.comparison)} : {}),
       ...(typeof data.conversation_id === "string" ? {conversation_id: data.conversation_id} : {})
@@ -573,6 +576,8 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
       {
         event: "plan",
         data: {
+          agent_run: normalizeRun(data.agent_run),
+          stop_code: stringOrUndefined(data.stop_code),
           no_tool: Boolean(data.no_tool),
           tool_name: stringOrNull(data.tool_name),
           provider: stringOrUndefined(data.provider),
@@ -607,6 +612,7 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
       {
         event: "done",
         data: {
+          agent_run: normalizeRun(data.agent_run),
           conversation_id: data.conversation_id,
           citations: Array.isArray(data.citations) ? data.citations : [],
           tool_calls: Array.isArray(data.tool_calls) ? data.tool_calls : undefined,

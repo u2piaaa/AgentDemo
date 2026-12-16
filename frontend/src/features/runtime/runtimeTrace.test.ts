@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   appendTraceStatus,
+  conversationTools,
+  runtimeStatusLabel,
   compactToolSummary,
   hasPendingConfirmation,
   mergeToolResult,
@@ -113,5 +115,41 @@ describe("runtime trace helpers", () => {
     message.metadata.tool_calls[0].approval_expires_at = "2000-01-01T00:00:00Z";
     expect(hasPendingConfirmation(traceFromMessage(message) ?? undefined)).toBe(false);
     expect(traceFromMessage(message)?.toolCalls[0].error).toContain("expired");
+  });
+});
+
+describe("agent history and progress", () => {
+  const run = {id:"task", step:2, completed:1, limit:4, stage:"approval"};
+  const make = (status: string) => ({
+    role: "assistant" as const, content: "", id:"a",
+    metadata: { agent_run:run, tool_calls:[{tool_name:"review", approval_id:"a", approval_status:status,
+      result:{status:"failed", approval_required:true}}]},
+  });
+  const final = {
+    role:"assistant" as const, content:"Done", id:"b",
+    metadata:{tool_calls:[
+      {tool_name:"review", confirmed_approval_id:"a", result:{status:"success",trace_id:"first"}},
+      {tool_name:"review", confirmed_approval_id:"b", result:{status:"success",trace_id:"second"}},
+    ]},
+  };
+
+  it("recognizes typed approval without relying on English error text", () => {
+    const trace = traceFromMessage(make("pending"))!;
+    expect(trace.run).toEqual({...run,stop_code:null});
+    expect(hasPendingConfirmation(trace)).toBe(true);
+    expect(runtimeStatusLabel("selecting_tool", undefined, run)).toContain("2/4");
+    expect(runtimeStatusLabel("discovering_tools", undefined, {server:"docs"})).toContain("docs");
+  });
+
+  it("hides only matched receipts, without double-counting actual completed calls", () => {
+    const pending = make("pending");
+    for (const status of ["pending", "cancelled", "expired", "interrupted"]) {
+      expect(conversationTools([], [make(status),final], {}, {}).receipts.size).toBe(0);
+    }
+    expect(conversationTools([], [make("completed")], {}, {}).receipts.size).toBe(0);
+    expect(conversationTools([], [pending, final], {}, {a:"confirmed"}).receipts.has("a")).toBe(true);
+    const { history, receipts } = conversationTools([make("completed")], [final,final], {}, {});
+    expect([...receipts]).toEqual(["a"]);
+    expect(history.map(t=>t.trace_id)).toEqual(["first","second"]);
   });
 });

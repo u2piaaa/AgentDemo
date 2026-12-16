@@ -12,7 +12,7 @@ from app.mcp.registry import UnifiedToolRegistry
 from app.models.conversation import Conversation, MemorySummary, Message
 from app.models.tool import ToolCall
 from app.schemas import AgentExecutionState, AgentToolPlan, ChatRequest, ToolConfirmationRequest
-from app.services.model_gateway import ModelRoute, StructuredToolPlan
+from app.services.model_gateway import ModelRoute
 from app.services.plugin_registry import (
     TOOL_PROVIDER_MCP_SERVER,
     PluginManifest,
@@ -101,22 +101,6 @@ class FakeGateway:
 
     def route(self, task_type: str, prompt: str) -> ModelRoute:
         return ModelRoute(model_name="fake-chat", provider="fake", reason=f"fake_{task_type}")
-
-    def plan_tool_call(self, prompt: str, candidates: list[dict]) -> StructuredToolPlan:
-        lowered = prompt.lower()
-        for tool in candidates:
-            names = [
-                str(tool.get("name") or "").lower(),
-                str(tool.get("provider_tool_id") or "").lower(),
-            ]
-            if any(name and name in lowered for name in names):
-                return StructuredToolPlan(
-                    no_tool=False,
-                    tool_name=str(tool["name"]),
-                    arguments={},
-                    reason="fake mcp plan",
-                )
-        return StructuredToolPlan(no_tool=True, reason="fake no tool")
 
     async def normalize_web_search_query(self, message: str) -> str:
         self.normalize_calls.append(message)

@@ -182,6 +182,7 @@ def model_catalog(settings: Settings) -> dict:
             "rewrite": settings.web_search_rewrite_query, "fetch": settings.web_search_fetch_results,
         },
         "mcp_client": settings.mcp_client_active,
+        "agent_max_steps": settings.agent_max_steps,
         "models": [
             {**route.describe(), "group": route.group,
              "protocol": route.settings.llm_options.protocol if route.key != "local" else "extractive"}
@@ -477,6 +478,8 @@ async def task_workspace(
         options = WorkspaceOptions.model_validate(conversation.last_workspace)
     if not options:
         return None
+    if options.agent_mode:
+        raise HTTPException(422, "分步执行需要逐次核对操作，请在对话中使用或切回普通模式。")
     turn = await resolve_turn(session, user_id, settings, options, prompt=prompt)
     if conversation:
         await bind_scope(session, conversation, turn, background=True)

@@ -15,6 +15,9 @@ import httpx
 from app.core.config import Settings, get_settings
 from app.core.outbound import credential_headers, request_url
 from app.services.chat_protocols import ModelResponseError, TextStream, chat_request, completion_delta
+from app.services.tool_protocols import (
+    Function, StructuredToolPlan, decision_request, read_decision,
+)
 
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
@@ -26,14 +29,6 @@ class ModelRoute:
     model_name: str
     provider: str
     reason: str
-
-
-@dataclass(frozen=True)
-class StructuredToolPlan:
-    no_tool: bool
-    tool_name: str | None = None
-    arguments: dict[str, Any] | None = None
-    reason: str = ""
 
 
 class ModelGateway:
@@ -52,25 +47,20 @@ class ModelGateway:
             reason=f"agent_{task_type}_chat",
         )
 
-    def plan_tool_call(
-        self,
-        prompt: str,
-        candidates: list[dict[str, Any]],
+    async def decide_tool(
+        self, messages: list[dict[str, str]], tools: list[Function]
     ) -> StructuredToolPlan:
-        lowered = prompt.lower()
-        for tool in candidates:
-            names = [
-                str(tool.get("name") or "").lower(),
-                str(tool.get("provider_tool_id") or "").lower(),
-            ]
-            if any(name and name in lowered for name in names):
-                return StructuredToolPlan(
-                    no_tool=False,
-                    tool_name=str(tool["name"]),
-                    arguments={},
-                    reason="The user explicitly referenced an available tool.",
+        """One private planning turn. Only the structured result can leave the gateway."""
+        if not tools:
+            return StructuredToolPlan(no_tool=True)
+        request = decision_request(self.settings, self.settings.llm_chat_model, messages, tools)
+        limit = min(self.settings.agent_planner_timeout_seconds, self.settings.llm_request_timeout_seconds)
+        async with asyncio.timeout(limit):
+            async with self._client(local=self.settings.primary.loopback) as client:
+                result = await self._post_json(
+                    client, request.url, request.body, request.headers, max_bytes=512 * 1024,
                 )
-        return StructuredToolPlan(no_tool=True, reason="No tool is needed for this message.")
+        return read_decision(self.settings.llm_options.protocol, result, {t.name for t in tools})
 
     async def normalize_web_search_query(self, message: str) -> str:
         prompt = (
@@ -209,7 +199,8 @@ class ModelGateway:
         return max(0.0, min(delay, self.settings.llm_retry_max_seconds))
 
     async def _post_json(
-        self, client: httpx.AsyncClient, url: str, payload: dict, headers: dict[str, str]
+        self, client: httpx.AsyncClient, url: str, payload: dict, headers: dict[str, str],
+        *, max_bytes: int = 32 * 1024 * 1024,
     ) -> dict[str, Any]:
         for attempt in range(self.settings.llm_max_retries + 1):
             try:
@@ -220,8 +211,8 @@ class ModelGateway:
                     response.raise_for_status()
                     raw = bytearray()
                     async for part in response.aiter_bytes():
-                        if len(raw) + len(part) > 32 * 1024 * 1024:
-                            raise ModelResponseError("Embedding response exceeds the size limit")
+                        if len(raw) + len(part) > max_bytes:
+                            raise ModelResponseError("Model response exceeds the size limit")
                         raw.extend(part)
                     return self._parse_object(raw)
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:

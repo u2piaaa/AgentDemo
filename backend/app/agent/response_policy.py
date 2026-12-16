@@ -156,17 +156,14 @@ class AgentResponsePolicy:
 
     def _tool_availability_answer(self, message: str) -> str | None:
         lowered = message.lower()
+        if not self._requests_tool_inventory(lowered):
+            return None
         tools = self._available_tools()
         if not tools:
-            if self._requests_tool_inventory(lowered):
-                return "当前没有已加载的运行时工具。"
-            return None
+            return "当前没有已加载的运行时工具。"
 
-        matching_tools = [tool for tool in tools if self._tool_matches_message(tool, lowered)]
-        if matching_tools:
-            if not self._requests_tool_inventory(lowered):
-                return None
-            tool = matching_tools[0]
+        tool = next((tool for tool in tools if self._tool_matches_message(tool, lowered)), None)
+        if tool:
             answer = f"有，我已经加载了 `{tool.manifest.name}` 工具。用途：{tool.manifest.description}"
             if tool.manifest.name == WEB_SEARCH_TOOL_NAME:
                 answer += (
@@ -175,10 +172,9 @@ class AgentResponsePolicy:
                 )
             return answer
 
-        if self._requests_tool_inventory(lowered):
-            names = ", ".join(f"`{tool.manifest.name}`" for tool in tools)
-            return f"当前已加载的工具有：{names}。"
-        return None
+        names = ", ".join(f"`{tool.manifest.name}`" for tool in tools[:24])
+        suffix = f" 共 {len(tools)} 项，可在运行详情中搜索完整目录。" if len(tools) > 24 else ""
+        return f"当前已加载的工具有：{names}。{suffix}"
 
     def _tool_failure_answer(self, state: AgentExecutionState) -> str | None:
         if not state.tool_calls:

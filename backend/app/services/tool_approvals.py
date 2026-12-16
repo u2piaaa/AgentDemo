@@ -45,6 +45,7 @@ class ToolApprovalStore:
                 "tool_calls": deepcopy(state.tool_calls), "trace_id": state.trace_id,
                 "model_route": asdict(route), "citations": state.citations,
                 **({"workspace": deepcopy(state.workspace)} if state.workspace else {}),
+                **({"agent_run": deepcopy(state.agent_run)} if state.agent_run else {}),
                 "continuation": {
                     "dispatch_signature": signature,
                     "step_limit": step_limit,
@@ -112,7 +113,9 @@ class ToolApprovalStore:
         if self.registry is not None:
             expected = continuation.get("dispatch_signature")
             server = (message.metadata_.get("tool_calls") or [{}])[-1].get("server_name")
-            if expected and server and hasattr(self.registry, "ensure_server"):
+            # Reference-only servers do not have to implement tools/list.
+            if (expected and server and approval["tool_name"].startswith("mcp.")
+                    and hasattr(self.registry, "ensure_server")):
                 if not await self.registry.ensure_server(server):
                     raise HTTPException(409, "工具目录尚未就绪，请刷新对应服务后重试。")
             current = tool_signature(self.registry.get(approval["tool_name"]))

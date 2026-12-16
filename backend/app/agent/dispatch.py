@@ -61,8 +61,10 @@ class ToolDispatcher:
             "tool_name": plan.tool_name, "provider": plan.provider,
             "provider_tool_id": plan.provider_tool_id, "server_name": plan.server_name,
             "arguments": plan.arguments, "reason": plan.reason,
+            **({"step": state.agent_run["step"], "source": plan.source} if state.agent_run else {}),
             "requires_confirmation": plan.requires_confirmation,
             **({"search_enrichment": True} if target else {}),
+            **({"confirmed_approval_id": str(state.approval_id)} if confirmed else {}),
         }
         emit_event("tool_call", {**call, "trace_id": state.trace_id})
         result = await self.run(state, confirmed=confirmed)
@@ -120,11 +122,11 @@ class ToolDispatcher:
         if not tool or not tool.manifest.enabled or not self.runtime.settings.web_search_fetch_results:
             return None
         return AgentToolPlan(
-            no_tool=False, tool_name=tool.manifest.name, provider=tool.provider,
+            no_tool=False, source="page", tool_name=tool.manifest.name, provider=tool.provider,
             provider_tool_id=tool.provider_tool_id, server_name=tool.server_name,
-            arguments={"url": target["url"], "max_length": self.runtime._fetch_max_length()},
+            arguments={"url": target["url"], "max_length": self.runtime.routes._fetch_max_length()},
             reason="Fetch this search result page to supplement the saved search snippets.",
-            requires_confirmation=tool.manifest.requires_confirmation,
+            requires_confirmation=self.runtime.agent_mode or tool.manifest.requires_confirmation,
         )
 
     def _finish_pages(self, state: AgentExecutionState):

@@ -4,6 +4,8 @@ import type { LocalIdentity } from "./useLocalAccount";
 import { FolderTracker } from "./folderTracker";
 import type { Conversation } from "../../types";
 import {
+  agentLimit,
+  normalizeAgent,
   errorText,
   freshOptions,
   type Catalog,
@@ -50,7 +52,8 @@ export function useWorkspaceState(userId?: string) {
   const [presets, setPresets] = useState<Preset[]>([]);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [preferences, setPreferences] = useState<Preferences>({ revision: 0, traits: [], defaults: null });
-  const [chosen, setOptions] = useState<Options | null>(null);
+  const [chosen, choose] = useState<Options | null>(null);
+  const setOptions = useCallback((next: Options | null) => choose(next && normalizeAgent(next)), []);
   const options = chosen ?? preferences.defaults ?? freshOptions();
   const [loadError, setLoadError] = useState("");
   const refresh = useCallback(() => setRevision((n) => n + 1), []);
@@ -130,8 +133,10 @@ export function useWorkspaceState(userId?: string) {
     window.addEventListener("keydown", keyboard);
     return () => window.removeEventListener("keydown", keyboard);
   }, [sheet, userId]);
-  const effective =
-    !options.model_ids.length && catalog ? { ...options, model_ids: [catalog.default_id] } : options;
+  const effective = normalizeAgent(
+    !options.model_ids.length && catalog ? { ...options, model_ids: [catalog.default_id] } : options,
+    agentLimit(catalog),
+  );
   const modelIds = effective.model_ids;
   const params = new URLSearchParams({ edition: effective.scope.edition });
   effective.scope.item_ids?.forEach((id) => params.append("ids", id));

@@ -221,3 +221,15 @@
 .model-setup { border-top: 1px solid var(--line); margin-top: 6px; padding: 10px 0 4px; }
 .model-setup .control-hint { margin-bottom: 4px; }
 .model-setup .web-entry { padding: 4px 10px; min-height: 36px; font-size: 13px; color: var(--primary); }
+
+.agent-step-limit { margin: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 14px; }
+.agent-step-limit select { padding: 6px 10px; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 8px; min-height: 38px; }
+.chat-control.agent-control.active { background: var(--primary-soft); color: var(--primary-strong); }
+@media (max-width: 900px) {
+  .chat-control.agent-control { flex: none; }
+  .chat-control.agent-control span, .chat-control.agent-control svg:last-child { display: none; }
+}
+@media (max-width: 420px) {
+  .chat-control.agent-control, .chat-control.persona-control { padding-inline: 6px; min-width: 32px; }
+  .chat-control.scope-control { min-width: 0; }
+}

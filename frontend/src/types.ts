@@ -190,7 +190,18 @@ export type TaskScheduleCreateInput = {
   max_attempts: number;
 };
 
+export type AgentRun = {
+  id: string;
+  step: number;
+  limit: number;
+  completed: number;
+  stage: "approval" | "executing" | "finished";
+  stop_code?: string | null;
+};
+
 export type AgentPlanData = {
+  agent_run?: AgentRun;
+  stop_code?: string | null;
   no_tool: boolean;
   tool_name: string | null;
   provider?: string;
@@ -202,6 +213,9 @@ export type AgentPlanData = {
 };
 
 export type ToolCallData = {
+  confirmed_approval_id?: string;
+  step?: number;
+  source?: string;
   tool_name: string;
   provider?: string;
   provider_tool_id?: string | null;
@@ -213,6 +227,7 @@ export type ToolCallData = {
 };
 
 export type ToolResultData = {
+  approval_required?: boolean;
   tool_name: string;
   provider?: string;
   provider_tool_id?: string | null;
@@ -226,7 +241,7 @@ export type ToolResultData = {
 };
 
 export type StreamEvent =
-  | { event: "status"; data: { label: string; model?: string; conversation_id?: string; comparison?:Comparison } }
+  | { event: "status"; data: { label: string; model?: string; conversation_id?: string; comparison?:Comparison; step?: number; limit?: number; server?: string } }
   | { event: "token"; data: { text: string } }
   | { event: "plan"; data: AgentPlanData }
   | { event: "tool_call"; data: ToolCallData }
@@ -238,6 +253,7 @@ export type StreamEvent =
         conversation_id: string;
         citations: Citation[];
         tool_calls?: unknown[];
+        agent_run?: AgentRun;
         mcp_resources?: McpResource[];
         mcp_prompts?: McpPrompt[];
         trace_id?: string;
