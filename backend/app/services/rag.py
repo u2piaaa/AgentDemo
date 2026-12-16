@@ -361,7 +361,7 @@ class RagService:
             select(KnowledgeChunk, KnowledgeDocument, distance)
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
             .where(KnowledgeChunk.local_embedding.is_not(None))
-            .order_by(distance, *self._retrieval_order(conversation_id), KnowledgeChunk.id)
+            .order_by(distance, *self._retrieval_order(conversation_id))
             .limit(limit)
         )
         rows = (await self.session.execute(self._scope_statement(statement, conversation_id, True))).all()
@@ -444,7 +444,7 @@ class RagService:
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
             .where(KnowledgeChunk.embedding.is_not(None))
             .where(distance <= 1 - MIN_VECTOR_SCORE)
-            .order_by(distance, *self._retrieval_order(conversation_id), KnowledgeChunk.id)
+            .order_by(distance, *self._retrieval_order(conversation_id))
             .limit(limit)
         )
         # Equal dimensions do not imply compatible vector spaces. Earlier versions
@@ -511,7 +511,7 @@ class RagService:
             select(KnowledgeChunk, KnowledgeDocument)
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
             .where(or_(*matches, *context_matches))
-            .order_by(*balance, rank.desc(), *self._retrieval_order(conversation_id), KnowledgeChunk.id)
+            .order_by(*balance, rank.desc(), *self._retrieval_order(conversation_id))
             .limit(limit)
         )
         statement = self._scope_statement(statement, conversation_id, include_global)
@@ -526,7 +526,8 @@ class RagService:
             if score:
                 scoped_priority = self._document_scope_priority(document, conversation_id)
                 scored.append((scoped_priority, score, chunk, document))
-        scored.sort(key=lambda item: (-item[1], item[0], str(item[2].id)))
+        # Preserve the database's reproducible order inside each score/scope tie.
+        scored.sort(key=lambda item: (-item[1], item[0]))
         return [
             self._citation(
                 chunk,
@@ -642,12 +643,20 @@ class RagService:
             )
         )
 
-    def _retrieval_order(self, conversation_id: UUID | None, *score_order):
-        if conversation_id is None:
-            return score_order
-        return (
+    def _retrieval_order(self, conversation_id: UUID | None):
+        # Break ties *before* the candidate LIMIT. Random chunk UUIDs otherwise
+        # give an identical library a different shortlist after reindexing.
+        scope = () if conversation_id is None else (
             case((KnowledgeDocument.conversation_id == conversation_id, 0), else_=1),
-            *score_order,
+        )
+        return (
+            *scope,
+            func.coalesce(
+                KnowledgeDocument.metadata_["content_sha256"].astext,
+                func.md5(KnowledgeChunk.content),
+            ),
+            KnowledgeChunk.chunk_index, KnowledgeDocument.title,
+            KnowledgeDocument.source_uri, KnowledgeChunk.id,
         )
 
     def _document_scope_priority(
@@ -780,7 +789,8 @@ class RagService:
             key=lambda key: (
                 -scores[key],
                 (merged[key].evidence or {}).get("keyword_rank", MAX_CANDIDATES + 1),
-                key,
+                # Python's stable sort keeps the preceding channel's order.
+                # A random document ID is not a signal of relevance.
             ),
         )
         return [merged[key] for key in ordered[:limit]]

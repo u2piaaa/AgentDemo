@@ -94,4 +94,6 @@ async def test_public_chinese_passage_retrieval(ws):
     )
     for key, measured in ranks.items():
         print(key, "MRR@3", round(sum(1 / x for x in measured if x) / len(timings), 4))
+    # Compare per-question ranks across independent, randomly keyed imports.
+    print("Rank fingerprint", sha256(json.dumps(ranks, sort_keys=True).encode()).hexdigest())
     assert ranks["supported"].count(1) > ranks["lexical"].count(1)

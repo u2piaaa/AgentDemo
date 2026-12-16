@@ -224,3 +224,26 @@ async def test_retrieval_prefix_only_breaks_accepted_ties_in_the_same_scope(ws, 
         calls.clear()
         assert not await rag.search("查找 XR-7301")
         assert len(calls) == 1
+
+
+async def test_equal_score_shortlist_is_repeatable_across_fresh_imports(ws, monkeypatch):
+    """Ties crossing SQL LIMIT and RRF must not use freshly generated IDs as relevance."""
+    from app.schemas import KnowledgeDocumentCreate
+
+    monkeypatch.setattr(local_encoder, "encode", fake_vectors)
+    contents = [f"工作记录 项目 N{i:02d}" for i in range(24)]
+
+    async def import_and_search(items):
+        async with ws.sessions() as db:
+            rag = RagService(db, ws.owner, scope=MemoryScope(mode="universal"), offline=True)
+            for content in items:
+                await rag.index_text(KnowledgeDocumentCreate(title="周会", content=content), commit=False)
+            await db.flush()
+            lexical = await rag._search_by_keywords("工作记录", None, 9)
+            dense = await rag._search_by_local_vector("工作记录", None, 9)
+            combined = rag._fuse([], lexical, 4, dense)
+            await db.rollback()
+            assert len(lexical) == len(dense) == 9 and len(combined) == 4
+            return [[row.content for row in group] for group in (lexical, dense, combined)]
+
+    assert await import_and_search(contents) == await import_and_search(reversed(contents))
