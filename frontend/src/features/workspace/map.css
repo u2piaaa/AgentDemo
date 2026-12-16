@@ -19,6 +19,7 @@
 .map-meta,
 .map-modes,
 .map-footer,
+.map-pages,
 .map-zoom,
 .map-legend,
 .map-legend > span,
@@ -50,6 +51,7 @@
   border-radius: 12px;
 }
 .map-modes button,
+.map-pages button,
 .map-zoom button {
   display: inline-flex;
   gap: 6px;
@@ -263,11 +265,13 @@
 .map-legend .inferred {
   border-top: 2px dashed var(--primary);
 }
+.map-pages,
 .map-zoom {
   margin-left: auto;
   gap: 1px;
   font-variant-numeric: tabular-nums;
 }
+.map-pages button,
 .map-zoom button {
   padding: 0;
   min-width: 36px;
@@ -276,6 +280,7 @@
   min-width: 43px;
   text-align: center;
 }
+.map-pages button:hover:not(:disabled),
 .map-zoom button:hover:not(:disabled),
 .map-modes button:hover {
   background: var(--surface-muted);
@@ -457,6 +462,7 @@
     font-size: 12px;
     gap: 8px;
   }
+  .map-pages,
   .map-zoom {
     margin-inline: auto;
   }

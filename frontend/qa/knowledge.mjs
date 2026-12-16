@@ -23,6 +23,7 @@ export async function knowledge(page, { view, scan, picture }) {
     await page.evaluate(() => document.fonts.ready);
   };
   const snapshot = async (name) => {
+    await q(".work-toast").waitFor({ state: "hidden" });
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
     await picture(page, name);
   };
@@ -89,6 +90,20 @@ export async function knowledge(page, { view, scan, picture }) {
   assert.doesNotMatch(await q(".map-explorer").innerText(), /语义模型不可用/);
   await scan(page, "Knowledge network");
   await snapshot("knowledge-graph");
+  const pager = label("图中来源翻页");
+  assert.match(await pager.innerText(), /1 \/ 2/);
+  const visibleSources = () =>
+    q(".map-dot[data-dot^='s-']").evaluateAll((items) => items.map((i) => i.dataset.dot));
+  const originals = await visibleSources();
+  assert.equal(originals.length, 9);
+  await b("下一组来源").click();
+  assert.match(await pager.innerText(), /2 \/ 2/);
+  const rest = await visibleSources();
+  assert.equal(rest.length, 3);
+  assert.equal(new Set([...originals, ...rest]).size, 12);
+  assert.ok(await b("下一组来源").isDisabled());
+  await b("上一组来源").click();
+  await person.waitFor();
   const dot = await person.boundingBox();
   const px = dot.x + dot.width / 2,
     py = dot.y + 12;

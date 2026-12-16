@@ -188,14 +188,19 @@ export function related(index: TopicIndex, key: string, showSimilar = true) {
   return [...ids].map((id) => index.bySource.get(id)).filter((s): s is MapSource => !!s);
 }
 
-export function neighbourhood(index: TopicIndex, key: string, showSimilar: boolean, compact: boolean) {
+export function neighbourhood(
+  index: TopicIndex,
+  key: string,
+  showSimilar: boolean,
+  compact: boolean,
+  page = 0,
+) {
   const points = new Map<string, MapPoint>();
   const lines: MapLine[] = [];
   const selected = index.nodes.get(key);
   const primary = sourceId(key);
-  const candidates = related(index, key, showSimilar);
+  let candidates = related(index, key, showSimilar);
   const quota = compact ? 5 : 9;
-  const actual = candidates.slice(0, quota);
   // Keep small projects visible in the overview even when the newest ten
   // sources all came from a single space.
   if (!key && candidates.length > quota) {
@@ -203,8 +208,15 @@ export function neighbourhood(index: TopicIndex, key: string, showSimilar: boole
       .filter((n) => n.kind === "space" || n.kind === "project")
       .map((t) => index.bySource.get(t.connections.keys().next().value ?? ""))
       .filter((s): s is MapSource => !!s);
-    actual.splice(0, actual.length, ...[...new Set([...representatives, ...actual])].slice(0, quota));
+    candidates = [...new Set([...representatives, ...candidates])];
   }
+  // The selected source remains on each page. The other sources only appear once.
+  const pinned = primary ? 1 : 0;
+  const capacity = quota - pinned;
+  const pages = Math.max(1, Math.ceil((candidates.length - pinned) / capacity));
+  const current = Math.max(0, Math.min(page, pages - 1));
+  const offset = pinned + current * capacity;
+  const actual = [...candidates.slice(0, pinned), ...candidates.slice(offset, offset + capacity)];
   function add(t: Topic) {
     points.set(t.id, {
       id: t.id,
@@ -250,5 +262,10 @@ export function neighbourhood(index: TopicIndex, key: string, showSimilar: boole
       if (points.has(from) && points.has(to))
         lines.push({ from, to, label: `语义相似 ${Math.round(edge.score * 100)}%`, inferred: true });
     }
-  return { points: [...points.values()], lines, shown: actual.length };
+  return {
+    points: [...points.values()],
+    lines,
+    shown: actual.length,
+    paging: { current, pages, total: candidates.length },
+  };
 }

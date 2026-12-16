@@ -3,6 +3,8 @@ import {
   Bookmark,
   BrainCircuit,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Coins,
   FileText,
   Folder,
@@ -48,12 +50,14 @@ export function MapCanvas({ index, focus, choose, view, similar, path }: Props) 
   const graph = view === "graph";
   const stage = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const [page, setPage] = useState(0);
   const [lens, setLens] = useState(initial);
   const [positions, position] = useState<Record<string, Point>>({});
   const [hover, highlight] = useState("");
   const pointer = useRef<{ id: number; start: Point; base: Point; dot: string } | null>(null);
   const dragged = useRef(false);
   const { width, height } = size;
+  const compact = width < 620;
 
   useEffect(() => {
     if (!stage.current || typeof ResizeObserver === "undefined") return;
@@ -65,19 +69,23 @@ export function MapCanvas({ index, focus, choose, view, similar, path }: Props) 
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    setPage(0);
+  }, [index, compact, graph, focus, similar, path]);
+  useEffect(() => {
     setLens(initial);
     position({});
     highlight("");
-  }, [index, width, height, graph, graph ? focus : "", similar, path]);
+  }, [index, width, height, graph, graph ? focus : "", similar, path, page]);
 
   const cloud = useMemo(
     () => (!graph && width && height ? cloudLayout(index.all, width, height) : []),
     [graph, index, width, height],
   );
   const model = useMemo(
-    () => path ?? neighbourhood(index, focus, similar, width < 620),
-    [index, focus, similar, width, path],
+    () => path ?? neighbourhood(index, focus, similar, compact, page),
+    [index, focus, similar, compact, path, page],
   );
+  const paging = graph && "paging" in model ? model.paging : null;
   const layout = useMemo(
     () => (graph && width && height ? graphLayout(model.points, model.lines, width, height, !!path) : []),
     [graph, model, width, height, path],
@@ -262,12 +270,39 @@ export function MapCanvas({ index, focus, choose, view, similar, path }: Props) 
                   语义推测
                 </span>
               )}
-              <span>{model.shown} 个来源</span>
+              <span>
+                图中 {model.shown}{paging && paging.total > model.shown ? ` / ${paging.total}` : ""} 个来源
+              </span>
             </>
           ) : (
             <span>字号综合来源数量与主题关联度</span>
           )}
         </span>
+        {paging && paging.pages > 1 && (
+          <div className="map-pages" role="group" aria-label="图中来源翻页">
+            <button
+              type="button"
+              aria-label="上一组来源"
+              title="上一组来源"
+              disabled={paging.current === 0}
+              onClick={() => setPage(paging.current - 1)}
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <span aria-live="polite">
+              第 {paging.current + 1} / {paging.pages} 页
+            </span>
+            <button
+              type="button"
+              aria-label="下一组来源"
+              title="下一组来源"
+              disabled={paging.current + 1 === paging.pages}
+              onClick={() => setPage(paging.current + 1)}
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
         <div className="map-zoom">
           <button
             type="button"

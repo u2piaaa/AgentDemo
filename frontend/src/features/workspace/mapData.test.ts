@@ -101,6 +101,26 @@ it("keeps one project from monopolizing the overview and still exposes the entir
   expect(view.points.some((p) => p.id === sourcePoint("old"))).toBe(true);
   expect(related(index, "p-青岚")).toHaveLength(20);
   expect(index.all[0].label).toBe("青岚");
+  expect(view.paging).toEqual({ current: 0, pages: 5, total: 21 });
+  const ids = Array.from({ length: view.paging.pages }, (_, page) =>
+    neighbourhood(index, "", true, true, page).points.filter((p) => p.kind === "memory").map((p) => p.id),
+  ).flat();
+  expect(ids).toHaveLength(21);
+  expect(new Set(ids)).toEqual(new Set([...index.bySource.keys()].map(sourcePoint)));
+});
+
+it("retains the selected source while paging through all related sources", () => {
+  const index = map(Array.from({ length: 10 }, (_, i) => source(String(i), "上线", link("改期", "tag"))));
+  const primary = sourcePoint("3");
+  const ids = [0, 1, 2].flatMap((page) => {
+    const model = neighbourhood(index, primary, true, true, page);
+    expect(model.paging).toEqual({ current: page, pages: 3, total: 10 });
+    expect(model.points[0].id).toBe(primary);
+    return model.points.filter((p) => p.kind === "memory" && p.id !== primary).map((p) => p.id);
+  });
+  expect(ids).toHaveLength(9);
+  expect(new Set(ids).size).toBe(9);
+  expect(neighbourhood(index, "t-改期", true, true, 90).paging.current).toBe(1);
 });
 
 function disjoint(boxes: Box[], width: number, height: number) {
