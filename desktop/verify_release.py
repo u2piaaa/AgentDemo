@@ -69,10 +69,10 @@ def install(setup, directory, listening, *args, expected=0, hold_executable=Fals
 
 
 @contextmanager
-def serve(directory, first=False):
+def serve(directory, first=False, checks=CHECKS):
     app = directory / "app"
     start = time.monotonic()
-    proc = subprocess.Popen([CHECKS, "--host", app], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen([checks, "--host", app], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     stages = []
     ready = False
@@ -182,7 +182,7 @@ def test_api_probes(app):
 
 
 @contextmanager
-def test_model(app, port):
+def test_model(app, port, existing_profile=None):
     calls = []
 
     class Model(BaseHTTPRequestHandler):
@@ -221,7 +221,8 @@ def test_model(app, port):
 
     # Deliberately hold the preferred PostgreSQL port across an upgrade and restart.
     with ThreadingHTTPServer(("127.0.0.1", port), Model) as server:
-        subprocess.run([CHECKS, "--sandbox-services", app, str(port)], check=True)
+        if existing_profile is None:
+            subprocess.run([CHECKS, "--sandbox-services", app, str(port)], check=True)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -236,6 +237,9 @@ def test_model(app, port):
                 expected("/main/chat/completions", "Primary"),
                 *[expected("/main/chat/completions", "Primary")] * 2,  # proposal, then answer
             ], "Incorrect model service route, credential or call count")
+            if existing_profile:
+                path, original = existing_profile
+                require(digest(path) == original, "Opening old model settings changed the encrypted profile")
             print("PASS five independent service roles, explicit semantic index and reranking.")
         finally:
             server.shutdown()
@@ -313,26 +317,36 @@ def resume_tool(port, token, request):
     print("PASS approved plugin read after host and database restart, duplicate rejected.", flush=True)
 
 
-def test_install(setup, directory, browser=False):
+def test_install(setup, directory, browser=False, previous=None):
     root = directory / "中文 空间"
     listening = ports()
     ui, api_port = listening
     account = {"username": "desktop_" + secrets.token_hex(5), "password": secrets.token_hex(24)}
     title = "双端验证 · 月光 🌙"
-    install(setup, root, listening)
+    initial = previous or ROOT
+    first_setup = setup
+    if previous:
+        first_setup = previous / ".local/releases/AgentDemo-Setup.exe"
+        require(digest(first_setup) == first_setup.with_suffix(".exe.sha256").read_text().split()[0],
+                "Previous installer digest mismatch")
+        require(digest(first_setup) != digest(setup), "Expected a different previous installer")
+    initial_checks = initial / CHECKS.relative_to(ROOT)
+    install(first_setup, root, listening)
     app = root / "app"
     personal = root / "data/Personal/.local/postgres"
     exe = app / "AgentDemo.exe"
     original = digest(exe)
     require(not personal.exists(), "Installer shipped runtime data")
-    test_api_probes(app)
+    if not previous:
+        test_api_probes(app)
+
     def check_browser(phase):
         if browser:
             subprocess.run([
-                "node", ROOT / "frontend/qa/offline.mjs", f"http://127.0.0.1:{ui}/", phase,
+                "node", (initial if phase == "first" else ROOT) / "frontend/qa/offline.mjs", f"http://127.0.0.1:{ui}/", phase,
             ], check=True, timeout=120)
 
-    with serve(root, first=True):
+    with serve(root, first=True, checks=initial_checks):
         check_browser("first")
         attached = api(api_port, "auth/register", data=account)
         other = api(ui, "auth/login", data=account)
@@ -354,6 +368,11 @@ def test_install(setup, directory, browser=False):
     pg_port = int((personal / "desktop-port").read_text())
     require(all(inactive(p) for p in (*listening, pg_port)), "A listener outlived the host")
     identity = digest(personal / "connection.json")
+    old_profile = None
+    if previous:
+        subprocess.run([initial_checks, "--sandbox-services", app, str(pg_port)], check=True)
+        settings, = (root / "data/Profiles").glob("*/models.dat")
+        old_profile = settings, digest(settings)
     broken = directory / "incomplete.exe"
     shutil.copy2(setup, broken)
     with broken.open("r+b") as stream:
@@ -370,7 +389,10 @@ def test_install(setup, directory, browser=False):
     unexpected.unlink()
     install(setup, root, listening)
     require(digest(personal / "connection.json") == identity, "Upgrade changed data")
-    with test_model(app, pg_port):
+    if previous:
+        require(digest(exe) != original, "Upgrade did not replace the desktop program")
+        require(digest(settings) == old_profile[1], "Installer changed the encrypted profile")
+    with test_model(app, pg_port, old_profile):
         with serve(root):
             active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
             require(active != pg_port, "Managed cluster did not use a temporary port")
@@ -392,6 +414,8 @@ def test_install(setup, directory, browser=False):
             active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
             other = api(api_port, "auth/login", data=account)
             resume_tool(api_port, other["token"], pending)
+    if previous:
+        print("PASS previous release profile reused without changes, login, messages and all service routes.")
     require(inactive(active), "Temporary database listener survived shutdown")
     require(digest(personal / "connection.json") == identity, "Temporary port changed saved credentials")
     install(setup, root, listening, "--uninstall")
@@ -415,6 +439,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--setup", type=Path, default=ROOT / ".local/releases/AgentDemo-Setup.exe")
     parser.add_argument("--browser", action="store_true", help="Check offline onboarding with Chrome")
+    parser.add_argument("--previous-root", type=Path,
+                        help="Upgrade a test instance of a trusted previous checkout with its installer and checks")
     args = parser.parse_args()
     setup = args.setup.resolve()
     require(digest(setup) == setup.with_suffix(".exe.sha256").read_text().split()[0], "SHA-256 mismatch")
@@ -422,7 +448,8 @@ def main():
     local.mkdir(exist_ok=True)
     case = local / ("qa-release-" + secrets.token_hex(8))
     case.mkdir()
-    test_install(setup, case, browser=args.browser)
+    test_install(setup, case, browser=args.browser,
+                 previous=args.previous_root.resolve() if args.previous_root else None)
     if case.resolve().parent != local or not case.name.startswith("qa-release-"):
         raise RuntimeError("Unexpected check directory")
     shutil.rmtree(case)

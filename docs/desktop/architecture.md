@@ -25,14 +25,15 @@ flowchart LR
 - 客户端发起的后端通过标准输入退出。桌面端退出时关闭写端，后端等候请求收尾和调度器关闭，最后释放自己启动的独立数据库。手动服务及关联工作区数据库的生命周期仍由原维护方式管理。结束客户端前请等待重要任务完成。
 - WebView2 不接受来自页面的宿主脚本调用。只在已验证的本机页面中导航，外部 HTTP(S) 链接交给默认浏览器。页面的「打开模型设置」通过用户主动点击的同源固定片段唤起原生窗口。对话交接仅允许 `#chat/<UUID>`，过滤查询参数。浏览器在进入工作区后校验对话归属。参见 [WebView2 安全建议](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。
 - 进入同一个工作区后，客户端和浏览器通过 `GET /api/workspace/changes` 检查当前账号的变化。每个页面使用随机标记忽略自身写入。服务最多保留 256 个账号的各 64 条变更提示，不存储消息或密钥。每 6 秒和窗口重新聚焦时检查，可见且非编辑、流式处理状态下重新读取。被淘汰的游标触发重新读取。该提示适用于当前单进程部署，直接数据库修改不会触发提示。
-- 现有两个聊天流、确认、工具策略、MCP 处理和审计均沿用原实现。配置本机模型后按实际服务名称出现在模型菜单。客户端提供的配置通过启动时的子进程环境传给后端，受 Windows 当前用户保护的文件与原项目 `.env` 相互独立。
+- 对话和确认继续提供原有两个流式接口。执行图按结构复用，状态留在请求中，确认记录与待续执行的材料写入本地数据库。选择「分步」后，模型从候选工具里提出一个动作，每次都等用户核对，执行仍经过 ToolExecutor 的校验、授权与审计。[运行时记录](../agent/modernization.md)列出搜索、读取、工具发现和中断恢复的具体行为。
 
-## 1.3 模型配置边界
+## 2.0 服务配置边界
 
 - Windows 独立安装启动后端前会过滤父进程的服务凭据。工作区私有文件可作为继承配置。`ModelProfile` 用当前用户 DPAPI 保护 `models.dat`，按工作区分隔。旧版单项在内存映射为主对话或本机模型，用户保存时才升级成多项。停用和继承含义见[配置与迁移](model-services.md)。
 - 本机网页从 `POST /api/auth/local/model-settings` 发起打开请求。复用本机来源、同一 Windows 用户、工作区绑定和当前会话检查。仅接受空对象，后端通过已有父进程输出通道报告固定信号 `OPEN_MODELS`。该信号只能显示原生对话框。独立 FastAPI 不注册此路由，网页无地址和密钥写入接口。
-- `ModelProbe` 仅在点击测试后调用所选服务，拒绝重定向，限制为 20 秒与 128 KiB，错误提示不含服务响应。一次成功仅说明特定样例可用。实际对话继续走 `ModelGateway`、LangGraph 与原有 SSE 协议。连接测试不触发 Agent、MCP、搜索或工具调用。
-- 新向量索引标记保存地址和模型名的单向摘要。只有服务标识一致的向量可与新查询比较，旧索引按模型名兼容。凭据轮换不改变标识。等待确认和排队的语义检索同时固定向量与重排配置，避免任务无提示改投新服务。
+- Windows 配置通过启动时的子进程环境传给后端。主对话、第二对话、本机模型、向量化、重排、搜索、附加对话服务和远程 MCP 连接相互独立。三种对话协议的工具请求和普通对话使用各自的协议适配。端点、鉴权、停用、回退和实际可见数据详见[外部接口清单](api-review.md)。
+- `ModelProbe` 在隐藏进程中启动 `app.service_probe`，经标准输入传递选中服务的草稿，复用实际调用所用的请求和解析逻辑。Windows 最多等待 20 秒。测试拒绝重定向，前端不显示原始失败响应。搜索用固定查询，MCP 只发现工具，模型列表单独请求。不会拿用户的资料、消息或其他服务的密钥做测试。一次成功只说明特定样例可用。
+- 向量索引区分服务、模型与维度。短向量补零到 1536 维，检索时使用相同处理。服务不匹配时使用本地检索，可手动重建。旧索引仅在兼容的 1536 维配置下按模型名匹配。凭据轮换不改变索引标识。等待确认和排队的语义检索同时固定向量与重排配置，避免任务无提示改投新服务。
 
 ## 1.1 本机身份与入口保护
 
@@ -77,7 +78,7 @@ flowchart LR
 git worktree list
 git branch --show-current
 git status --short --branch
-.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.2-clean
+.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-2.0-clean
 Get-FileHash .\.local\releases\AgentDemo-Setup.exe -Algorithm SHA256
 Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```
@@ -89,6 +90,16 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存九张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
 6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
+
+### 复现跨版本安装
+
+保留一份可信的旧版检出目录。需有旧版安装程序及其摘要、对应版本编译出的 `desktop/Checks` 和前端浏览器检查依赖。在新版目录构建后，从根目录执行下列命令。传入的旧目录必须是自己验证过的源码和本机产物，检查会运行其中的程序。
+
+```powershell
+python -B desktop/verify_release.py --setup .local/releases/AgentDemo-Setup.exe --previous-root D:\AgentDemo-previous --browser
+```
+
+脚本在独立目录安装旧版，创建账号、历史和五项受 Windows 保护的模型配置。再用新包原位升级，核对旧记录、服务调用与加密文件摘要。验证全程只使用回环测试端点和临时数据库。此流程补充本版全新安装验收，不能替代正式升级前的工作区备份。
 
 ## 关联已有项目
 
