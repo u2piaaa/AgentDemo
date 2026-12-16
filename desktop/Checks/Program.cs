@@ -263,6 +263,7 @@ namespace AgentDemo.Checks
             {
                 VerifyMac();
                 CheckModels(temp);
+                ProbeChecks.Verify(Expect).GetAwaiter().GetResult();
                 Exercise(temp).GetAwaiter().GetResult();
                 Console.WriteLine($"Passed {checks} native checks.");
                 return 0;

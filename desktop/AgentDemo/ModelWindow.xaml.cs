@@ -36,6 +36,7 @@ namespace AgentDemo
                     Header = new StackPanel { Children = { label, state } }, Content = editor
                 };
                 AutomationProperties.SetName(tab, label.Text);
+                editor.Edited += () => { if (!unreadable) Warning.Text = ""; };
                 Services.Items.Add(tab);
                 editors.Add(editor);
             }

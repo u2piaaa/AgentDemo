@@ -5,15 +5,20 @@
                 Focusable="False" CanContentScroll="False">
     <StackPanel Margin="1,3,12,6">
       <Label x:Name="Heading" Target="{Binding ElementName=Mode}" FontSize="16" Padding="0,0,0,8"/>
-      <ComboBox x:Name="Mode" Padding="9,8" MinHeight="38">
-        <ComboBoxItem Content="沿用工作区配置"/>
-        <ComboBoxItem Content="自定义服务"/>
-        <ComboBoxItem Content="停用此项"/>
-      </ComboBox>
+      <DockPanel>
+        <Button x:Name="Test" Content="测试连接" DockPanel.Dock="Right" Margin="10,0,0,0" Click="TestConnection"/>
+        <ComboBox x:Name="Mode" Padding="9,8" MinHeight="38">
+          <ComboBoxItem Content="沿用工作区配置"/>
+          <ComboBoxItem Content="自定义服务"/>
+          <ComboBoxItem Content="停用此项"/>
+        </ComboBox>
+      </DockPanel>
       <Border Background="#F5F4FC" CornerRadius="8" Padding="13,9" Margin="0,12,0,0">
         <TextBlock x:Name="Hint" Foreground="#4A456D" FontSize="13"/>
       </Border>
       <StackPanel x:Name="Fields">
+        <TextBlock x:Name="CheckResult" FontSize="12" Foreground="#5E6075" LineHeight="19" Margin="0,6,0,0"
+                   AutomationProperties.LiveSetting="Polite"/>
         <Label x:Name="AddressLabel" Target="{Binding ElementName=Address}" Content="服务根地址"/>
         <TextBox x:Name="Address" MaxLength="1024" SpellCheck.IsEnabled="False"/>
         <TextBlock x:Name="AddressHint" Foreground="#5E6075" Margin="0,4,0,0" FontSize="12" LineHeight="19"/>
