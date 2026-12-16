@@ -112,5 +112,8 @@ jobs:
         run: dotnet build desktop/Checks -c Release -p:RestoreLockedMode=true
       - name: Verify native startup, navigation and process ownership
         run: ./desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe
+      - name: Exercise the native settings window with an isolated profile
+        timeout-minutes: 2
+        run: ./desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe --service-ui
       - name: Build the per-user installer
         run: dotnet build desktop/Setup -c Release -p:RestoreLockedMode=true

@@ -233,6 +233,12 @@ namespace AgentDemo.Checks
         [STAThread]
         static int Main(string[] args)
         {
+            if ((args.Length == 1 || args.Length == 2) && args[0] == "--service-ui")
+            {
+                SettingsWindowChecks.Run(Expect, args.Length == 2 ? Path.GetFullPath(args[1]) : null);
+                Console.WriteLine($"Passed {checks} native settings window checks.");
+                return 0;
+            }
             if (args.Length == 3 && args[0] == "--sandbox-probes")
             {
                 var config = Workspace.Load(Path.GetFullPath(args[1]));
