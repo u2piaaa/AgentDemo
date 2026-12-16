@@ -50,7 +50,7 @@ keyboard or assistive-technology combination.
 
 ## Toolchain and checks
 
-Use Node 24 LTS (minimum 22.12), then run from `frontend`:
+Use Node 24 LTS (24.15.0 or later in that line), then run from `frontend`:
 
 ```text
 npm ci

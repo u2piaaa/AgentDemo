@@ -161,6 +161,7 @@ Recommended coverage for each plugin:
 Existing examples:
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+# From the repository root
+Set-Location -LiteralPath .\backend
 .\.venv\Scripts\python.exe -m pytest tests/test_plugin_registry.py tests/test_tool_executor.py tests/test_read_file_plugin.py
 ```

@@ -25,7 +25,8 @@ point `TEST_DATABASE_URL` at the user's normal database. See
 [Release operations](release-operations.md) for the safe upgrade sequence.
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+# From the repository root
+Set-Location -LiteralPath .\backend
 .\.venv\Scripts\alembic.exe upgrade head
 ```
 
@@ -46,14 +47,15 @@ Minimum targeted fallback if time is tight:
 
 Expected: tests pass and the offline agent evaluation score is 100%. Live model
 tests are excluded by default; run `python -m pytest -m live` only when an
-intentional paid provider check is needed.
+explicit check against a configured model is needed. A loopback model works too.
 
 ## Frontend
 
-With Node 24 LTS (minimum 22.12), install from lockfile and build:
+With Node 24 LTS (24.15.0 or later in that line), install from lockfile and build:
 
 ```powershell
-cd D:\workplace\AgentDemo\frontend
+# From the repository root
+Set-Location -LiteralPath .\frontend
 npm ci
 npm test
 npm run build
@@ -72,7 +74,7 @@ Expected: unit tests and build pass, and the audit has no high-severity findings
 Run from repository root:
 
 ```powershell
-cd D:\workplace\AgentDemo
+# From the repository root
 git diff --check
 git status --short
 git status --ignored --short
@@ -175,6 +177,20 @@ With backend and frontend running:
       JSON export, preview, import and duplicate detection in another account.
 - [ ] Check the explicit limits and evidence in [the workspace acceptance
       record](memory-workspace/verification.md) before releasing.
+
+## Interactive tools and service settings
+
+- [ ] Test the native settings window in a temporary profile. Change a destination,
+      cancel and reopen. Check that no previous secret is shown or sent to the new service.
+- [ ] Use a two-step tool request with a real intermediate value and reload
+      before the second approval. Verify two distinct audited actions, the final
+      answer, the step limit and rejection of duplicate approvals.
+- [ ] Review original search terms, distinguish read pages from snippets,
+      stop pending page reads and inspect persisted web and document citations.
+- [ ] Check [upgrades from the previous installer](desktop/architecture.md#复现跨版本安装)
+      before deploying. Verify the packaged version independently of Git.
+- [ ] Link the process and results from the project HTML. Check the
+      [offline report](testing-strategy.md#offline-delivery-report) with synthetic data.
 
 ## Release Notes To Record
 

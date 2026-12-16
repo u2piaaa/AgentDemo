@@ -549,7 +549,8 @@ security model.
 Backend:
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+# From the repository root
+Set-Location -LiteralPath .\backend
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-fail-under=80
 .\.venv\Scripts\python.exe -m ruff check app tests scripts
@@ -565,7 +566,8 @@ Its current release gate is 100%; scenarios live in
 Frontend:
 
 ```powershell
-cd D:\workplace\AgentDemo\frontend
+# From the repository root
+Set-Location -LiteralPath .\frontend
 npm ci
 npm test
 npm run build
@@ -580,7 +582,7 @@ This requires Chrome and Node 24. See [verification](docs/memory-workspace/verif
 Lightweight documentation check:
 
 ```powershell
-cd D:\workplace\AgentDemo
+# From the repository root
 git diff --check
 ```
 
@@ -588,8 +590,9 @@ See [Testing Strategy](docs/testing-strategy.md) and
 [Final Regression Checklist](docs/final-regression-checklist.md) for the full QA
 handoff checklist.
 
-The [implementation log](docs/memory-workspace/progress.md) records the current
-sequence of changes, intermediate findings and verification.
+See the [2.0 implementation log](docs/agent/modernization.md),
+[Windows acceptance results](docs/desktop/verification.md) and the earlier
+[memory workspace log](docs/memory-workspace/progress.md).
 
 ## Known Limitations
 

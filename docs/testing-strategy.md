@@ -9,7 +9,8 @@ model checks for explicitly skipped opt-in tests.
 Run all backend tests from the backend directory:
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+# From the repository root
+Set-Location -LiteralPath .\backend
 uv sync --locked --extra dev --python 3.12
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80
@@ -66,14 +67,15 @@ Backend coverage priorities:
 Run the production build from the frontend directory:
 
 ```powershell
-cd D:\workplace\AgentDemo\frontend
+# From the repository root
+Set-Location -LiteralPath .\frontend
 npm ci
 npm test
 npm run build
 npm audit --audit-level=high
 ```
 
-Use Node 24 LTS (minimum 22.12). Vitest covers SSE parsing and premature EOF,
+Use Node 24 LTS (24.15.0 or later in that line). Vitest covers SSE parsing and premature EOF,
 persisted runtime traces, stale stream cancellation, reading position, responsive
 modal controls, Markdown safety, clipboard recovery, task helpers and schedules.
 The build runs `tsc` and `vite build`; the audit blocks high-severity dependency
@@ -82,7 +84,8 @@ findings.
 For local manual checks:
 
 ```powershell
-cd D:\workplace\AgentDemo\frontend
+# From the repository root
+Set-Location -LiteralPath .\frontend
 npm run dev
 ```
 
@@ -261,7 +264,8 @@ the composer and Runtime inspector at a mobile viewport as well.
 Before release-style verification:
 
 ```powershell
-cd D:\workplace\AgentDemo\backend
+# From the repository root
+Set-Location -LiteralPath .\backend
 .\.venv\Scripts\alembic.exe upgrade head
 .\.venv\Scripts\python.exe -m pytest
 ```
@@ -274,7 +278,7 @@ service behavior that depends on the new fields.
 For documentation-only changes, at minimum run:
 
 ```powershell
-cd D:\workplace\AgentDemo
+# From the repository root
 git diff --check
 ```
 
