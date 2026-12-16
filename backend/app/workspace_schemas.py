@@ -45,6 +45,10 @@ class StrictInput(BaseModel):
         return value
 
 
+class MapPreview(StrictInput):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1600)]
+
+
 class MemoryScope(StrictInput):
     mode: Literal["universal", "conversation", "spaces", "items", "none"] = "universal"
     space_ids: list[UUID] = Field(default_factory=list, max_length=32)

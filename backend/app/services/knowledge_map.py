@@ -20,6 +20,7 @@ from app.models import (
     Message,
     SpaceLink as Link,
 )
+from app.models.base import utc_now
 from app.services import memory_facts
 from app.services.library import require_spaces
 from app.services.memory_extract import LABELS, extract, normalize, sensitive
@@ -130,6 +131,33 @@ def semantic_edges(vectors: dict, groups: dict) -> list[dict]:
         for j in indices
         if j > i and scores[i, j] >= 0.76 and i in neighbours[j]
     ]
+
+
+def preview_map(text: str) -> dict:
+    """Project only the supplied draft. No workspace lookup, model, or stored result."""
+    now = utc_now()
+    sources = []
+    for i, item in enumerate(extract(text)):
+        terms = attributes(item.content, category=item.category, subject=item.subject)
+        sources.append(
+            {
+                "id": f"draft-{i}",
+                "kind": "memory",
+                "title": LABELS.get(item.category, "记事"),
+                "preview": item.content,
+                "updated_at": now,
+                "links": unique_topics(terms),
+                "revision": 0,
+            }
+        )
+    return {
+        "sources": sources,
+        "counts": {"memory": len(sources), "episode": 0, "document": 0},
+        "similar": [],
+        "limited": False,
+        "window": 6,
+        "memory_enabled": True,
+    }
 
 
 async def knowledge_map(

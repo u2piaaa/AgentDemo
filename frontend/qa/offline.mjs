@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { AxeBuilder } from "@axe-core/playwright";
-import { knowledge } from "./knowledge.mjs";
+import { draftGraph, knowledge } from "./knowledge.mjs";
 
 const [origin, phase = "first"] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -92,6 +92,7 @@ async function first(page) {
   await checkSession(page);
   await scan(page, "New local workspace");
   await picture(page, "empty-home");
+  await draftGraph(page, { scan, picture });
   await b("已有账号？关联原有资料").click();
   await b("设置启动密码").waitFor();
   await picture(page, "account-settings");

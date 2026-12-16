@@ -202,3 +202,62 @@ export async function knowledge(page, { view, scan, picture }) {
     "PASS offline semantic retrieval, revisions, clickable cloud, grounded paths, original chat navigation, correction sync, forget and pause",
   );
 }
+
+// Exercise the same projection and relationship controls from an empty profile.
+export async function draftGraph(page, { scan, picture }) {
+  const q = (selector) => page.locator(selector);
+  const click = (name) => page.getByRole("button", { name, exact: true }).click();
+  const writes = [];
+  const track = (r) => {
+    if (!["GET", "HEAD"].includes(r.method())) writes.push(new URL(r.url()).pathname);
+  };
+  await click("知识图谱");
+  await q(".map-explorer .work-empty").waitFor();
+  await scan(page, "Empty knowledge map");
+  const original = page.viewportSize();
+  page.on("request", track);
+  await page.setViewportSize({ width: 1360, height: 864 });
+  await click("试画图谱");
+  const person = q(".map-dot[data-dot='t-周遥']");
+  await person.waitFor();
+  await page.mouse.move(8, 12);
+  await scan(page, "Temporary graph");
+  await picture(page, "knowledge-trial");
+  await person.click();
+  const end = page.getByLabel("选择关联终点");
+  assert.doesNotMatch(await end.innerText(), /林溪|26万元/);
+  await end.selectOption({ label: "金额 · 18万元" });
+  await q(".map-route").filter({ hasText: "周遥 → 青岚 → 18万元" }).waitFor();
+  assert.equal(await q(".map-source-list article").count(), 2);
+  assert.doesNotMatch(await q(".map-inspector").innerText(), /提问|对话原文|查看记忆/);
+  await click("编辑试画内容");
+  const field = page.getByLabel("试画内容", { exact: true });
+  await field.fill("云杉项目由程越负责，预算定为5万元。");
+  assert.equal(await q(".map-dot").count(), 0);
+  assert.equal(writes.length, 1);
+  await click("生成图谱");
+  await q(".map-dot[data-dot='t-程越']").waitFor();
+  assert.equal(await person.count(), 0);
+  await click("编辑试画内容");
+  await field.fill("如果预算是9万元呢？");
+  await click("生成图谱");
+  await q(".work-empty").filter({ hasText: "没有识别" }).waitFor();
+  await page.setViewportSize({ width: 320, height: 764 });
+  await scan(page, "Narrow preview editor");
+  await click("恢复示例");
+  await click("主题词云");
+  await q('.map-word[aria-label^="青岚，"]').click();
+  assert.equal(await q(".map-source-list article").count(), 3);
+  await scan(page, "Narrow draft cloud");
+  await click("返回我的图谱");
+  await q(".map-explorer .work-empty").waitFor();
+  assert.equal(await q(".map-dot").count(), 0);
+  page.off("request", track);
+  assert.deepEqual(writes, Array(4).fill("/api/workspace/knowledge-map/preview"));
+  await page.setViewportSize(original);
+  await click("返回对话");
+  await q("#chat-input").waitFor();
+  console.log(
+    "PASS first-use preview, custom text, unsupported question, narrow cloud and no stored records",
+  );
+}

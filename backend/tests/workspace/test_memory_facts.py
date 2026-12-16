@@ -423,3 +423,45 @@ async def test_asking_about_an_exact_graph_label_respects_scope_and_distinct_typ
         [hit] = (await send(c, prompt))["citations"]
         assert "周遥" in hit["content"]
     assert len((await send(c, "关于「青岚」，有哪些已确认的信息？"))["citations"]) == 3
+
+
+async def test_draft_graph_uses_only_supplied_text_without_storing_or_embedding(ws, monkeypatch):
+    c = ws.client
+    await send(c, "青岚项目的负责人是晏北，预算定为9万元。")
+    before = (await c.get("knowledge-map")).json()
+
+    async def forbidden(*args):
+        raise AssertionError("Draft preview must not invoke an encoder")
+
+    monkeypatch.setattr(local_encoder, "encode", forbidden)
+    url = "knowledge-map/preview"
+    content = (
+        "青岚项目的负责人是周遥，预算定为18万元，正式上线时间定在2027年6月12日。"
+        "小满项目由林溪负责，预算定为26万元。"
+    )
+    result = await c.post(url, json={"text": content})
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    graph = result.json()
+    assert graph["counts"] == {"memory": 5, "document": 0, "episode": 0}
+    assert graph["similar"] == []
+    assert "晏北" not in result.text and "9万元" not in result.text
+    edges = {(t["kind"], t["label"]) for s in graph["sources"] for t in s["links"]}
+    assert {
+        ("person", "周遥"),
+        ("person", "林溪"),
+        ("date", "2027年6月12日"),
+        ("amount", "18万元"),
+        ("amount", "26万元"),
+        ("project", "青岚"),
+        ("project", "小满"),
+    } <= edges
+    assert all(s["id"].startswith("draft-") and "message_id" not in s for s in graph["sources"])
+    for draft in ["青岚项目负责人是谁？", "如果青岚项目的预算为88万元。", content + "密码"]:
+        graph = (await c.post(url, json={"text": draft})).json()
+        assert graph["sources"] == []
+    for invalid in ["  ", "青" * 1601, "text\x00"]:
+        assert (await c.post(url, json={"text": invalid})).status_code == 422
+    assert (await c.post(url, json={"text": content, "space_id": "x"})).status_code == 422
+    assert (await c.get("knowledge-map")).json() == before
+    ws.uid = ws.other
+    assert not (await c.get("knowledge-map")).json()["sources"]

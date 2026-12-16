@@ -403,6 +403,51 @@
 .map-explorer .text-link {
   min-height: 30px;
 }
+.map-trial-hint {
+  margin-inline-start: 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.map-draft {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin-bottom: 16px;
+  background: var(--surface-soft);
+}
+.map-draft > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 13px;
+}
+.map-draft label {
+  font-weight: 600;
+  margin-right: auto;
+}
+.map-draft textarea {
+  display: block;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  width: 100%;
+  padding: 9px 12px;
+  resize: vertical;
+  min-height: 72px;
+  max-height: 50vh;
+  margin: 9px 0;
+}
+.map-draft .primary-action {
+  min-height: 36px;
+}
+.map-draft .muted {
+  font-size: 12px;
+}
 @container (max-width: 830px) {
   .map-board {
     grid-template-columns: minmax(0, 1fr);
@@ -420,6 +465,7 @@
   .map-meta {
     gap: 7px 15px;
   }
+  .map-pages button,
   .map-zoom button {
     min-width: 44px;
     min-height: 44px;
@@ -432,6 +478,20 @@
   }
 }
 @container (max-width: 535px) {
+  .map-draft {
+    padding: 11px;
+  }
+  .map-draft textarea {
+    font-size: 16px;
+    min-height: 146px;
+  }
+  .map-draft-actions .muted {
+    flex: 1 0 100%;
+  }
+  .map-draft .primary-action,
+  .map-draft .text-link {
+    min-height: 44px;
+  }
   .map-toolbar {
     gap: 8px;
   }

@@ -18,7 +18,7 @@ from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspaceP
 from app.models.base import utc_now
 from app.services import attachments, excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
-from app.services.knowledge_map import knowledge_map
+from app.services.knowledge_map import knowledge_map, preview_map
 from app.services.library import owned, workspace_write
 from app.services.rag import RagService
 from app.workspace_schemas import (
@@ -30,6 +30,7 @@ from app.workspace_schemas import (
     ItemInput,
     ItemView,
     LibraryPage,
+    MapPreview,
     MemoryScope,
     PassageSelection,
     PreferenceUpdate,
@@ -68,6 +69,12 @@ async def map_sources(
     kind: Literal["all", "document", "episode", "memory"] = "all",
 ):
     return await knowledge_map(db, user.id, space_id=space_id, q=q, kind=kind)
+
+
+@router.post("/knowledge-map/preview")
+async def preview_relationships(payload: MapPreview, user: CurrentUser, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return preview_map(payload.text)
 
 
 @router.get("/spaces", response_model=list[SpaceView])

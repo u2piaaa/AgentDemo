@@ -265,13 +265,16 @@ export function MapCanvas({ index, focus, choose, view, similar, path }: Props) 
               {path ? (
                 <span>关联路径</span>
               ) : (
-                <span>
-                  <i className="inferred" />
-                  语义推测
-                </span>
+                model.lines.some((line) => line.inferred) && (
+                  <span>
+                    <i className="inferred" />
+                    语义推测
+                  </span>
+                )
               )}
               <span>
-                图中 {model.shown}{paging && paging.total > model.shown ? ` / ${paging.total}` : ""} 个来源
+                图中 {model.shown}
+                {paging && paging.total > model.shown ? ` / ${paging.total}` : ""} 个来源
               </span>
             </>
           ) : (

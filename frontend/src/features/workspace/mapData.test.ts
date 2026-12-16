@@ -103,7 +103,9 @@ it("keeps one project from monopolizing the overview and still exposes the entir
   expect(index.all[0].label).toBe("青岚");
   expect(view.paging).toEqual({ current: 0, pages: 5, total: 21 });
   const ids = Array.from({ length: view.paging.pages }, (_, page) =>
-    neighbourhood(index, "", true, true, page).points.filter((p) => p.kind === "memory").map((p) => p.id),
+    neighbourhood(index, "", true, true, page)
+      .points.filter((p) => p.kind === "memory")
+      .map((p) => p.id),
   ).flat();
   expect(ids).toHaveLength(21);
   expect(new Set(ids)).toEqual(new Set([...index.bySource.keys()].map(sourcePoint)));
