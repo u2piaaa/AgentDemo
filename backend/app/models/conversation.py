@@ -1,4 +1,5 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -6,7 +7,7 @@ from sqlalchemy import DateTime, ForeignKey, Index, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.models.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utc_now
 
 if TYPE_CHECKING:
     from app.models.user import User
@@ -38,8 +39,27 @@ class Conversation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     memory_summaries: Mapped[list["MemorySummary"]] = relationship(back_populates="conversation")
 
 
+_message_clock = Lock()
+_last_created: datetime | None = None
+
+
+def _message_created_at() -> datetime:
+    # Windows wall-clock ticks can span multiple SQL flushes. Keep the existing
+    # (created_at, id) cursor ordered for new messages from this writer. Explicit
+    # import timestamps and previously saved rows are never touched.
+    global _last_created
+    with _message_clock:
+        now = utc_now()
+        if _last_created is not None and now <= _last_created < now + timedelta(seconds=1):
+            now = _last_created + timedelta(microseconds=1)
+        _last_created = now
+        return now
+
+
 class Message(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "messages"
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_message_created_at)
 
     conversation_id: Mapped[UUID] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE"), index=True
