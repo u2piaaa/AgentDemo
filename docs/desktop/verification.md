@@ -2,6 +2,21 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-16 · Windows 1.1.0 免登录工作区
+
+发行代码为 [06278d5](https://github.com/u2piaaa/AgentDemo/commit/06278d5c1530d4f5a839c7ecebd2a21462587046)。生成的 Windows x64 单文件安装包为 95,540,597 字节，SHA-256 为 `77447e13ad6d834b995013bb94886b953b14a545c6478514953436e3ada97d43`。该值用于核对本次本地安装包。构建产物和私人数据不随源码发布。
+
+| 核对项目 | 结果 |
+| --- | --- |
+| 默认身份 | 真实的 Windows 客户端在首次启动进入「新对话」，独立 Chrome 页面看到同一份本地记录。浏览器未显示登录表单，未在本地存储中留下本地令牌 |
+| 账号与保护 | 正常设置和修改启动密码，错误密码被拒绝。在网页锁定后，另一个窗口和实际 WebView2 收起资料。保护状态跨版本重启仍有效，关闭保护后锁屏重新检查并打开 |
+| 保留原有资料 | 先安装 1.0.0 并写入合成对话，原地安装 1.1.0。初始身份独立，验证后进入原账号，重启后恢复关联。解除后两端均能找回各自记录，原账号的完整消息响应与升级前逐项相同 |
+| 发行检查 | 全新独立安装、连续刷新六次、资料导入、原文引用、启动锁、普通登录、错误关联、模型回环、端口占用、损坏包保护、拒绝覆盖额外文件、升级、卸载及重装恢复。合成数据在临时资料库中，未借用正式账号 |
+| 普通服务器回归 | 使用标准登录运行完整 Chrome 工作区检查，覆盖模型对比、知识库隔离、导出与再导入、历史分页、跨窗口工具确认、单次执行、最终答复及工具记录、深色与 320 像素输入框 |
+| 自动测试 | Windows 本机后端 563 项通过，覆盖率 90.13%，1 项外部服务测试默认未启用。智能体评测 12/12。前端 73 项通过，类型检查及生产构建成功，Windows 原生检查 58 项通过。两个 .NET 项目构建均无警告和错误 |
+
+以下为 1.0.0 历史记录。该版的注册和登录步骤已由上面的本机身份流程取代，源码部署保持原有认证方式。
+
 ## 2026-12-16 · Windows 1.0.0 交付
 
 - 交付代码为 [00de186](https://github.com/u2piaaa/AgentDemo/commit/00de186e0601361c0534afed3230265b7d1eae82)。[test 的 Quality](https://github.com/u2piaaa/AgentDemo/actions/runs/49594323105) 和 [run 的 Quality](https://github.com/u2piaaa/AgentDemo/actions/runs/49594974184) 各五项通过，包含 Windows、前端和 Python 3.11、3.12、3.14。
@@ -12,7 +27,7 @@
 - Chrome 读取的正式页面和主脚本与构建内容一致。验证登录、注册切换及 1366、375、320 像素宽度的布局和可访问性。正式库没有为验收创建账号或写入样例对话。首次注册与登录写入、导入、对话、同步验证使用隔离的真实数据库。
 - 与切换前的归档对比，原库 15 张业务表行数与迁移版本一致。三份原有私有配置文件内容摘要一致。安装包、配置、恢复副本及验证截图均未上传。
 
-## 2026-12-16 · 客户端与网页
+## 2026-12-16 · 1.0.0 客户端与网页
 
 | 验收项 | 方法与结果 |
 | --- | --- |
@@ -35,7 +50,7 @@
 以下命令从仓库根目录启动。后端需要已完成迁移的本机测试数据库，`TEST_DATABASE_URL` 中的数据库名必须带 `test`，浏览器检查需要创建临时数据库的权限。不要把测试连接指向正在使用的个人工作区。
 
 ```powershell
-.\desktop\Build-Windows.ps1 -CheckBrowser
+.\desktop\Build-Windows.ps1 -CheckBrowser -Cache .\.local\windows-1.1
 Set-Location backend
 uv sync --locked --extra dev --python 3.12
 uv run --locked --extra dev ruff check app tests scripts ../desktop
@@ -46,6 +61,8 @@ Set-Location ../frontend
 npm audit --audit-level=high
 Set-Location ..
 ```
+
+### 1.0.0 检查基线
 
 - 后端 555 项通过，1 项显式外部服务测试未启用，覆盖率 89.96%。智能体评测 12/12。FastAPI 依赖中有一条遥测接口弃用提示。
 - 前端 69 项通过，TypeScript 严格编译和生产构建完成。Windows 原生 58 项检查通过，客户端及安装程序均无编译警告。

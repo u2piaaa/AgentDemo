@@ -23,9 +23,24 @@ flowchart LR
 - 同一工作区按规范化的个人数据根路径计算实例标识。桌面互斥量和命名事件只在当前 Windows 会话内使用。每次双击触发显示窗口或网页请求，重复启动不创建第二套调度器。没有开机启动注册表项、计划任务、服务或入站规则。
 - 一个后端进程持有两个 IPv4 回环监听，提供同一前端构建、API、任务队列和数据库。客户端可发现对应的手动服务。每次启动用 32 字节随机密钥为两个端口分别签署随机挑战，核实匹配后再检查 `/api/health/ready`。发现不匹配的服务会拒绝导航。这个机制用于识别本机实例，不能抵御已拥有同一用户文件访问权的程序。
 - 客户端发起的后端通过标准输入退出。桌面端退出时关闭写端，后端等候请求收尾和调度器关闭，最后释放自己启动的独立数据库。手动服务及关联工作区数据库的生命周期仍由原维护方式管理。结束客户端前请等待重要任务完成。
-- WebView2 不接受来自页面的宿主脚本调用。只在已验证的本机页面中导航，外部 HTTP(S) 链接交给默认浏览器。页面的「打开模型设置」通过用户主动点击的同源固定片段唤起原生窗口。对话交接仅允许 `#chat/<UUID>`，过滤查询参数。浏览器在登录后校验归属。参见 [WebView2 安全建议](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。
-- 分别登录后，客户端和浏览器通过 `GET /api/workspace/changes` 检查当前账号的变化。每个页面使用随机标记忽略自身写入。服务最多保留 256 个账号的各 64 条变更提示，不存储消息或密钥。每 6 秒和窗口重新聚焦时检查，可见且非编辑、流式处理状态下重新读取。被淘汰的游标触发重新读取。该提示适用于当前单进程部署，直接数据库修改不会触发提示。
+- WebView2 不接受来自页面的宿主脚本调用。只在已验证的本机页面中导航，外部 HTTP(S) 链接交给默认浏览器。页面的「打开模型设置」通过用户主动点击的同源固定片段唤起原生窗口。对话交接仅允许 `#chat/<UUID>`，过滤查询参数。浏览器在进入工作区后校验对话归属。参见 [WebView2 安全建议](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。
+- 进入同一个工作区后，客户端和浏览器通过 `GET /api/workspace/changes` 检查当前账号的变化。每个页面使用随机标记忽略自身写入。服务最多保留 256 个账号的各 64 条变更提示，不存储消息或密钥。每 6 秒和窗口重新聚焦时检查，可见且非编辑、流式处理状态下重新读取。被淘汰的游标触发重新读取。该提示适用于当前单进程部署，直接数据库修改不会触发提示。
 - 现有两个聊天流、确认、工具策略、MCP 处理和审计均沿用原实现。配置本机模型后按实际服务名称出现在模型菜单。客户端提供的配置通过启动时的子进程环境传给后端，受 Windows 当前用户保护的文件与原项目 `.env` 相互独立。
+
+## 1.1 本机身份与入口保护
+
+只有经过 Windows 客户端启动的进程会装载 `WindowsAccount`。手动启动的开发环境、普通服务器和单独的 API 端口仍使用原来的登录方式。项目级访问令牌继续优先校验。安装程序的 `--link` 选择已有项目的数据路径，界面中的「关联已有账号」才选择此数据库内的个人身份。
+
+| 操作 | 行为 |
+| --- | --- |
+| 进入工作区 | 在客户端网页端口请求 `GET /api/auth/status`，仅当返回 `local: true` 时调用 `POST /api/auth/local/open`。首次创建独立用户。若已保护，先返回锁定状态，用户通过启动密码验证后才发放会话 |
+| 关联和返回 | `POST /api/auth/local/link` 复用原账号限流、密码验证与凭据升级。`/unlink` 恢复本机身份。两者均需要本地会话，原业务记录保持原有归属 |
+| 保护与锁定 | `/password` 保存 Argon2id 摘要，修改和取消需核对当前密码。`/lock` 撤销当前服务的所有本地令牌。两个动作都不会改动原账号密码 |
+| 跨窗口 | 本地令牌只在页面内存中，页面离开时尽力注销。`GET /api/auth/local/current` 按 2.5 秒间隔和窗口聚焦检查本次进程是否仍认可该令牌，不延长空闲期限。旧会话可立即被后端拒绝，后台页的界面更新受浏览器调度影响。锁定页在聚焦和可见时检查是否已在别处关闭启动密码 |
+
+- 本机入口要求 IPv4 回环、真实网页端口、同源 Host 与 Origin、浏览器同源元数据、专用请求头和 JSON。拒绝转发头。借助 Windows [连接所属进程](https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getextendedtcptable)和[进程令牌](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocesstoken)，两次核对已建立的连接，检查进程所属用户与 Windows 登录会话。无法验证时拒绝快速进入。普通浏览器同源策略是其中一层，参考 [OWASP 请求防护建议](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html)。
+- 身份文件使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 的当前用户范围，临时文件写完再替换。仅记录本地用户 ID、可选关联 ID 与密码哈希的指纹、可选启动密码摘要和格式版本。关联账号被删除或凭据指纹变化时，下次进入会退回本地身份。身份文件不可读或与资料库不符时停止自动进入。缺少原文件的全新启动可能创建空白身份，不能凭用户名找回原身份。
+- 用户与会话记录仍写入 PostgreSQL。本地令牌摘要以 `local:` 标识用途，保留完整 SHA-256，并要求服务进程承认同一令牌。普通登录与本地会话分别执行会话数量上限、有效期与空闲限制。锁定不会中止已在执行的后台任务，也不会注销普通密码登录。此模式信任同一 Windows 用户会话，不适合作为多用户共享服务器的访问控制。切勿代理公开本机服务。
 
 ## 目录与维护
 
@@ -36,7 +51,7 @@ flowchart LR
 | `%LOCALAPPDATA%\AgentDemo\Personal` | 独立安装的个人工作区，关联项目模式使用项目原路径 |
 | `Personal\.local\postgres` | 独立模式的集群、专用端口和连接资料。此处含数据库访问凭据 |
 | `%LOCALAPPDATA%\AgentDemo\Profiles\<id>` | 按工作区隔离的窗口偏好、WebView2 用户数据和可选的加密模型配置 |
-| `<工作区>\.local\desktop` | 实例验证材料，正常关闭后移除。不得公开 |
+| `<工作区>\.local\desktop` | 实例签名文件 `instance-*.key` 在正常关闭后移除。身份与启动设置 `account-*.dat` 长期保留，需要加密备份。均不得公开 |
 | `<仓库>\.local\releases` | 开发机生成的安装包与 SHA-256 文件。不可加入 Git |
 
 独立模式只在全新目录执行 `initdb`。生成不同的随机数据库口令，要求 SCRAM 认证，只监听回环地址。先构建临时目录，完成后切入数据目录。创建普通角色与 UTF-8 资料库后以管理员权限启用 vector，再由应用账号迁移到 `0014_episode_ranges`。初始化中断会依据已完成的步骤继续。发现已有数据缺失、主版本不匹配或服务端口占用时停止，不自动重置个人资料。参考 [PostgreSQL initdb](https://www.postgresql.org/docs/16/app-initdb.html)、[pg_ctl](https://www.postgresql.org/docs/16/app-pg-ctl.html) 和 [密码认证](https://www.postgresql.org/docs/16/auth-password.html)。
@@ -53,7 +68,7 @@ flowchart LR
 git worktree list
 git branch --show-current
 git status --short --branch
-.\desktop\Build-Windows.ps1
+.\desktop\Build-Windows.ps1 -Cache .\.local\windows-1.1
 Get-FileHash .\.local\releases\AgentDemo-Setup.exe -Algorithm SHA256
 Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```
@@ -61,7 +76,7 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 1. 前端运行 `npm ci`、测试与生产构建。桌面应用和安装器使用锁定的 NuGet 依赖构建。原生检查使用同一客户端工程中的工作区、协议和配置实现。
 2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备 CPython、后端和 Fetch。两个 Python 项目都按锁定哈希安装。每次打包重新验证运行环境清单。指定 `-Cache` 可复用受信任的构建缓存，脚本或锁变化时改用新缓存目录。
 3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
-4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证全新安装的模型入口、导入、离线摘录和引用定位。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
+4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
 5. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
 
@@ -78,5 +93,5 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 - 双击 AgentDemo，访问 [网页就绪检查](http://127.0.0.1:5173/api/health/ready) 和 [API 就绪检查](http://127.0.0.1:8000/api/health/ready)，两者都要显示数据库和结构正常。检查监听进程相同且仅监听 127.0.0.1。实际验收还需读写账号和对话。
 - 安装程序在旁边的临时目录校验并准备应用文件，检查正在运行的实例和程序目录中清单之外的文件。短暂的 Windows 文件占用会在目录更名前等待，累计不超过 2.8 秒。不会因重试而重复写入注册表或重新执行一次卸载。发生安装错误会尝试恢复旧程序与快捷方式。不要把自己的资料放在程序目录。
 - 仅恢复程序时，退出应用，确认所用数据库结构与目标构建兼容，运行已验证的同版本或兼容版本安装包。若安装目录里有额外文件，先将其单独保留。不要手动覆盖运行中的程序。
-- 独立模式进行完整冷备份时，先从托盘退出并用自带 pg_ctl 核对专用数据库已经停止。备份整个 Personal，包含隐藏文件和数据库口令。恢复前将现存目录另行完整保留，检查备份与目标 PostgreSQL 主版本一致，再把完整备份复制回原处。不要拼接两个 data 目录。恢复后登录核对资料与历史。不同电脑优先使用「本机数据迁移」和对话导出。
-- 关联模式的数据库独立存在。请先用 pg_dump 导出归档，检查 pg_restore 的目录清单，再还原到独立数据库并核对结构与业务表行数。原有私有配置文件需单独保护。不要把这些文件加入发布包或公开仓库。
+- 独立模式进行完整冷备份时，先从托盘退出并用自带 pg_ctl 核对专用数据库已经停止。备份整个 Personal，包含隐藏文件和数据库口令。恢复前将现存目录另行完整保留，检查备份与目标 PostgreSQL 主版本一致，再把完整备份复制回原处。不要拼接两个 data 目录。恢复后用原 Windows 用户打开，核对本地和关联账号的资料与历史。不同电脑优先使用「本机数据迁移」和对话导出。
+- 关联模式的数据库独立存在。请先用 pg_dump 导出归档，检查 pg_restore 的目录清单，再还原到独立数据库并核对结构与业务表行数。将项目下的 `.local\desktop\account-*.dat` 与同一时间点的数据库一同保护，原有私有配置文件也需单独备份。不要把这些文件加入发布包或公开仓库。
