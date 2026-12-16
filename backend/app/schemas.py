@@ -326,6 +326,7 @@ class ToolRunResponse(BaseModel):
     output: Any = None
     output_summary: str | None = None
     error: str | None = None
+    approval_required: bool = False
     duration_ms: int = 0
     trace_id: str = Field(default_factory=lambda: uuid4().hex)
 

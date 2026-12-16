@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent.events import emit_event
 from app.services.earlier_messages import EarlierTurn, recall
 from app.agent.graph import build_agent_graph
+from app.agent.nodes import AgentGraphNodes
 from app.agent.context_budget import TRUNCATED, fit_context
 from app.agent.constants import (
     MCP_FETCH_TOOL_NAME,
@@ -246,10 +247,9 @@ class AgentRuntime(AgentResponsePolicy):
             "tool_rounds": 0,
             "max_tool_rounds": self.max_tool_rounds,
             "save_user_message": True,
-            "events": [],
         }
         try:
-            async with aclosing(self._run_graph(state, "chat")) as events:
+            async with aclosing(self._run_graph(state)) as events:
                 async for event in events:
                     yield event
         except Exception as exc:
@@ -294,7 +294,7 @@ class AgentRuntime(AgentResponsePolicy):
             "observations": [],
             "final_answer": "",
             "trace_id": trace_id,
-            "tool_rounds": 0,
+            "tool_rounds": sum(not item.get("search_enrichment") for item in continuation.get("tool_calls", [])),
             "max_tool_rounds": self.max_tool_rounds,
             "save_user_message": False,
             "workspace": workspace,
@@ -307,11 +307,10 @@ class AgentRuntime(AgentResponsePolicy):
                 "search_fetch_targets",
             )},
             "confirmed_search_target": (approval.metadata_.get("tool_calls") or [{}])[-1].get("search_target"),
-            "events": [],
         }
         completed = False
         try:
-            async with aclosing(self._run_graph(state, "confirmed_tool")) as events:
+            async with aclosing(self._run_graph(state)) as events:
                 async for event in events:
                     if event["event"] == "done":
                         await self.approvals.finish(approval, "completed")
@@ -333,7 +332,7 @@ class AgentRuntime(AgentResponsePolicy):
                     # The committed claim still prevents replay even if finalization fails.
                     logger.exception("Could not finalize interrupted tool approval")
 
-    async def _run_graph(self, state: AgentGraphState, mode) -> AsyncIterator[dict[str, str]]:
+    async def _run_graph(self, state: AgentGraphState) -> AsyncIterator[dict[str, str]]:
         if len(state["message"]) > self.settings.agent_context_max_chars:
             raise ValueError("Current message exceeds the runtime context budget")
         try:
@@ -341,9 +340,10 @@ class AgentRuntime(AgentResponsePolicy):
             # Leave a small portion of the run budget to persist completed lanes.
             self._run_deadline = asyncio.get_running_loop().time() + budget
             async with asyncio.timeout(budget):
-                graph = build_agent_graph(self, mode=mode)
+                graph = build_agent_graph()
                 async with aclosing(graph.astream(
-                    state, config=self._graph_config(state), stream_mode="custom"
+                    state, config=self._graph_config(state), context=AgentGraphNodes(self),
+                    stream_mode="custom",
                 )) as stream:
                     async for event in stream:
                         yield event
@@ -682,6 +682,8 @@ class AgentRuntime(AgentResponsePolicy):
             )
         if any(item.get("tool_name") == WEB_SEARCH_TOOL_NAME for item in state.tool_calls):
             return AgentToolPlan(no_tool=True, reason="The web has already been searched.")
+        if state.tool_calls:
+            return AgentToolPlan(no_tool=True, reason="The requested action has already run.")
         github_plan = self._plan_github_tool(state)
         if github_plan is not None:
             return github_plan
@@ -867,7 +869,7 @@ class AgentRuntime(AgentResponsePolicy):
         )
 
     async def _maybe_execute_tool(
-        self, state: AgentExecutionState
+        self, state: AgentExecutionState, *, confirmed: bool = False
     ) -> AsyncIterator[dict[str, str]]:
         plan = state.plan
         if plan.no_tool or plan.tool_name is None:
@@ -886,7 +888,7 @@ class AgentRuntime(AgentResponsePolicy):
                 "trace_id": state.trace_id,
             },
         )
-        result = await self._execute_tool_plan(state)
+        result = await self._execute_tool_plan(state, confirmed=confirmed)
         state.tool_calls.append(
             {
                 "tool_name": plan.tool_name,
@@ -914,7 +916,7 @@ class AgentRuntime(AgentResponsePolicy):
             async for event in self._fetch_search_targets(state):
                 yield event
 
-    async def _execute_tool_plan(self, state: AgentExecutionState) -> ToolRunResponse:
+    async def _execute_tool_plan(self, state: AgentExecutionState, *, confirmed: bool = False) -> ToolRunResponse:
         plan = state.plan
         if plan.tool_name is None:
             return ToolRunResponse(
@@ -932,7 +934,8 @@ class AgentRuntime(AgentResponsePolicy):
         return await self.tool_executor.run(
             tool,
             plan.arguments,
-            confirmed=not plan.requires_confirmation,
+            confirmed=confirmed,
+            require_confirmation=plan.requires_confirmation,
             session=self.session,
             user_id=state.user_id,
             conversation_id=state.conversation_id,
@@ -1014,7 +1017,7 @@ class AgentRuntime(AgentResponsePolicy):
             )
             state.observations.append(self._format_search_fetch_observation(result, target))
             yield self._event("tool_result", result.model_dump())
-            if result.error == "Tool requires confirmation before execution":
+            if result.approval_required:
                 return
 
         attempts = [call for call in state.tool_calls if call.get("search_enrichment")]

@@ -34,5 +34,5 @@ class AgentGraphState(TypedDict, total=False):
     confirmed_tool_name: str | None
     confirmed_arguments: dict[str, Any]
     confirmed_reason: str
-    events: list[dict[str, str]]
+    awaiting_approval: bool
     conversation: Any

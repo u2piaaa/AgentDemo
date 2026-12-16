@@ -36,6 +36,7 @@ class ToolExecutor:
         arguments: dict[str, Any],
         *,
         confirmed: bool = False,
+        require_confirmation: bool = False,
         session: AsyncSession | None = None,
         user_id: UUID | None = None,
         conversation_id: UUID | None = None,
@@ -51,7 +52,7 @@ class ToolExecutor:
             )
             return response
         if not confirmed and (
-            tool.manifest.requires_confirmation
+            require_confirmation or tool.manifest.requires_confirmation
             or (tool.manifest.name == "web_search" and self.settings.web_search_require_confirmation)
         ):
             response = self._response(
@@ -61,6 +62,7 @@ class ToolExecutor:
                 trace_id,
                 error="Tool requires confirmation before execution",
             )
+            response.approval_required = True
             await self._record_audit(
                 session, tool, arguments, response, user_id, conversation_id, task_id
             )

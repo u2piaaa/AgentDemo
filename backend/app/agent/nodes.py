@@ -53,7 +53,7 @@ class AgentGraphNodes:
 
     async def preflight_confirmable_tool(self, state: AgentGraphState) -> dict[str, Any]:
         execution_state = graph_state_to_execution_state(state)
-        if self.runtime.turn and not self.runtime.turn.tools:
+        if not state.get("max_tool_rounds") or (self.runtime.turn and not self.runtime.turn.tools):
             return {}
         plan = self.runtime._plan_early_confirmable_tool(execution_state)
         if plan is None:
@@ -137,11 +137,22 @@ class AgentGraphNodes:
 
     async def execute_tool(self, state: AgentGraphState) -> dict[str, Any]:
         execution_state = graph_state_to_execution_state(state)
-        async for event in self.runtime._maybe_execute_tool(execution_state):
+        approved = bool(
+            state.get("approval_id")
+            and state.get("confirmed_tool_name") == execution_state.plan.tool_name
+            and state.get("confirmed_arguments") == execution_state.plan.arguments
+        )
+        async for event in self.runtime._maybe_execute_tool(execution_state, confirmed=approved):
             emit_runtime_event(event)
+        last = execution_state.tool_calls[-1]
         return {
             **execution_state_updates(execution_state),
-            "tool_rounds": state.get("tool_rounds", 0) + 1,
+            "awaiting_approval": bool(last["result"].get("approval_required")),
+            # An approval authorizes one exact dispatch, even inside a longer plan.
+            "confirmed_tool_name": None,
+            "confirmed_arguments": {},
+            "confirmed_reason": "",
+            "tool_rounds": state.get("tool_rounds", 0) + (not state.get("confirmed_search_target")),
         }
 
     async def await_confirmation(self, state: AgentGraphState) -> dict[str, Any]:

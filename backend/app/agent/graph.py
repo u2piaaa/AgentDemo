@@ -1,92 +1,83 @@
-from typing import Literal
+"""A single execution graph. Request-owned services arrive in LangGraph context.
+
+Only the immutable topology is shared. In particular no user identity, credentials,
+tool catalog, DB session or approval can be captured by a compiled node.
+"""
+
+from collections.abc import Awaitable, Callable
+from functools import lru_cache
+from typing import Any, Literal
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 
 from app.agent.nodes import AgentGraphNodes
 from app.agent.state import AgentGraphState
 
 
-GraphMode = Literal["chat", "confirmed_tool"]
+NodeMethod = Callable[[AgentGraphNodes, AgentGraphState], Awaitable[dict[str, Any]]]
 
 
-def build_agent_graph(runtime, mode: GraphMode = "chat"):
-    nodes = AgentGraphNodes(runtime)
-    graph = StateGraph(AgentGraphState)
+def _bind(method: NodeMethod):
+    async def run(state: AgentGraphState, runtime: Runtime[AgentGraphNodes]):
+        return await method(runtime.context, state)
 
-    graph.add_node("ensure_conversation", nodes.ensure_conversation)
-    graph.add_node("load_context", nodes.load_context)
-    graph.add_node("save_user_message", nodes.save_user_message)
-    graph.add_node("preflight_confirmable_tool", nodes.preflight_confirmable_tool)
-    graph.add_node("retrieve_context", nodes.retrieve_context)
-    graph.add_node("plan", nodes.plan)
-    graph.add_node("execute_tool", nodes.execute_tool)
-    graph.add_node("await_confirmation", nodes.await_confirmation)
-    graph.add_node("generate_answer", nodes.generate_answer)
-    graph.add_node("save_assistant_message", nodes.save_assistant_message)
-    graph.add_node("update_memory_summary", nodes.update_memory_summary)
+    return run
 
-    if mode == "confirmed_tool":
-        graph.add_edge(START, "load_context")
-        graph.add_edge("load_context", "plan")
-        graph.add_edge("plan", "execute_tool")
-        graph.add_conditional_edges(
-            "execute_tool", _route_after_execute_tool,
-            {"plan": "generate_answer", "await_confirmation": "await_confirmation"},
-        )
-    else:
-        graph.add_edge(START, "ensure_conversation")
-        graph.add_edge("ensure_conversation", "load_context")
-        graph.add_edge("load_context", "save_user_message")
-        graph.add_edge("save_user_message", "preflight_confirmable_tool")
-        graph.add_conditional_edges(
-            "preflight_confirmable_tool",
-            _route_after_preflight_confirmable_tool,
-            {"execute_tool": "execute_tool", "retrieve_context": "retrieve_context"},
-        )
-        graph.add_edge("retrieve_context", "plan")
-        graph.add_conditional_edges(
-            "plan",
-            _route_after_plan,
-            {"execute_tool": "execute_tool", "generate_answer": "generate_answer"},
-        )
-        graph.add_conditional_edges(
-            "execute_tool",
-            _route_after_execute_tool,
-            {"plan": "plan", "await_confirmation": "await_confirmation"},
-        )
 
+@lru_cache(maxsize=1)
+def build_agent_graph():
+    graph = StateGraph(AgentGraphState, context_schema=AgentGraphNodes)
+    for method in (
+        AgentGraphNodes.ensure_conversation,
+        AgentGraphNodes.load_context,
+        AgentGraphNodes.save_user_message,
+        AgentGraphNodes.preflight_confirmable_tool,
+        AgentGraphNodes.retrieve_context,
+        AgentGraphNodes.plan,
+        AgentGraphNodes.execute_tool,
+        AgentGraphNodes.await_confirmation,
+        AgentGraphNodes.generate_answer,
+        AgentGraphNodes.save_assistant_message,
+        AgentGraphNodes.update_memory_summary,
+    ):
+        graph.add_node(method.__name__, _bind(method))
+
+    graph.add_conditional_edges(START, _entry)
+    graph.add_edge("ensure_conversation", "load_context")
+    graph.add_conditional_edges("load_context", _after_history)
+    graph.add_edge("save_user_message", "preflight_confirmable_tool")
+    graph.add_conditional_edges("preflight_confirmable_tool", _after_preflight)
+    graph.add_edge("retrieve_context", "plan")
+    graph.add_conditional_edges("plan", _after_plan)
+    graph.add_conditional_edges("execute_tool", _after_tool)
+    graph.add_edge("await_confirmation", END)
     graph.add_edge("generate_answer", "save_assistant_message")
     graph.add_edge("save_assistant_message", "update_memory_summary")
     graph.add_edge("update_memory_summary", END)
-    graph.add_edge("await_confirmation", END)
     return graph.compile()
 
 
-def _route_after_plan(state: AgentGraphState) -> str:
-    plan = state.get("plan")
-    if plan is None or plan.no_tool:
-        return "generate_answer"
-    return "execute_tool"
+def _entry(state: AgentGraphState) -> Literal["ensure_conversation", "load_context"]:
+    return "load_context" if state.get("approval_id") else "ensure_conversation"
 
 
-def _route_after_preflight_confirmable_tool(state: AgentGraphState) -> str:
+def _after_history(state: AgentGraphState) -> Literal["plan", "save_user_message"]:
+    # Restored turns have a frozen evidence set. Never capture newer messages or documents.
+    return "plan" if state.get("approval_id") else "save_user_message"
+
+
+def _after_preflight(state: AgentGraphState) -> Literal["execute_tool", "retrieve_context"]:
     plan = state.get("plan")
-    if plan is not None and not plan.no_tool and plan.requires_confirmation:
+    if plan and not plan.no_tool and plan.requires_confirmation:
         return "execute_tool"
     return "retrieve_context"
 
 
-def _route_after_execute_tool(state: AgentGraphState) -> str:
-    tool_calls = state.get("tool_calls", [])
-    if not tool_calls:
-        return "plan"
-    latest = tool_calls[-1]
-    result = latest.get("result") if isinstance(latest, dict) else None
-    if (
-        isinstance(result, dict)
-        and latest.get("requires_confirmation") is True
-        and result.get("status") == "failed"
-        and result.get("error") == "Tool requires confirmation before execution"
-    ):
-        return "await_confirmation"
-    return "plan"
+def _after_plan(state: AgentGraphState) -> Literal["generate_answer", "execute_tool"]:
+    plan = state.get("plan")
+    return "execute_tool" if plan and not plan.no_tool else "generate_answer"
+
+
+def _after_tool(state: AgentGraphState) -> Literal["plan", "await_confirmation"]:
+    return "await_confirmation" if state.get("awaiting_approval") else "plan"
