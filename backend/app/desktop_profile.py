@@ -222,6 +222,38 @@ def configure(home: Path, root: Path, profile: Profile):
         os.environ.pop("DATABASE_URL", None)
 
 
+async def private_schema(profile: Profile) -> str:
+    db = await asyncpg.connect(
+        host="127.0.0.1", port=profile.port, user="agent", password=profile.password,
+        database="agent_demo", timeout=6, command_timeout=15,
+    )
+    try:
+        rows = await db.fetch("SELECT version_num FROM alembic_version")
+        if len(rows) != 1:
+            raise StartupError("SCHEMA")
+        return rows[0][0]
+    finally:
+        await db.close()
+
+
+def upgrade_private(root: Path, current: Profile):
+    """Only advance the known private desktop database, never a linked checkout."""
+    from app.api.routes.health import REQUIRED_SCHEMA
+
+    try:
+        revision = asyncio.run(private_schema(current))
+        if revision == REQUIRED_SCHEMA:
+            return
+        if (revision, REQUIRED_SCHEMA) != ("0014_episode_ranges", "0015_workspace_memory"):
+            raise StartupError("SCHEMA")
+        # PostgreSQL runs the additive revision as one transaction. A failure
+        # keeps the previous schema, profile, and credentials intact on disk.
+        report("MIGRATIONS")
+        migrate(root)
+    except Exception as exc:
+        raise StartupError("SCHEMA") from exc
+
+
 def migrate(root: Path):
     from alembic import command
     from alembic.config import Config
@@ -264,6 +296,8 @@ def personal_database(home: Path, root: Path, reserved: tuple[int, ...] = ()):
             write_atomic(cluster / "connection.json", json.dumps({
                 **asdict(profile), "initialized": True,
             }))
+        else:
+            upgrade_private(root, current)
         yield
     finally:
         if owned:

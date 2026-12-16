@@ -45,6 +45,7 @@ class KnowledgeChunk(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     chunk_index: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(1536))
+    local_embedding: Mapped[list[float] | None] = mapped_column(Vector(512), deferred=True)
     metadata_: Mapped[dict[str, Any]] = mapped_column("metadata", JSONB, default=dict)
 
     document: Mapped[KnowledgeDocument] = relationship(back_populates="chunks")

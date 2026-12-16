@@ -34,13 +34,15 @@ from app.workspace_schemas import (
 )
 
 
+async def lock_workspace(session: AsyncSession, user_id: UUID):
+    # Also serialize chat captures, even when no current row exists to lock.
+    await session.execute(select(func.pg_advisory_xact_lock(0x4147454E, user_id.int & 0x7FFFFFFF)))
+
+
 @asynccontextmanager
 async def workspace_write(session: AsyncSession, user_id: UUID):
     try:
-        # Namespaced advisory xact locks also cover the initially empty library.
-        await session.execute(
-            select(func.pg_advisory_xact_lock(0x4147454E, user_id.int & 0x7FFFFFFF))
-        )
+        await lock_workspace(session, user_id)
         yield
         await session.commit()
     except IntegrityError as exc:

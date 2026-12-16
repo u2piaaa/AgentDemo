@@ -249,13 +249,14 @@ class WorkspaceOptions(StrictInput):
 
 
 class PreferenceUpdate(StrictInput):
+    memory_enabled: bool | None = None
     revision: int = Field(ge=0)
     traits: list[Trait] | None = Field(default=None, max_length=16)
     defaults: WorkspaceOptions | None = None
 
     @model_validator(mode="after")
     def validate_updates(self):
-        if self.traits is None and "defaults" not in self.model_fields_set:
+        if self.memory_enabled is None and self.traits is None and "defaults" not in self.model_fields_set:
             raise ValueError("请指定要修改的设置")
         if self.defaults and (
             self.defaults.remember or self.defaults.semantic or self.defaults.scope.mode == "items"
@@ -265,6 +266,7 @@ class PreferenceUpdate(StrictInput):
 
 
 class PreferenceView(StrictInput):
+    memory_enabled: bool = True
     revision: int = 0
     traits: list[Trait] = Field(default_factory=list)
     defaults: WorkspaceOptions | None = None

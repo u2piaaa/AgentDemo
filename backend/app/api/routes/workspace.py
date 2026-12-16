@@ -107,6 +107,8 @@ async def change_preferences(payload: PreferenceUpdate, user: CurrentUser, db: D
         if payload.revision != row.revision:
             raise HTTPException(409, "偏好已在其他页面更改，请刷新后重试")
         row.revision += 1
+        if payload.memory_enabled is not None:
+            row.memory_enabled = payload.memory_enabled
         if payload.traits is not None:
             row.traits = await preferences.validated_traits(db, user.id, payload.traits, row.traits)
         if "defaults" in payload.model_fields_set:

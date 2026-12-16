@@ -102,6 +102,11 @@ def test_first_run_migrates_once_and_only_stops_owned_process(tmp_path, owned, m
     monkeypatch.setattr(desktop, "configure", lambda *a: None)
     monkeypatch.setattr(desktop, "start_private_cluster", lambda pg, root, port, reserved: (owned, port))
     monkeypatch.setattr(desktop, "pg_control", lambda *a: actions.append(a[2]) or 0)
+    async def read_version(profile):
+        from app.api.routes.health import REQUIRED_SCHEMA
+        return REQUIRED_SCHEMA
+
+    monkeypatch.setattr(desktop, "private_schema", read_version)
     monkeypatch.setattr(desktop, "create_database", create_db)
     monkeypatch.setattr(desktop, "migrate", lambda *a: actions.append("migrate"))
     cluster = tmp_path / ".local/postgres"
@@ -194,3 +199,22 @@ def test_already_running_private_cluster_keeps_ownership_and_actual_port(tmp_pat
     assert desktop.start_private_cluster(tmp_path, tmp_path, 27000, ()) == (False, 27001)
     with pytest.raises(StartupError, match="PGPORT"):
         desktop.start_private_cluster(tmp_path, tmp_path, 27000, (27001,))
+
+
+@pytest.mark.parametrize("revision", ["0014_episode_ranges", "unknown", "future_version"])
+def test_only_verified_private_schema_can_advance(tmp_path, revision, monkeypatch):
+    actions = []
+
+    async def read_version(profile):
+        return revision
+
+    monkeypatch.setattr(desktop, "private_schema", read_version)
+    monkeypatch.setattr(desktop, "migrate", lambda root: actions.append(root))
+    current = replace(desktop.load_profile(tmp_path), initialized=True)
+    if revision == "0014_episode_ranges":
+        desktop.upgrade_private(tmp_path, current)
+        assert actions == [tmp_path]
+    else:
+        with pytest.raises(StartupError, match="SCHEMA"):
+            desktop.upgrade_private(tmp_path, current)
+        assert not actions

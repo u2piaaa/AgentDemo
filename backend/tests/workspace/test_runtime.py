@@ -382,7 +382,9 @@ async def test_selection_editions_and_conflicting_scopes(ws, gateway):
 
 async def test_personal_preferences_evidence_toggle_and_stale_edits(ws, gateway):
     c = ws.client
-    assert (await c.get("preferences")).json() == {"revision": 0, "traits": [], "defaults": None}
+    assert (await c.get("preferences")).json() == {
+        "revision": 0, "traits": [], "defaults": None, "memory_enabled": True,
+    }
     prompt = "请用列表回答。CTX-966"
     _, done = sse(await c.post(CHAT + "stream", json={"message": prompt, "workspace": {}}))
     conversation = "http://fixture/api/conversations/" + done["conversation_id"]

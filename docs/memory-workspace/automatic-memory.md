@@ -38,3 +38,11 @@
 桌面构建阶段校验模型和分词器的 SHA-256，附带[许可说明](../../desktop/model-NOTICE.txt)。推理发生在本机，长片段切成重叠窗口并合并，各窗口只取首向量。文件缺失、损坏或运行库不可用时降级。模型和第三方运行库不进 Git。
 
 源码环境在 `backend` 内执行 `uv sync --locked --extra dev --extra local-memory`。在仓库根目录执行 `python desktop/prepare_runtime.py --model-only --cache .local/windows-model` 准备 BGE。对比时将两个固定版本的 `tokenizer.json` 和 `onnx/model_quantized.onnx` 分别放入独立目录，每个权重文件改名为 `model.onnx`。在激活后端环境后执行 `python -m scripts.compare_memory_models <BGE目录> <MiniLM目录> --verbose`。
+
+## 02 · 分开存储与升级
+
+`0015_workspace_memory` 增加 `knowledge_chunks.local_embedding`、账号级 `workspace_preferences.memory_enabled` 和 `memory_facts`。当前值由两个部分唯一索引约束，分别覆盖已分配和未分配空间。外键使删除原消息、账号、所属空间时同步删除派生事实。旧资料的原文、块编号、远端向量和消息保持不变，升级不会扫描历史对话。
+
+独立版只对自身管理的私有本机库从 `0014_episode_ranges` 做一次事务升级。已有版本直接启动，来源未知的结构停止启动并报告，不建新库覆盖已有资料。源码和关联工作区由维护者备份后执行 `alembic upgrade head`。结构降级会删除新增的事实与本机向量，只能在可丢弃的副本演练。
+
+在隔离的 PostgreSQL 中执行升级、`alembic check`、回退一版、再升级。启动、就绪和工作区运行测试合计 51 项通过。
