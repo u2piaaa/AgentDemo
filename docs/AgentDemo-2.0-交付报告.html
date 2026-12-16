@@ -347,8 +347,8 @@ AgentDemo<span>交付与实测</span></a>
    </div>
   </div>
   <details class="notes"><summary>一开始少了 3 个命中，原因在哪里？</summary>
-   <p>1.3.0 留档有 3,131 个问题在前三条命中。新版本初测为 3,128 个。我们发现，同分资料的候选顺序受随机记录编号影响。修正为优先按内容指纹、分块顺序、标题和来源排序后，重新建库两次，四组逐题排名指纹一致。</p>
-   <p>两次混合检索中位数分别为 86.9 和 87.3 毫秒，P95 为 130.6 和 132.8 毫秒。混合检索排第一的有 3,019 题，最终选作回答证据的有 2,989 题，仍有筛选损失。这个测量只看原始文档排名，不能推断答案一定正确。</p>
+   <p>1.3.0 留档有 3,131 个问题在前三条命中。新版本初测为 3,128 个。我们发现，同分资料的候选顺序受随机记录编号影响。修正为优先按内容指纹、分块顺序、标题和来源排序后，独立建库三次，四组逐题排名指纹一致。</p>
+   <p>三轮检索中位数分别为 86.9、87.3、91.0 毫秒，P95 分别为 130.6、132.8、141.6 毫秒。混合检索排第一的有 3,019 题，最终选作回答证据的有 2,989 题，仍有筛选损失。这个测量只看原始文档排名，不能推断答案一定正确。</p>
    <p>使用 <a href="https://github.com/ymcui/cmrc2018/blob/c0eb1b6ba219847457e6af3180da722bbeb656af/data/cmrc2018_dev.json">CMRC 2018 开发集</a>。只索引正文，标题用序号代替，答案与问题未加入文档。<a href="agent/modernization.md">过程与完整计数</a> · <a href="memory-workspace/automatic-memory.md">复现命令</a></p>
   </details>
  </section>
@@ -397,10 +397,11 @@ AgentDemo<span>交付与实测</span></a>
    <article class="panel">
     <h3>已实测</h3>
     <ul class="checklist">
-     <li><span>后端 925 项通过，语句覆盖率 89.47%。中文检索基准和实时模型用例另行执行。</span></li>
-     <li><span>前端 97 项、Windows 客户端 195 项、原生设置窗口 31 项通过。27 个离线任务案例全部通过。</span></li>
+     <li><span>后端 930 项通过，语句覆盖率 89.33%。中文检索基准和实时模型用例另行执行。</span></li>
+     <li><span>Windows 安装包使用 Python 3.14.11。模拟浏览器在关闭时重置连接，连续 16 次都释放了套接字。MCP 已验证本机进程和 HTTP 的两种响应方式。</span></li>
+     <li><span>前端 100 项、Windows 客户端 195 项、原生设置窗口 31 项通过。27 个离线任务案例全部通过。</span></li>
      <li><span>Chrome 验证了分步执行、搜索、刷新续接、终止和窄屏审批。320 像素宽度下可找到两条待处理请求，取消后没有发生工具读取。</span></li>
-     <li><span>本机 Qwen3-1.7B 三次完成两步查询。真实 GitHub MCP 2.0.2 与 2.3.0 分别读取了测试仓库的五类内容。</span></li>
+     <li><span>本机 Qwen3-1.7B 四次完成两步查询。真实 GitHub MCP 2.0.2 与 2.3.0 分别读取了测试仓库的五类内容。</span></li>
      <li><span>用 1.3.0 的账号、历史与五项加密服务设置原位升级成功。关停再启动后恢复待办。批准一次后再次提交同一请求，服务器拒绝重复执行。</span></li>
     </ul>
    </article>
@@ -416,8 +417,8 @@ AgentDemo<span>交付与实测</span></a>
    </article>
   </div>
   <details class="notes"><summary>安装包校验与更新</summary>
-   <p>本轮安装程序 <code>AgentDemo-Setup.exe</code> 共 151,694,067 字节，未做代码签名。运行代码来自 <a href="https://github.com/u2piaaa/AgentDemo/commit/9009150a48a299673f3638a3ffc377dedc6456bd">9009150</a>。后续提交补充了验收脚本与交付资料。以下数值只适用于这次构建。</p>
-   <p>SHA-256　<code>d214deec6d7f78ed87f9795e5eb14150a3741672fa80c19522b554cd22feadf0</code></p>
+   <p>本轮安装程序 <code>AgentDemo-Setup.exe</code> 共 153,736,467 字节，未做代码签名。运行代码来自 <a href="https://github.com/u2piaaa/AgentDemo/commit/3ad3e4734d3d0d41dd250d993eef575a353b7eb9">3ad3e47</a>。<a href="https://github.com/u2piaaa/AgentDemo/actions/runs/49872497264">五项自动检查</a>均通过。以下数值只适用于这次构建。</p>
+   <p>SHA-256　<code>09dbab8d888fd8fc3f93c8bec5c5ebbe09381f17b532a565ec3b112f54657ce4</code></p>
    <p>可在安装包所在目录执行 <code>Get-FileHash .\AgentDemo-Setup.exe -Algorithm SHA256</code>。更新前退出应用并备份工作区。程序和数据分别管理，恢复旧版前请核对数据库版本及备份。仓库只收录源码、模板和文档。</p>
   </details>
   <div class="details-list">
@@ -519,7 +520,7 @@ const scenes = [
        [['前一步结果','青云厅'],['查询字段','people · 参会人数'],['本次参数','room = 青云厅']], 'local-agent-approval-2'],
       ['核对回答', '核对两次实际调用', '完成 2 步', '会议在青云厅，登记了 16 人',
        '第二次批准后读取登记人数。最终回答同时包含地点和人数。重新打开会话，回答和两条操作记录仍然保留。',
-       [['批准次数','2 次'],['额外执行','0 次'],['三次完整流程','16.255 秒、10.754 秒、10.151 秒，含刷新和自动点击']], 'local-agent-result']
+       [['批准次数','2 次'],['额外执行','0 次'],['四次完整流程','16.255、10.754、10.151、13.741 秒，含刷新和自动点击']], 'local-agent-result']
     ]
   },
   {

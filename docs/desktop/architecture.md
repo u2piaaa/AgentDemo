@@ -72,7 +72,7 @@ flowchart LR
 
 ## 生成 Windows x64 安装包
 
-在干净的已验收工作树中执行。构建机使用 Python 3.12、Node.js 24、npm、uv、.NET SDK、.NET Framework 4.8 Targeting Pack、Visual Studio 2022 的 C++ x64 工具和可分发运行库。打包前需有相应的[运行库分发权限](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。构建机首次准备依赖需要网络。普通用户安装时使用系统 .NET Framework 4.8 与 [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，无需安装构建工具。
+在干净的已验收工作树中执行。构建机使用 Python 3.12、Node.js 24、npm、uv 0.13.16、.NET SDK、.NET Framework 4.8 Targeting Pack、Visual Studio 2022 的 C++ x64 工具和可分发运行库。打包前需有相应的[运行库分发权限](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。构建机首次准备依赖需要网络。普通用户安装时使用系统 .NET Framework 4.8 与 [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，无需安装构建工具。
 
 ```powershell
 git worktree list
@@ -84,7 +84,7 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 ```
 
 1. 前端运行 `npm ci`、测试与生产构建。桌面应用和安装器使用锁定的 NuGet 依赖构建。原生检查使用同一客户端工程中的工作区、协议和配置实现。
-2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备 CPython、后端和 Fetch。两个 Python 项目都按锁定哈希安装。每次打包重新验证运行环境清单。指定 `-Cache` 可复用受信任的构建缓存，脚本或锁变化时改用新缓存目录。
+2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备内嵌的 CPython 3.14.11、后端和 Fetch。两个 Python 项目都按锁定哈希安装。打包前使用内嵌解释器执行 `desktop/check_shutdown.py`，确认浏览器在关闭阶段重置连接时仍会释放套接字。每次打包重新验证运行环境清单。指定 `-Cache` 可复用受信任的构建缓存，脚本或锁变化时改用新缓存目录。
 3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
 4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
 5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存九张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。

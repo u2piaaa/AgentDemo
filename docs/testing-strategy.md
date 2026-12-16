@@ -116,6 +116,21 @@ from two space exports, round-trip export, reload and mobile tool approval. See
 [workspace verification](memory-workspace/verification.md) for the additional
 restart, directory, transfer and local inference checks.
 
+On Windows the build includes CPython 3.14.11. The build host's interpreter can
+differ. CI reads the desktop pin from `desktop/prepare_runtime.py` and runs
+`desktop/check_shutdown.py` on Windows with that version. The packaging command
+runs it again with the actual bundled interpreter. The test injects a socket
+reset at transport shutdown on a real local socket pair and checks that the
+handle is closed. The same test reproduced the cleanup failure on 3.12.16.
+
+The reload check only proceeds when the second approval has a durable ID.
+After the reload it checks that same ID, tool arguments and call counts. For
+MCP, the browser waits for lazy service status to load before holding the next
+status response while it requests the resource list. Separately,
+`tests/test_mcp_http_contract.py` runs the official SDK over a local TCP
+socket in JSON and SSE modes, with tools, resources and prompts. No provider
+account or network service is required.
+
 ### Optional local model in the real browser
 
 The same script accepts a local port and an uncredentialed Chat Completions

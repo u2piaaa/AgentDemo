@@ -66,7 +66,7 @@ CHAT_SERVICES=[{"id":"team","base_url":"","api_key":"","models":["my-model"],"op
 - `searxng` 向完整地址以表单 POST 发送 `q`、`format=json`、`categories=general` 及可选 `time_range`。请确认实例[支持 JSON](https://docs.searxng.org/dev/search_api.html)。`http-json` 以 JSON POST 发送 `query`、`max_results`、`recency_days`，读取 `results`、`items` 或 `data` 数组，每项应有标题、HTTP(S) 链接及摘要。两者可按需填写密钥。
 - `WEB_SEARCH_MAX_RESULTS` 与 `WEB_SEARCH_TIMEOUT_SECONDS` 取 1 至 20。`WEB_SEARCH_REQUIRE_CONFIRMATION=true` 要求发送前确认。Windows 新增搜索默认勾选，旧版源码配置继承原行为。`WEB_SEARCH_REWRITE_QUERY=false` 只用本地规则整理搜索词。`WEB_SEARCH_FETCH_RESULTS=false` 不继续读取搜索结果页。这不影响用户主动要求读取的网址。
 - `WEB_SEARCH_REWRITE_TIMEOUT_SECONDS=4` 是单独的改写时限。开启搜索前确认时只用本地规则形成待确认的查询词。若允许自动改写，系统可能先向对话服务发送问题。分步规划始终逐项确认。直接搜索和后续网页读取各算一步。
-- `WEB_SEARCH_FETCH_MAX_PAGES=3` 可在 0 到 5 之间调整。0 表示仅读摘要。后续读取仍需独立的 Fetch MCP。可在网页读取确认卡选择「用已有内容回答」，不会继续访问剩余页面。
+- `WEB_SEARCH_FETCH_MAX_PAGES=3` 可在 0 到 5 之间调整。0 表示仅读摘要。Windows 原生窗口用复选框关闭读取，启用时允许 1 至 5 页。后续读取仍需独立的 Fetch MCP。可在网页读取确认卡选择「用已有内容回答」，不会继续访问剩余页面。
 - `WEB_SEARCH_ALLOW_DOMAINS` 和 `WEB_SEARCH_BLOCK_DOMAINS` 接受逗号分隔的域名，例如 `docs.example.org,example.net`。域名匹配包含子域，排除规则优先。留空不限制该项。过滤发生在收到搜索结果后，搜索服务仍会收到查询词。用户直接提交的网址另按网页工具策略处理。修改后请重新提交旧的搜索审批。
 - `MCP_CLIENT_ENABLED=false` 或 `MCP_SERVER_NAMES=[]` 关闭发现和执行。省略名单时使用所有已启用项。`MCP_SERVER_NAMES=["fetch"]` 只允许名为 fetch 的服务。私有文件中关闭的服务不会被强制开启。远程使用 HTTPS，默认不允许旧 SSE 传输。参考 [MCP 配置](../mcp-compatibility.md)。
 - 独立安装可在 Windows 设置中新增远程 Streamable HTTP 服务，令牌由系统加密。相同名称的原有文件配置优先。私有 JSON 引用的令牌从后端进程的系统环境中读取，打包进程不继承普通开发环境里的密钥。自行启动的第三方 MCP 进程可访问哪些文件和网络，取决于它自身的权限和实现。
