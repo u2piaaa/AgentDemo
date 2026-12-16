@@ -1822,3 +1822,29 @@ def test_chinese_title_normalization_strips_common_prefixes() -> None:
     assert runtime._summarize_title("请帮我：总结 README.md。") == "总结 README.md"
     assert runtime._summarize_title("能否读取 README.md 并总结？") == "读取 README.md 并总结"
     assert runtime._summarize_title("可以：记住项目代号 Aurora。") == "记住项目代号 Aurora"
+
+
+
+async def test_search_can_require_approval_without_rewriting_or_downloading_pages(monkeypatch):
+    gateway = FakeGateway()
+    runtime = AgentRuntime(
+        session=FakeSession(),
+        plugin_registry=FakeRegistry([
+            make_web_search_tool(successful_web_search),
+            make_mcp_fetch_tool(FakeFetchMcpClient()),
+        ]),
+        model_gateway=gateway,
+        rag_service=FakeRag(),
+    )
+    monkeypatch.setattr(runtime.settings, "web_search_rewrite_query", False)
+    monkeypatch.setattr(runtime.settings, "web_search_require_confirmation", True)
+    monkeypatch.setattr(runtime.settings, "web_search_fetch_results", False)
+    events = await collect_events(runtime, "web search today's AI news and summarize trends")
+    calls = [data for name, data in events if name == "tool_call"]
+    assert gateway.normalize_calls == []
+    assert [c["tool_name"] for c in calls] == ["web_search"]
+    assert calls[0]["requires_confirmation"] is True
+    assert not [data for name, data in events if name == "tool_result" and data["status"] == "success"]
+    resumed = await confirm_search_pages(runtime)
+    assert [data["tool_name"] for name, data in resumed if name == "tool_call"] == ["web_search"]
+    assert any(data["status"] == "success" for name, data in resumed if name == "tool_result")

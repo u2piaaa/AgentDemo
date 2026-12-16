@@ -49,12 +49,12 @@ def desktop(args):
     home = Path.cwd().parent if args.linked else ROOT
     if args.linked and not (home / "backend/.env").is_file():
         raise StartupError("PROFILE")
-    if args.github_cli:
-        load_github_cli()
     report("POSTGRES")
     from app.core.config import get_settings
 
     settings = get_settings()
+    if args.github_cli and settings.permits_mcp_server("github"):
+        load_github_cli()
     ensure_database(home, home / ".local" / "postgres" / "pgsql" / "bin", settings.database_url)
     serve(args, home)
 

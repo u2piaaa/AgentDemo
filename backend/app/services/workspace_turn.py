@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.services import local_encoder, memory_facts, memory_query
 from app.services.rag import RagService
+from app.services.web_search import get_search_provider
 from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
 from app.workspace_schemas import MemoryScope, WorkspaceOptions
@@ -155,7 +156,16 @@ def model_catalog(settings: Settings) -> dict:
             continue
         if not service.enabled and (service.url or service.model or role == "rerank"):
             incomplete.append(role)
+    search = get_search_provider(settings)
+    if search.name != "disabled" and search.problem:
+        incomplete.append("search")
     return {
+        "search": {
+            **search.describe(),
+            "require_confirmation": settings.web_search_require_confirmation,
+            "rewrite": settings.web_search_rewrite_query, "fetch": settings.web_search_fetch_results,
+        },
+        "mcp_client": settings.mcp_client_active,
         "models": [route.describe() for route in routes.values()],
         "incomplete_services": incomplete,
         "default_id": next(iter(routes)),
@@ -382,6 +392,11 @@ async def resolve_turn(
     }
     if not previous or "endpoints" in previous:
         snapshot["endpoints"] = [endpoint_signature(available[k]) for k in options.model_ids]
+    if WorkspaceTurn(options, snapshot, gateways).tools and (not previous or "search_service" in previous):
+        snapshot["search_service"] = [
+            get_search_provider(settings).signature, settings.web_search_rewrite_query,
+            settings.web_search_require_confirmation, settings.web_search_fetch_results,
+        ]
     if options.semantic:
         snapshot["retrieval_services"] = [settings.embedding.signature, settings.reranker.signature]
     if options.include_global:

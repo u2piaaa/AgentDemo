@@ -714,7 +714,10 @@ class AgentRuntime(AgentResponsePolicy):
                 server_name=tool.server_name if tool else None,
                 arguments=await self._web_search_arguments(state.message),
                 reason="The user asked for current or external web information.",
-                requires_confirmation=bool(tool and tool.manifest.requires_confirmation),
+                requires_confirmation=bool(
+                    tool and tool.manifest.enabled
+                    and (tool.manifest.requires_confirmation or self.settings.web_search_require_confirmation)
+                ),
             )
         if self._tool_availability_answer(state.message) is not None:
             return AgentToolPlan(no_tool=True, reason="The user asked about available tools.")
@@ -903,10 +906,11 @@ class AgentRuntime(AgentResponsePolicy):
         else:
             state.observations.append(self._format_tool_observation(result))
         yield self._event("tool_result", result.model_dump())
-        if result.status == "success" and plan.tool_name == WEB_SEARCH_TOOL_NAME:
+        if (result.status == "success" and plan.tool_name == WEB_SEARCH_TOOL_NAME
+                and self.settings.web_search_fetch_results):
             async for event in self._enrich_web_search_with_fetch(state, result):
                 yield event
-        elif state.tool_calls[-1].get("search_enrichment"):
+        elif state.tool_calls[-1].get("search_enrichment") and self.settings.web_search_fetch_results:
             async for event in self._fetch_search_targets(state):
                 yield event
 
@@ -1472,6 +1476,9 @@ class AgentRuntime(AgentResponsePolicy):
         return arguments
 
     async def _normalized_web_search_query(self, message: str) -> str:
+        tool = self.plugin_registry.get(WEB_SEARCH_TOOL_NAME) if self.plugin_registry else None
+        if not self.settings.web_search_rewrite_query or (tool and not tool.manifest.enabled):
+            return self._fallback_web_search_query(message)
         try:
             candidate = await self.model_gateway.normalize_web_search_query(message)
         except Exception:

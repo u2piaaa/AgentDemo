@@ -14,7 +14,7 @@
       }
     },
     "github": {
-      "enabled": true,
+      "enabled": false,
       "transport": "stdio",
       "command": "docker",
       "args": [

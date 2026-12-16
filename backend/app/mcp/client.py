@@ -20,6 +20,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
+from app.core.outbound import loopback
 from app.mcp.config import McpConfig, McpServerConfig
 from app.mcp.legacy_stdio import LegacyStdioConnection
 
@@ -392,9 +393,8 @@ class McpClientManager:
     def _http_client(self, server, **kwargs):
         if self._http_transport_factory:
             kwargs["transport"] = self._http_transport_factory()
-        return BoundedHttpClient(
-            max_response_bytes=server.max_response_bytes, follow_redirects=False, **kwargs
-        )
+        kwargs.update(follow_redirects=False, trust_env=not loopback(server.url or ""))
+        return BoundedHttpClient(max_response_bytes=server.max_response_bytes, **kwargs)
 
     def _http_headers(self, server):
         return {key: self._expand(value) for key, value in server.headers.items()}

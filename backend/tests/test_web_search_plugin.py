@@ -1,9 +1,10 @@
+import json
 from pathlib import Path
 
 import httpx
 import pytest
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.services.plugin_registry import PluginRegistry
 from app.services.tool_executor import ToolExecutor
 from app.services.web_search import get_search_provider, search_web
@@ -63,46 +64,34 @@ def test_tavily_provider_requires_api_key(reset_web_search_settings) -> None:
         search_web("latest AI news", settings=reset_web_search_settings)
 
 
+def mock_search(monkeypatch, handler):
+    client = httpx.Client
+
+    def factory(**kwargs):
+        assert not kwargs["follow_redirects"]
+        return client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("app.services.web_search.httpx.Client", factory)
+
+
 def test_tavily_provider_parses_results(reset_web_search_settings, monkeypatch) -> None:
-    class FakeResponse:
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict:
-            return {
-                "results": [
-                    {
-                        "title": "Result title",
-                        "url": "https://example.com/result",
-                        "content": "Result content",
-                    }
-                ]
-            }
-
-    class FakeClient:
-        def __init__(self, timeout: int) -> None:
-            self.timeout = timeout
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> None:
-            return None
-
-        def post(self, url: str, json: dict, headers: dict) -> FakeResponse:
-            assert url == "https://api.tavily.com/search"
-            assert headers["Authorization"] == "Bearer tvly-test"
-            assert json["query"] == "latest AI news"
-            assert json["max_results"] == 3
-            return FakeResponse()
+    def handler(request):
+        assert str(request.url) == "https://api.tavily.com/search"
+        assert request.headers["Authorization"] == "Bearer tvly-test"
+        body = json.loads(request.content)
+        assert body["query"] == "latest AI news"
+        assert body["max_results"] == 3
+        assert body["days"] == 1 and body["topic"] == "news"
+        return httpx.Response(200, json={
+            "results": [{"title": "Result title", "url": "https://example.com/result",
+                         "content": "Result content"}],
+        })
 
     reset_web_search_settings.web_search_provider = "tavily"
     reset_web_search_settings.web_search_api_key = "tvly-test"
     reset_web_search_settings.web_search_base_url = "https://api.tavily.com/search"
-    monkeypatch.setattr("app.services.web_search.httpx.Client", FakeClient)
-
-    payload = search_web("latest AI news", max_results=3, settings=reset_web_search_settings)
-
+    mock_search(monkeypatch, handler)
+    payload = search_web("latest AI news", max_results=3, recency_days=1, settings=reset_web_search_settings)
     assert payload["provider"] == "tavily"
     assert payload["results"][0]["url"] == "https://example.com/result"
     assert payload["results"][0]["snippet"] == "Result content"
@@ -111,32 +100,91 @@ def test_tavily_provider_parses_results(reset_web_search_settings, monkeypatch) 
 def test_web_search_wraps_http_errors_with_configuration_hint(
     reset_web_search_settings, monkeypatch
 ) -> None:
-    class FakeClient:
-        def __init__(self, timeout: int) -> None:
-            self.timeout = timeout
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> None:
-            return None
-
-        def post(self, url: str, json: dict, headers: dict) -> None:
-            raise httpx.ConnectError(
-                "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol"
-            )
+    def handler(request):
+        raise httpx.ConnectError("[SSL: UNEXPECTED_EOF_WHILE_READING] detail: secret")
 
     reset_web_search_settings.web_search_provider = "tavily"
+    reset_web_search_settings.web_search_base_url = ""
     reset_web_search_settings.web_search_api_key = "tvly-test"
-    monkeypatch.setattr("app.services.web_search.httpx.Client", FakeClient)
-
+    mock_search(monkeypatch, handler)
     with pytest.raises(RuntimeError) as exc_info:
         search_web("latest AI news", settings=reset_web_search_settings)
-
     message = str(exc_info.value)
     assert "Web search request failed for provider 'tavily'" in message
     assert "UNEXPECTED_EOF_WHILE_READING" in message
     assert "WEB_SEARCH_BASE_URL" in message
+    assert "secret" not in message
+
+
+@pytest.mark.parametrize("name", ["http-json", "searxng", "brave", "bing"])
+def test_search_contracts(name, monkeypatch):
+    cfg = Settings(
+        _env_file=None, web_search_provider=name, web_search_max_results=2,
+        web_search_api_key="sample-token" if name != "searxng" else "",
+        web_search_base_url="http://localhost:9001/own/search",
+        web_search_auth="api-key" if name == "http-json" else "auto",
+    )
+    provider = get_search_provider(cfg)
+    assert "sample-token" not in repr(cfg) + cfg.model_dump_json() + repr(provider)
+    assert "/own" not in json.dumps(provider.describe())
+
+    def handler(request):
+        assert request.url.path == "/own/search"
+        result = {"url": "https://example.org/a"}
+        if name == "http-json":
+            assert json.loads(request.content) == {"query": "test", "max_results": 2, "recency_days": 6}
+            assert request.headers["api-key"] == "sample-token"
+            data = {"items": [result | {"summary": "text"}] * 3}
+        elif name == "searxng":
+            assert "authorization" not in request.headers
+            assert b"q=test&format=json" in request.content and b"time_range=week" in request.content
+            data = {"results": [result | {"content": "text"}] * 3}
+        elif name == "brave":
+            assert request.headers["X-Subscription-Token"] == "sample-token"
+            assert json.loads(request.content) == {"q": "test", "count": 2, "freshness": "pw"}
+            data = {"web": {"results": [result | {"description": "text"}] * 3}}
+        else:
+            assert request.headers["Ocp-Apim-Subscription-Key"] == "sample-token"
+            assert request.url.params["freshness"] == "Week"
+            data = {"webPages": {"value": [result | {"snippet": "text"}] * 3}}
+        assert "authorization" not in request.headers
+        return httpx.Response(200, json=data)
+
+    mock_search(monkeypatch, handler)
+    results = search_web("test", max_results=9, recency_days=6, settings=cfg)["results"]
+    assert len(results) == 2 and results[0]["snippet"] == "text"
+
+
+@pytest.mark.parametrize("bad", ["http://example.org/search", "https://example.org?token=x",
+                                  "https://user:secret@example.org", "unknown:", ""])
+def test_no_search_to_invalid_endpoint(bad, monkeypatch):
+    cfg = Settings(_env_file=None, web_search_provider="http-json", web_search_base_url=bad)
+    mock_search(monkeypatch, lambda _: pytest.fail("must not connect"))
+    with pytest.raises(RuntimeError, match="WEB_SEARCH_BASE_URL"):
+        search_web("hello", settings=cfg)
+
+
+@pytest.mark.parametrize("status,body", [
+    (302, {}), (401, {"error": "token"}), (200, {"invalid": True}),
+    (200, {"results": [{"url": "javascript:alert()"}]}),
+    (200, {"results": [{"url": "https://example.org", "content": "private-key"}]}),
+    (200, {"results": ["x" * 2100000]}),
+])
+def test_search_response_safety(status, body, monkeypatch):
+    calls = []
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(status, json=body, headers={"location": "https://redirect.example/"})
+
+    cfg = Settings(
+        _env_file=None, web_search_provider="http-json", web_search_api_key="private-key",
+        web_search_base_url="https://private.example/private-path",
+    )
+    mock_search(monkeypatch, handler)
+    with pytest.raises(RuntimeError) as exc:
+        search_web("sensitive query", settings=cfg)
+    assert len(calls) == 1
+    assert all(s not in str(exc.value) for s in ("private", "sensitive", "redirect"))
 
 
 @pytest.mark.asyncio

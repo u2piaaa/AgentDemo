@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.outbound import AuthMode, loopback, valid_endpoint, valid_key
+
 
 @dataclass(frozen=True)
 class ModelService:
@@ -21,10 +23,7 @@ class ModelService:
 
     @property
     def loopback(self) -> bool:
-        try:
-            return urlsplit(self.url).hostname in {"127.0.0.1", "::1", "localhost"}
-        except ValueError:
-            return False
+        return loopback(self.url)
 
     @property
     def signature(self) -> str | None:
@@ -37,18 +36,9 @@ class ModelService:
     def enabled(self) -> bool:
         if not self.model.strip() or len(self.model) > 120 or not self.url:
             return False
-        try:
-            parsed = urlsplit(self.url)
-            valid = (
-                parsed.hostname
-                and parsed.port != 0
-                and parsed.username is None
-                and not re.search(r"[\s\\?#\x00-\x1f]", self.url)
-                and (parsed.scheme == "https" or (self.loopback and parsed.scheme == "http"))
-            )
-        except ValueError:
-            return False
-        return bool(valid and (self.key.strip() or (self.allow_keyless_local and self.loopback)))
+        return valid_endpoint(self.url) and (
+            valid_key(self.key) if self.key else self.allow_keyless_local and self.loopback
+        )
 
 
 class Settings(BaseSettings):
@@ -56,10 +46,13 @@ class Settings(BaseSettings):
 
     app_name: str = "Personal Agent"
     environment: str = "local"
-    database_url: str = "postgresql+asyncpg://agent:agent@localhost:5432/agent_demo"
+    database_url: str = Field(
+        default="postgresql+asyncpg://agent:agent@localhost:5432/agent_demo",
+        repr=False, exclude=True,
+    )
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
     cors_origin_regex: str | None = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?"
-    agent_access_token: str = ""
+    agent_access_token: str = Field(default="", repr=False, exclude=True)
     auth_session_ttl_seconds: int = Field(default=604800, ge=60, le=2592000)
     auth_session_idle_seconds: int = Field(default=86400, ge=60, le=2592000)
     auth_max_sessions: int = Field(default=5, ge=1, le=100)
@@ -122,7 +115,11 @@ class Settings(BaseSettings):
     agent_task_heartbeat_seconds: int = 15
     task_schedule_poll_seconds: int = 5
     web_search_provider: str = "disabled"
-    web_search_api_key: str = ""
+    web_search_api_key: str = Field(default="", repr=False, exclude=True)
+    web_search_auth: AuthMode = "auto"
+    web_search_require_confirmation: bool = False
+    web_search_rewrite_query: bool = True
+    web_search_fetch_results: bool = True
     web_search_base_url: str = ""
     web_search_max_results: int = 5
     web_search_timeout_seconds: int = 10
@@ -130,6 +127,7 @@ class Settings(BaseSettings):
     mcp_server_enabled: bool = True
     mcp_client_enabled: bool = True
     mcp_config_path: Path = Path("../mcp.servers.example.json")
+    mcp_server_names: list[str] | None = None
     mcp_allowed_transports: list[str] = Field(
         default_factory=lambda: ["stdio", "http", "streamable-http"]
     )
@@ -139,6 +137,16 @@ class Settings(BaseSettings):
     mcp_access_policy: str = "local-only"
     mcp_server_bind_host: str = "127.0.0.1"
     mcp_max_concurrent_tool_calls: int = 4
+
+    @property
+    def mcp_client_active(self) -> bool:
+        return bool(self.mcp_enabled and self.mcp_client_enabled
+                    and self.mcp_access_policy != "disabled" and self.mcp_server_names != [])
+
+    def permits_mcp_server(self, name: str) -> bool:
+        return self.mcp_client_active and (
+            self.mcp_server_names is None or name in self.mcp_server_names
+        )
 
     @property
     def _legacy_primary(self) -> bool:

@@ -50,7 +50,10 @@ class ToolExecutor:
                 session, tool, arguments, response, user_id, conversation_id, task_id
             )
             return response
-        if tool.manifest.requires_confirmation and not confirmed:
+        if not confirmed and (
+            tool.manifest.requires_confirmation
+            or (tool.manifest.name == "web_search" and self.settings.web_search_require_confirmation)
+        ):
             response = self._response(
                 tool,
                 "failed",
@@ -394,6 +397,8 @@ class ToolExecutor:
         if tool.provider == TOOL_PROVIDER_MCP_SERVER:
             if tool.client is None or tool.server_name is None or tool.provider_tool_id is None:
                 raise RuntimeError("MCP tool is missing client metadata")
+            if not self.settings.permits_mcp_server(tool.server_name):
+                raise RuntimeError("MCP service is disabled")
             if tool.server_name == "fetch" and tool.provider_tool_id == "fetch":
                 validate_mcp_fetch_url(str(arguments.get("url") or ""))
             enforce_mcp_tool_policy(

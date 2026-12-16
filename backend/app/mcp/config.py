@@ -6,7 +6,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from app.core.mcp_security import contains_plaintext_mcp_secret
+from app.core.config import Settings
+from app.core.mcp_security import contains_plaintext_mcp_secret, validate_mcp_settings
+from app.core.outbound import valid_endpoint
 
 
 class McpServerConfig(BaseModel):
@@ -41,6 +43,20 @@ class McpConfig(BaseModel):
         if len(names) != len(set(names)):
             raise ValueError("MCP server names must be unique")
         return self
+
+
+def active_mcp_config(settings: Settings) -> McpConfig:
+    """Apply policy before reading private files, starting processes or discovering tools."""
+    if not settings.mcp_client_active:
+        return McpConfig()
+    validate_mcp_settings(settings)
+    config = load_mcp_config(settings.mcp_config_path)
+    for server in config.servers:
+        if not settings.permits_mcp_server(server.name) or (
+            server.transport not in settings.mcp_allowed_transports
+        ) or (server.transport != "stdio" and server.url and not valid_endpoint(server.url)):
+            server.enabled = False
+    return config
 
 
 def load_mcp_config(path: Path) -> McpConfig:

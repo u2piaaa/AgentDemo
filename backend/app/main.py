@@ -26,7 +26,8 @@ from app.api.routes import (
 from app.core.config import get_settings
 from app.core.security import secrets_equal
 from app.mcp.client import McpClientManager
-from app.mcp.config import load_mcp_config
+from app.mcp.config import active_mcp_config
+from app.services.web_search import get_search_provider
 from app.mcp.registry import UnifiedToolRegistry
 from app.services.plugin_registry import PluginRegistry
 from app.services.task_scheduler import TaskScheduler
@@ -67,7 +68,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     app.state.plugin_registry = PluginRegistry(settings.plugin_dir)
     app.state.plugin_registry.load()
-    app.state.mcp_client = McpClientManager(load_mcp_config(settings.mcp_config_path))
+    search = app.state.plugin_registry.get("web_search")
+    if search is not None:
+        if get_search_provider(settings).problem:
+            search.manifest.enabled = False
+        if settings.web_search_require_confirmation:
+            search.manifest.requires_confirmation = True
+    app.state.mcp_client = McpClientManager(active_mcp_config(settings))
     app.state.tool_registry = UnifiedToolRegistry(app.state.plugin_registry, app.state.mcp_client)
     await app.state.tool_registry.refresh_mcp_tools()
     app.state.task_scheduler = TaskScheduler(tool_registry=app.state.tool_registry)
