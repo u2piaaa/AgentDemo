@@ -81,7 +81,8 @@ def test_tavily_provider_parses_results(reset_web_search_settings, monkeypatch) 
         body = json.loads(request.content)
         assert body["query"] == "latest AI news"
         assert body["max_results"] == 3
-        assert body["days"] == 1 and body["topic"] == "news"
+        assert "days" not in body and body["topic"] == "news"
+        assert body["time_range"] == "day" and body["include_published_date"]
         return httpx.Response(200, json={
             "results": [{"title": "Result title", "url": "https://example.com/result",
                          "content": "Result content"}],
@@ -130,29 +131,32 @@ def test_search_contracts(name, monkeypatch):
 
     def handler(request):
         assert request.url.path == "/own/search"
-        result = {"url": "https://example.org/a"}
+        def rows(key):
+            return [{"url": "https://example.org/" + path, key: "text"} for path in ("a", "a", "b", "c")]
+
         if name == "http-json":
             assert json.loads(request.content) == {"query": "test", "max_results": 2, "recency_days": 6}
             assert request.headers["api-key"] == "sample-token"
-            data = {"items": [result | {"summary": "text"}] * 3}
+            data = {"items": rows("summary")}
         elif name == "searxng":
             assert "authorization" not in request.headers
             assert b"q=test&format=json" in request.content and b"time_range=week" in request.content
-            data = {"results": [result | {"content": "text"}] * 3}
+            data = {"results": rows("content")}
         elif name == "brave":
             assert request.headers["X-Subscription-Token"] == "sample-token"
             assert json.loads(request.content) == {"q": "test", "count": 2, "freshness": "pw"}
-            data = {"web": {"results": [result | {"description": "text"}] * 3}}
+            data = {"web": {"results": rows("description")}}
         else:
             assert request.headers["Ocp-Apim-Subscription-Key"] == "sample-token"
             assert request.url.params["freshness"] == "Week"
-            data = {"webPages": {"value": [result | {"snippet": "text"}] * 3}}
+            data = {"webPages": {"value": rows("snippet")}}
         assert "authorization" not in request.headers
         return httpx.Response(200, json=data)
 
     mock_search(monkeypatch, handler)
     results = search_web("test", max_results=9, recency_days=6, settings=cfg)["results"]
-    assert len(results) == 2 and results[0]["snippet"] == "text"
+    assert [r["url"] for r in results] == ["https://example.org/a", "https://example.org/b"]
+    assert results[0]["snippet"] == "text"
 
 
 @pytest.mark.parametrize("bad", ["http://example.org/search", "https://example.org?token=x",
@@ -217,3 +221,21 @@ async def test_web_search_plugin_rejects_empty_query(reset_web_search_settings) 
 
     assert result.status == "failed"
     assert result.error == "Query is required"
+
+
+@pytest.mark.parametrize(("query", "days", "field", "expected"), [
+    ("天气预报", 1, "max_age_hours", 1),
+    ("latest GPU prices", 7, "max_age_hours", 1),
+    ("发布版本", 30, "time_range", "month"),
+    ("版本汇总", 365, "time_range", "year"),
+    ("research on weather news", 7, "time_range", "week"),
+    ("发布记录", 14, "start_date", None),
+])
+def test_tavily_uses_current_freshness_fields(query, days, field, expected, reset_web_search_settings):
+    from datetime import date, timedelta
+
+    reset_web_search_settings.web_search_provider = "tavily"
+    body = get_search_provider(reset_web_search_settings)._parameters(query, 5, days)["json"]
+    assert body[field] == (expected or (date.today() - timedelta(days=days)).isoformat())
+    assert set(body) & {"days", "time_range", "max_age_hours", "start_date"} == {field}
+    assert (body.get("topic") == "news") == ("news" in query)

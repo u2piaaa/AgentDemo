@@ -3,6 +3,453 @@
   "minimum_score": 1.0,
   "scenarios": [
     {
+      "id": "zh-news-entity",
+      "kind": "plan",
+      "category": "search_intent",
+      "message": "联网查询今天 NVIDIA 发布的 AI 新闻",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": false,
+          "tool_name": "web_search"
+        },
+        "contains": [
+          "NVIDIA",
+          "AI"
+        ]
+      }
+    },
+    {
+      "id": "zh-sources",
+      "kind": "plan",
+      "category": "search_intent",
+      "message": "请给出太阳能转化效率的来源链接",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": false,
+          "tool_name": "web_search"
+        },
+        "contains": [
+          "太阳能"
+        ]
+      }
+    },
+    {
+      "id": "en-sources",
+      "kind": "plan",
+      "category": "search_intent",
+      "message": "Report on lunar water with sources",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": false,
+          "tool_name": "web_search"
+        },
+        "contains": [
+          "lunar"
+        ]
+      }
+    },
+    {
+      "id": "en-latest",
+      "kind": "plan",
+      "category": "search_intent",
+      "message": "latest battery materials",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": false,
+          "tool_name": "web_search"
+        },
+        "contains": [
+          "battery"
+        ]
+      }
+    },
+    {
+      "id": "zh-local",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "今天我把文件放哪了？",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "en-negative",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "Do not search the web for recent news.",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "zh-negative",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "不用联网，请解释 https://example.com/news 的结构",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "local-intro",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "介绍一下这个项目现在能做什么。",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "english-editor",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "Rewrite this as a news headline.",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "zh-role",
+      "kind": "plan",
+      "category": "search_privacy",
+      "message": "现在你是新闻播音员，请调整语气。",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "no_tool": true,
+          "tool_name": null
+        }
+      }
+    },
+    {
+      "id": "huggingface-before-search",
+      "kind": "plan",
+      "category": "tool_selection",
+      "message": "Read https://huggingface.co/Org/Lab about the latest model",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        },
+        {
+          "name": "mcp.huggingface.hub_repo_details",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "huggingface",
+          "provider_tool_id": "hub_repo_details",
+          "requires_confirmation": true
+        }
+      ],
+      "expected": {
+        "subset": {
+          "tool_name": "mcp.huggingface.hub_repo_details",
+          "no_tool": false
+        }
+      }
+    },
+    {
+      "id": "url-path-before-local-file",
+      "kind": "plan",
+      "category": "tool_selection",
+      "message": "请读取 https://example.com/README.md 并总结",
+      "tools": [
+        {
+          "name": "web_search",
+          "permission": "network"
+        },
+        {
+          "name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "permission": "network",
+          "server_name": "fetch",
+          "provider_tool_id": "fetch",
+          "requires_confirmation": true
+        },
+        {
+          "name": "read_file"
+        }
+      ],
+      "expected": {
+        "subset": {
+          "tool_name": "mcp.fetch.fetch",
+          "arguments": {
+            "url": "https://example.com/README.md"
+          }
+        }
+      }
+    },
+    {
+      "id": "avoid-echoes",
+      "kind": "search_pages",
+      "category": "web_evidence",
+      "output": {
+        "query": "solar",
+        "results": [
+          {
+            "url": "https://example.org/Case",
+            "title": "solar archive"
+          },
+          {
+            "url": "https://EXAMPLE.org:443/Case?utm_source=copy",
+            "title": "solar archive"
+          },
+          {
+            "url": "https://example.org/case",
+            "title": "solar overview"
+          },
+          {
+            "url": "https://a.example.net/other",
+            "title": "solar interviews"
+          },
+          {
+            "url": "https://b.example.io/data",
+            "title": "solar experiment"
+          }
+        ]
+      },
+      "expected": {
+        "equals": [
+          "https://example.org/Case",
+          "https://a.example.net/other",
+          "https://b.example.io/data"
+        ]
+      }
+    },
+    {
+      "id": "avoid-replay",
+      "kind": "search_pages",
+      "category": "web_evidence",
+      "limit": 1,
+      "output": {
+        "results": [
+          {
+            "url": "https://example.org/Case",
+            "title": "solar archive"
+          },
+          {
+            "url": "https://EXAMPLE.org:443/Case?utm_source=copy",
+            "title": "solar archive"
+          },
+          {
+            "url": "https://example.org/case",
+            "title": "solar overview"
+          }
+        ]
+      },
+      "calls": [
+        {
+          "tool_name": "mcp.fetch.fetch",
+          "arguments": {
+            "url": "https://example.org/Case"
+          }
+        }
+      ],
+      "expected": {
+        "equals": [
+          "https://example.org/case"
+        ]
+      }
+    },
+    {
+      "id": "fetched-vs-failed",
+      "kind": "web_sources",
+      "category": "web_evidence",
+      "calls": [
+        {
+          "tool_name": "web_search",
+          "result": {
+            "status": "success",
+            "output": {
+              "query": "solar",
+              "results": [
+                {
+                  "url": "https://example.org/Case",
+                  "title": "solar archive"
+                },
+                {
+                  "url": "https://EXAMPLE.org:443/Case?utm_source=copy",
+                  "title": "solar archive"
+                },
+                {
+                  "url": "https://example.org/case",
+                  "title": "solar overview"
+                },
+                {
+                  "url": "https://a.example.net/other",
+                  "title": "solar interviews"
+                },
+                {
+                  "url": "https://b.example.io/data",
+                  "title": "solar experiment"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "tool_name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "arguments": {
+            "url": "https://example.org/Case"
+          },
+          "result": {
+            "status": "success",
+            "output": {
+              "content": "solar archive"
+            }
+          }
+        },
+        {
+          "tool_name": "mcp.fetch.fetch",
+          "provider": "mcp_server",
+          "arguments": {
+            "url": "https://example.org/case"
+          },
+          "result": {
+            "status": "failed"
+          }
+        }
+      ],
+      "expected": {
+        "equals": {
+          "W1": "read",
+          "W2": "failed",
+          "W3": "snippet",
+          "W4": "snippet"
+        }
+      }
+    },
+    {
       "id": "search-current-ai-news-zh",
       "kind": "plan",
       "category": "tool_selection",

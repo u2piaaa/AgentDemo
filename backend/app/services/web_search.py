@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from datetime import date, timedelta
 from hashlib import sha256
+from html import unescape
 import json
+import re
 from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
@@ -12,6 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.public_web import allows, domains, public_link
 from app.core.outbound import AuthMode, credential_headers, loopback, valid_endpoint, valid_key
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -47,9 +51,15 @@ class SearchProvider:
     auth: AuthMode
     limit: int
     timeout: int
+    allow: tuple[str, ...] = field(default=(), repr=False)
+    block: tuple[str, ...] = field(default=(), repr=False)
+    invalid_domain: bool = False
+    pages: int = 3
 
     @property
     def problem(self) -> str | None:
+        if self.invalid_domain:
+            return "Check WEB_SEARCH_ALLOW_DOMAINS and WEB_SEARCH_BLOCK_DOMAINS. 请填写不含协议和路径的域名。"
         if self.name == "disabled":
             return "Web search provider is disabled. 请在服务设置中配置联网搜索。"
         if self.name == "mock":
@@ -68,14 +78,16 @@ class SearchProvider:
     def signature(self) -> str | None:
         if self.problem:
             return None
-        return sha256(f"{self.name}\0{self.url}\0{self.auth}".encode()).hexdigest()
+        policy = self.name, self.url, self.auth, self.allow, self.block, self.pages, self.limit
+        return sha256(json.dumps(policy).encode()).hexdigest()
 
     def describe(self) -> dict:
         # Never return a path, full URL, malformed user input or key to the browser.
         return {
             "provider": self.name if self.name in PROVIDERS | {"disabled", "mock"} else "unknown",
             "host": urlsplit(self.url).hostname if not self.problem and self.name != "mock" else None,
-            "max_results": self.limit,
+            "max_results": self.limit, "max_pages": self.pages,
+            "allowed_count": len(self.allow), "blocked_count": len(self.block),
             "timeout": self.timeout,
             "configured": self.problem is None,
         }
@@ -84,10 +96,23 @@ class SearchProvider:
         if self.name == "tavily":
             payload = {
                 "query": query, "max_results": limit, "search_depth": "basic",
-                "include_answer": False, "include_raw_content": False,
+                "include_answer": False, "include_raw_content": False, "include_published_date": True,
             }
+            news = re.search(r"\b(?:news|headlines?)\b|新闻|要闻|快讯|头条|资讯", query, re.I)
+            if news:
+                payload["topic"] = "news"
             if days:
-                payload.update(topic="news", days=days)
+                # A live page may have an old publication date. Request a fresh
+                # copy rather than excluding the page by its first publication.
+                if not news and re.search(
+                    r"\b(?:weather|forecasts?|prices?|exchange rates?|quotes?|live scores?)\b"
+                    r"|天气|预报|气温|价格|股价|汇率|行情|实时比分", query, re.I,
+                ):
+                    payload["max_age_hours"] = 1
+                elif days in {1, 7, 30, 365}:
+                    payload["time_range"] = {1: "day", 7: "week", 30: "month", 365: "year"}[days]
+                else:
+                    payload["start_date"] = (date.today() - timedelta(days=min(days, 365))).isoformat()
             return {"json": payload}
         if self.name == "searxng":
             form = {"q": query, "format": "json", "categories": "general"}
@@ -112,6 +137,8 @@ class SearchProvider:
         if self.problem:
             raise SearchError(self.problem)
         if self.name == "mock":
+            if not allows("example.com", self.allow, self.block):
+                return []
             return [SearchResult(
                 title=f"Mock result for {query}", url="https://example.com/mock-search-result",
                 snippet=f"Deterministic mock web search result for query: {query}", source="mock",
@@ -154,33 +181,32 @@ class SearchProvider:
         if not isinstance(rows, list):
             raise ValueError()
         results = []
-        for item in rows:
+        seen = set()
+        valid = False
+        for item in rows[:500]:
             if not isinstance(item, dict):
                 continue
-            url = _text(item, "url", "link", "href")
-            try:
-                parsed = urlsplit(url)
-                if (
-                    parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username is not None or len(url) > 4096 or "\\" in url
-                    or any(ord(c) <= 32 for c in url)
-                ):
-                    continue
-            except ValueError:
+            link = public_link(_text(item, "url", "link", "href").strip())
+            if not link or link.key in seen:
                 continue
+            valid = True
+            if not allows(link.host, self.allow, self.block):
+                continue
+            seen.add(link.key)
             result = SearchResult(
-                title=_text(item, "title", "name")[:512] or url,
-                url=url, snippet=_text(item, "snippet", "summary", "content", "description")[:4000],
-                source=_text(item, "source", "engine")[:100] or self.name,
-                published_at=_text(item, "published_at", "date", "publishedDate",
-                                   "dateLastCrawled", "page_age", "published_date")[:100] or None,
+                title=_plain(item, 300, "title", "name") or link.host,
+                url=link.url,
+                snippet=_plain(item, 1500, "snippet", "summary", "content", "description"),
+                source=_plain(item, 100, "source", "engine") or self.name,
+                published_at=_plain(item, 80, "published_at", "date", "publishedDate",
+                                    "published_date") or None,
             )
             if self.key and any(self.key in (v or "") for v in result.to_dict().values()):
                 raise SearchError("Web search service returned credential material. Response discarded.")
             results.append(result)
             if len(results) >= limit:
                 break
-        if rows and not results:
+        if rows and not valid:
             raise ValueError()
         return results
 
@@ -189,11 +215,19 @@ def get_search_provider(settings: Settings | None = None) -> SearchProvider:
     settings = settings or get_settings()
     name = settings.web_search_provider.strip().lower()
     name = ALIASES.get(name, name)
+    invalid = False
+    try:
+        allow = domains(settings.web_search_allow_domains)
+        block = domains(settings.web_search_block_domains)
+    except ValueError:
+        allow = block = ()
+        invalid = True
     return SearchProvider(
         name, settings.web_search_base_url or DEFAULTS.get(name, ""),
         settings.web_search_api_key, settings.web_search_auth,
         max(1, min(20, settings.web_search_max_results)),
         max(1, min(20, settings.web_search_timeout_seconds)),
+        allow, block, invalid, settings.web_search_fetch_max_pages,
     )
 
 
@@ -204,10 +238,21 @@ def search_web(
     query = " ".join(query.strip().split())
     if not query:
         raise ValueError("Query is required")
+    if len(query) > 360:
+        raise ValueError("Search query exceeds 360 characters")
     provider = get_search_provider(settings)
     limit = provider.limit if max_results is None else max_results
     results = provider.search(query, max_results=limit, recency_days=recency_days)
     return {"query": query, "provider": provider.name, "results": [r.to_dict() for r in results]}
+
+
+def _plain(item: dict, limit: int, *keys: str) -> str:
+    value = unescape(_text(item, *keys)[:limit * 4])
+    if re.search(r"(?i)(?:[|｜]DSML|<\s*/?\s*(?:tool_calls?|invoke|function_calls?|tool_use)\b)", value):
+        return ""
+    value = re.sub(r"</?(?:b|em|strong|mark|br|span)(?:\s[^>]{0,200})?/?>", "", value, flags=re.I)
+    value = re.sub(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", " ", value)
+    return " ".join(value.split())[:limit]
 
 
 def _text(item: dict, *keys: str) -> str:
@@ -232,3 +277,75 @@ def _format_http_error(provider: str, exc: httpx.HTTPError) -> str:
         f"Web search request failed for provider '{provider}': {detail}. "
         "Check WEB_SEARCH_BASE_URL, network/proxy access, and TLS compatibility."
     )
+
+
+def search_rows(output: object) -> list[dict]:
+    if isinstance(output, str):
+        try:
+            output = json.loads(output)
+        except (ValueError, RecursionError):
+            return []
+    items = output.get("results") if isinstance(output, dict) else None
+    if not isinstance(items, list):
+        return []
+    rows = []
+    seen = set()
+    for item in items[:500]:
+        if not isinstance(item, dict):
+            continue
+        link = public_link(item.get("url"))
+        if not link or link.key in seen:
+            continue
+        seen.add(link.key)
+        rows.append({
+            "url": link.url, "title": _plain(item, 240, "title") or link.host,
+            "snippet": _plain(item, 1500, "snippet"), "source": _plain(item, 100, "source"),
+            "published_at": _plain(item, 80, "published_at") or None,
+        })
+        if len(rows) == 20:
+            break
+    return rows
+
+
+def bounded_search(output: dict, budget: int) -> dict:
+    """Reserve full URLs first. Truncate excerpts across rows, never a destination."""
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False))
+
+    result = {"query": _text(output, "query")[:360], "provider": _text(output, "provider")[:64],
+              "results": [], "_truncated": True}
+    if size(result) > budget:
+        return {"results": [], "_truncated": True} if budget >= 35 else {}
+    rows = search_rows(output)
+    kept = []
+    for row in rows:
+        result["results"].append({**row, "title": row["title"][:96], "snippet": ""})
+        if size(result) <= budget:
+            kept.append(row)
+        else:
+            result["results"].pop()
+    clipped = len(kept) != len(rows) or bool(output.get("_truncated"))
+    for index, (raw, item) in enumerate(zip(kept, result["results"], strict=True)):
+        share = (budget - size(result)) // (len(kept) - index)
+        # Count escapes as well as characters in each serialized value.
+        for key in ("title", "snippet"):
+            start = len(item[key])
+            value = raw[key]
+            if start >= len(value) or not share:
+                clipped |= start < len(value)
+                continue
+            target = size(item[key]) + share
+            low, high = start, min(len(value), start + share)
+            while low < high:
+                mid = (low + high + 1) // 2
+                if size(value[:mid]) <= target:
+                    low = mid
+                else:
+                    high = mid - 1
+            share -= size(value[:low]) - size(item[key])
+            item[key] = value[:low]
+            clipped |= low < len(value)
+    if not clipped:
+        result.pop("_truncated")
+    return result

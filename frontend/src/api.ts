@@ -437,6 +437,7 @@ export async function streamConfirmedTool(
   payload: {
     conversationId: string;
     approvalId?: string;
+    action?: "execute" | "finish_search";
     message: string;
     toolName: string;
     arguments: Record<string, unknown>;
@@ -452,6 +453,7 @@ export async function streamConfirmedTool(
     body: JSON.stringify({
       conversation_id: payload.conversationId,
       approval_id: payload.approvalId,
+      action: payload.action ?? "execute",
       message: payload.message,
       tool_name: payload.toolName,
       arguments: payload.arguments,
@@ -616,6 +618,8 @@ function toStreamEvent(eventName: string, data: unknown): StreamEvent[] {
           conversation_id: data.conversation_id,
           citations: Array.isArray(data.citations) ? data.citations : [],
           tool_calls: Array.isArray(data.tool_calls) ? data.tool_calls : undefined,
+          web_sources: Array.isArray(data.web_sources) ? data.web_sources : undefined,
+          resolves_approval_id: stringOrUndefined(data.resolves_approval_id),
           mcp_resources: Array.isArray(data.mcp_resources) ? (data.mcp_resources as McpResource[]) : undefined,
           mcp_prompts: Array.isArray(data.mcp_prompts) ? (data.mcp_prompts as McpPrompt[]) : undefined,
           trace_id: stringOrUndefined(data.trace_id),

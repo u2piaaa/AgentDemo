@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import aclosing
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -73,13 +74,15 @@ class ModelGateway:
         )
         route = self.route("web_search_query", prompt)
         parts: list[str] = []
-        async for token in self.stream_reply(
-            model_name=route.model_name,
-            prompt=prompt,
-            context=[],
-            history=[],
-        ):
-            parts.append(token)
+        length = 0
+        async with aclosing(self.stream_reply(
+            model_name=route.model_name, prompt=prompt, context=[], history=[],
+        )) as stream:
+            async for token in stream:
+                length += len(token)
+                if length > 1200 or len(parts) >= 512:
+                    return ""
+                parts.append(token)
         return "".join(parts).strip()
 
     async def stream_reply(

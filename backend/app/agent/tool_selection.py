@@ -18,7 +18,6 @@ _HINTS = {
     "mcp.fetch.fetch": "网页 链接 原文 读取 网址 打开 fetch url webpage",
 }
 _TOKENS = re.compile(r"[a-z0-9]{2,}|[\u3400-\u9fff]+")
-_URL = re.compile(r"https?://[^\s<>\x22]+")
 _MAX_DEFINITION = 6500
 
 
@@ -142,7 +141,3 @@ def explicitly_named(prompt: str, tools: list[RegisteredTool]) -> RegisteredTool
         ):
             matches.append(tool)
     return matches[0] if len(matches) == 1 else None
-
-
-def mentioned_urls(prompt: str) -> set[str]:
-    return {url.rstrip(".,!?;。！？，；）)'") for url in _URL.findall(prompt)}

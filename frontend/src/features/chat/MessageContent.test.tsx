@@ -52,3 +52,15 @@ it("links available citation numbers only in prose and leaves Markdown code and 
   fireEvent.click(screen.getByRole("button",{name:"查看资料 2，Notes"}));
   expect(show).toHaveBeenCalledWith(2);
 });
+
+it("keeps web references and local citations separate and cannot turn missing IDs into links", () => {
+  const show=vi.fn(), web=vi.fn();
+  const {container}=render(<MessageContent text={"Local [1] Web [W1], [W3]. Code `[W1]`."} sources={{
+    titles:new Map([[1,"Notes"]]),show,web:{ titles:new Map([["W1","Report"]]), show:web },
+  }} />);
+  expect(container.querySelectorAll(".inline-source")).toHaveLength(2);
+  expect(container.querySelector(".missing-source")?.textContent).toBe("[W3]无对应网页");
+  fireEvent.click(screen.getByRole("button",{name:"查看网页来源 W1，Report"}));
+  expect(web).toHaveBeenCalledWith("W1");
+  expect(show).not.toHaveBeenCalled();
+});

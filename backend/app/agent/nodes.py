@@ -104,6 +104,10 @@ class AgentGraphNodes:
     async def plan(self, state: AgentGraphState) -> dict[str, Any]:
         if self.runtime.turn and not self.runtime.turn.tools:
             return self._publish_plan(state, AgentToolPlan(reason="本轮不使用工具"))
+        if state.get("finish_search"):
+            return self._publish_plan(state, AgentToolPlan(
+                reason="已跳过后续网页读取，按已有来源回答。", stop_code="snippets_only",
+            ))
         queue = state.get("search_fetch_targets")
         reached = state.get("tool_rounds", 0) >= state.get("max_tool_rounds", 0)
         if reached and (self.runtime.agent_mode or not (queue or state.get("confirmed_search_target"))):
@@ -190,6 +194,10 @@ class AgentGraphNodes:
         tool_failure_answer = self.runtime._tool_failure_answer(execution_state)
 
         prepared = execution_state.final_answer or tool_availability_answer or tool_failure_answer
+        if (not execution_state.tool_calls and execution_state.plan.stop_code in {
+                "needs_arguments", "invalid_target", "unavailable",
+        }):
+            prepared = execution_state.plan.reason
         if prepared:
             emit_event("status", {"label": "generating", "model": "runtime"})
             execution_state.final_answer = self.runtime._sanitize_model_answer(prepared, execution_state)

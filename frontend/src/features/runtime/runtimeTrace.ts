@@ -13,8 +13,8 @@ export type DraftMessage = Pick<Message, "role" | "content"> & {
   metadata_?: Record<string, unknown>;
 };
 
-export type ToolStatus = "running" | "success" | "failed" | "timeout" | "blocked" | "cancelled" | "approved";
-export type ConfirmationDecision = "pending" | "confirmed" | "cancelled";
+export type ToolStatus = "running" | "success" | "failed" | "timeout" | "blocked" | "cancelled" | "approved" | "skipped";
+export type ConfirmationDecision = "pending" | "confirmed" | "cancelled" | "skipped";
 
 export type ToolTrace = {
   id: string;
@@ -34,6 +34,8 @@ export type ToolTrace = {
   source?: string;
   approval_id?: string;
   confirmed_approval_id?: string;
+  search_enrichment?: boolean;
+  page_title?: string;
   approval_status?: string;
 };
 
@@ -267,7 +269,7 @@ function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
     if (approvalStatus === "pending" && typeof item.approval_expires_at === "string" &&
         Date.parse(item.approval_expires_at) <= Date.now()) approvalStatus = "expired";
     const resolved = approvalStatus !== undefined && approvalStatus !== "pending";
-    const resolvedStatus: ToolStatus = approvalStatus === "cancelled" ? "cancelled"
+    const resolvedStatus: ToolStatus = approvalStatus === "skipped" ? "skipped" : approvalStatus === "cancelled" ? "cancelled"
       : ["approved", "completed"].includes(approvalStatus ?? "") ? "approved" : "failed";
     const approvalError = typeof item.approval_error === "string" ? item.approval_error
       : approvalStatus === "expired" ? "Approval expired; send a new request." : null;
@@ -295,6 +297,8 @@ function normalizePersistedToolCalls(raw: unknown): ToolTrace[] {
         trace_id: typeof result?.trace_id === "string" ? result.trace_id : undefined,
         requires_confirmation: !resolved && isConfirmationBlock(item, result),
         approval_id: approvalId,
+        search_enrichment: item.search_enrichment === true,
+        page_title: isRecord(item.search_target) ? stringFromRecord(item.search_target, "title") : undefined,
         confirmed_approval_id: stringFromRecord(item, "confirmed_approval_id"),
         approval_status: approvalStatus
       }
@@ -338,8 +342,12 @@ export function conversationTools(
   }));
   const calls = entries.flatMap(e => e.calls);
   const resolved = new Set(calls.map(t => t.confirmed_approval_id).filter(Boolean));
+  for (const {message} of entries) {
+    const closed = messageMetadata(message)?.resolves_approval_id;
+    if (typeof closed === "string") resolved.add(closed);
+  }
   const covered = (tool: ToolTrace) => tool.approval_id && resolved.has(tool.approval_id) &&
-    (tool.status === "approved" || decisions[tool.id] === "confirmed");
+    (["approved", "skipped"].includes(tool.status) || ["confirmed", "skipped"].includes(decisions[tool.id]));
   const receipts = new Set<string>();
   for (const { message, calls } of entries) {
     const last = calls.at(-1);

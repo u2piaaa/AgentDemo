@@ -82,9 +82,11 @@ function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
     <p className="service-current">
       当前每次最多 {search.max_results} 条，超时 {search.timeout} 秒。
       {search.require_confirmation ? "发送前确认。" : "允许自动发送。"}
-      {search.rewrite ? "模型可改写搜索词。" : "本地整理搜索词。"}
-      {search.fetch && catalog.mcp_servers?.some((s) => s.name === "fetch" && s.status !== "disabled")
-        ? "可申请读取结果原文。" : "仅使用搜索摘要。"}
+      {search.rewrite && !search.require_confirmation ? "自动搜索可由模型改写。" : "发送前在本机整理搜索词。"}
+      {search.fetch && search.max_pages !== 0 && catalog.mcp_servers?.some((s) => s.name === "fetch" && s.status !== "disabled")
+        ? `可申请读取最多 ${search.max_pages ?? 3} 页原文。` : "仅使用搜索摘要。"}
+      {!!search.allowed_count && `只保留 ${search.allowed_count} 个域名及其子域名。`}
+      {!!search.blocked_count && `已排除 ${search.blocked_count} 个域名及其子域名。`}
     </p>
   );
   if (id === "mcp") return (

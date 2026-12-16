@@ -38,7 +38,14 @@ export const MessageContent = memo(function MessageContent({ text, sources }: { 
     <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={sources ? [linkSourceNumbers] : []} skipHtml urlTransform={safeMessageUrl}
       components={{
         cite: ({node,children}) => {
-          const number = Number(node?.properties.value);
+          const id = String(node?.properties.value);
+          if (id.startsWith("W")) {
+            const title = sources?.web?.titles.get(id);
+            if (!title) return <span className="missing-source">{children}<span>无对应网页</span></span>;
+            return <button type="button" className="inline-source" title={title}
+              aria-label={`查看网页来源 ${id}，${title}`} onClick={() => sources?.web?.show(id)}>{children}</button>;
+          }
+          const number = Number(id);
           const title = sources?.titles.get(number);
           if (!title) return <span className="missing-source" title="本轮资料中找不到这个编号">{children}<span>无对应资料</span></span>;
           return <button type="button" className="inline-source"

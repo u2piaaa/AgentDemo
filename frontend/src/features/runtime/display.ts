@@ -1,6 +1,6 @@
 /** Keep the stored protocol values unchanged. Only display localized descriptions. */
 const labels: Record<string, string> = {
-  running: "执行中", success: "成功", succeeded: "已完成", failed: "失败", timeout: "超时",
+  skipped: "已跳过", running: "执行中", success: "成功", succeeded: "已完成", failed: "失败", timeout: "超时",
   queued: "排队中", stale: "已中断", pending: "等待中", blocked: "已拦截", cancelled: "已取消",
   approved: "已批准", completed: "已完成", disabled: "已停用", ready: "就绪", available: "可用",
   unavailable: "不可用", connected: "已连接", error: "异常", read: "读取", network: "网络",

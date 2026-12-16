@@ -20,6 +20,10 @@ namespace AgentDemo
         public bool SendDimensions { get; set; }
         public int Limit { get; set; } = 5;
         public int Timeout { get; set; } = 10;
+        public int Pages { get; set; } = 3;
+        public int RewriteTimeout { get; set; } = 4;
+        public string AllowedDomains { get; set; } = "";
+        public string BlockedDomains { get; set; } = "";
         public bool Rewrite { get; set; } = true;
         public bool Fetch { get; set; } = true;
         public bool Confirm { get; set; } = true;
@@ -57,8 +61,38 @@ namespace AgentDemo
                 throw new ArgumentException("向量维度请填入 1 到 1536 的整数。");
             if (Limit < 1 || Limit > 20 || Timeout < 1 || Timeout > 20)
                 throw new ArgumentException("结果条数和搜索超时请分别填入 1 到 20 的整数。");
+            if (role == ServiceRole.Search)
+            {
+                if (Pages < 1 || Pages > 5 || RewriteTimeout < 1 || RewriteTimeout > 20)
+                    throw new ArgumentException("原文页数请填 1 至 5，搜索词改写超时请填 1 至 20 秒。");
+                AllowedDomains = DomainList(AllowedDomains);
+                BlockedDomains = DomainList(BlockedDomains);
+            }
             if (role == ServiceRole.Rerank || role == ServiceRole.Search || role == ServiceRole.Remote)
                 Full = true;
+        }
+
+        private static string DomainList(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "";
+            var message = "每组最多 64 个域名，用逗号分隔。请勿填入协议、端口、通配符或路径。";
+            var items = Regex.Split(value.Trim(), @"[\s,，]+").Where(s => s.Length != 0).ToArray();
+            if (items.Length == 0 || items.Length > 64 || value.Length > 4096) throw new ArgumentException(message);
+            var result = new List<string>();
+            var idn = new IdnMapping { UseStd3AsciiRules = true };
+            foreach (var item in items)
+            {
+                string name;
+                try { name = idn.GetAscii(item.TrimEnd('.')).ToLowerInvariant(); }
+                catch (ArgumentException) { throw new ArgumentException(message); }
+                if (name.Length > 253 || !name.Contains(".") || Uri.CheckHostName(name) != UriHostNameType.Dns ||
+                    Regex.IsMatch(name, @"\.(?:localhost|local|internal|lan|home\.arpa|[0-9]+|0x[0-9a-f]+)$"))
+                    throw new ArgumentException(message);
+                if (!result.Contains(name)) result.Add(name);
+            }
+            var joined = string.Join(",", result);
+            if (joined.Length > 4096) throw new ArgumentException(message);
+            return joined;
         }
 
         internal bool SameDestination(ServiceOptions other) =>

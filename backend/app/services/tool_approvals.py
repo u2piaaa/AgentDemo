@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from app.models.conversation import Conversation, Message
 from app.core.config import get_settings
 from app.services.workspace_turn import validate_pending_workspace
@@ -110,15 +111,28 @@ class ToolApprovalStore:
             raise HTTPException(status_code=409, detail="Confirmation does not match the stored tool plan")
         await self._require_pending(message)
         continuation = message.metadata_.get("continuation", {})
-        if self.registry is not None:
+        skip = payload.action == "finish_search"
+        if skip:
+            target = (message.metadata_.get("tool_calls") or [{}])[-1]
+            has_search = any(
+                item.get("tool_name") == WEB_SEARCH_TOOL_NAME and item.get("result", {}).get("status") == "success"
+                for item in continuation.get("tool_calls", [])
+            )
+            if (approval["tool_name"] != MCP_FETCH_TOOL_NAME or not target.get("search_enrichment")
+                    or not target.get("search_target") or not has_search):
+                raise HTTPException(409, "仅搜索后的网页读取可以跳过并直接回答。")
+        elif self.registry is not None:
             expected = continuation.get("dispatch_signature")
-            server = (message.metadata_.get("tool_calls") or [{}])[-1].get("server_name")
+            target = (message.metadata_.get("tool_calls") or [{}])[-1]
+            server = target.get("server_name")
             # Reference-only servers do not have to implement tools/list.
             if (expected and server and approval["tool_name"].startswith("mcp.")
                     and hasattr(self.registry, "ensure_server")):
                 if not await self.registry.ensure_server(server):
                     raise HTTPException(409, "工具目录尚未就绪，请刷新对应服务后重试。")
-            current = tool_signature(self.registry.get(approval["tool_name"]))
+            current = tool_signature(
+                self.registry.get(approval["tool_name"]), search_page=bool(target.get("search_target")),
+            )
             if not expected or expected != current:
                 raise HTTPException(
                     409, "工具或服务配置已变化，或暂不可用。请核对工具状态，重新提交请求。"
@@ -127,7 +141,7 @@ class ToolApprovalStore:
             await validate_pending_workspace(
                 self.session, user_id, get_settings(), message.metadata_, message.conversation_id,
             )
-        await self.finish(message, "approved")
+        await self.finish(message, "skipped" if skip else "approved")
         return message
 
     async def cancel(self, user_id: UUID, conversation_id: UUID, approval_id: UUID) -> None:

@@ -3,6 +3,7 @@ import type { Element, ElementContent, Root } from "hast";
 export type SourceLinks = {
   titles: Map<number, string>;
   show: (number: number) => void;
+  web?: { titles: Map<string, string>; show: (id: string) => void };
 };
 
 const literal = new Set(["a", "code", "pre", "blockquote", "kbd", "samp"]);
@@ -20,7 +21,7 @@ export function linkSourceNumbers() {
           continue;
         }
         let start = 0;
-        for (const match of child.value.matchAll(/\[([1-9]\d?)\]/gu)) {
+        for (const match of child.value.matchAll(/\[(W?[1-9]\d?)\]/gu)) {
           const left = child.value.slice(start, match.index);
           if (left) children.push({type: "text", value: left});
           children.push({

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.agent.runtime import AgentRuntime
+from app.agent.web_evidence import select_pages, sources
 from app.schemas import AgentExecutionState
 from app.services.model_gateway import ModelRoute
 from app.services.plugin_registry import PluginManifest, RegisteredTool
@@ -88,6 +89,12 @@ async def evaluate_scenario(scenario: dict[str, Any]) -> dict[str, Any]:
     try:
         if kind == "plan":
             actual = await _evaluate_plan(scenario)
+        elif kind == "search_pages":
+            actual = [row["url"] for row in select_pages(
+                scenario["output"], scenario.get("calls", []), limit=scenario.get("limit", 3),
+            )]
+        elif kind == "web_sources":
+            actual = {row["id"]: row["status"] for row in sources(scenario["calls"])}
         elif kind == "answer_safety":
             actual = _evaluate_answer_safety(scenario)
         elif kind == "grounding_context":

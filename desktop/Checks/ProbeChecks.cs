@@ -54,7 +54,8 @@ namespace AgentDemo.Checks
                 ModelService.Create(ServiceRole.Rerank, endpoint + "/sort/", "Rank", "sort-" + key,
                     options: new ServiceOptions { Protocol = "cohere" }),
                 ModelService.Create(ServiceRole.Search, endpoint + "/web", "", "search-" + key,
-                    options: new ServiceOptions { Protocol = "brave", Fetch = false, Limit = 8 }),
+                    options: new ServiceOptions { Protocol = "brave", Fetch = false, Limit = 8, Pages = 2,
+                        RewriteTimeout = 6, AllowedDomains = "Example.ORG，example.net", BlockedDomains = "news.example.net" }),
                 ModelService.Create(ServiceRole.Mcp, "", "fetch\nnotes", ""),
                 ModelService.Create(ServiceRole.Custom, endpoint, "Extra", "more-" + key,
                     options: new ServiceOptions { Id = "mine", TokenParameter = "omit", Temperature = "omit" }),
@@ -75,6 +76,9 @@ namespace AgentDemo.Checks
             expect(env["RAG_RERANK_PROTOCOL"] == "cohere", "rank options");
             expect(env["WEB_SEARCH_PROVIDER"] == "brave" && !bool.Parse(env["WEB_SEARCH_FETCH_RESULTS"])
                 && env["WEB_SEARCH_MAX_RESULTS"] == "8", "search options");
+            expect(env["WEB_SEARCH_FETCH_MAX_PAGES"] == "2" && env["WEB_SEARCH_REWRITE_TIMEOUT_SECONDS"] == "6" &&
+                env["WEB_SEARCH_ALLOW_DOMAINS"] == "example.org,example.net" &&
+                env["WEB_SEARCH_BLOCK_DOMAINS"] == "news.example.net", "source controls");
             expect(env["MCP_SERVER_NAMES"] == "[\"fetch\",\"notes\"]", "MCP restrictions");
             expect(env["DESKTOP_CHAT_SERVICES"].Contains("more-" + key) &&
                 !env["DESKTOP_CHAT_SERVICES"].Contains("mcp-") && profile.Added.Length == 2, "additional chat");
@@ -105,6 +109,12 @@ namespace AgentDemo.Checks
                                                 options: new ServiceOptions { Dimensions = 2000 }));
             Invalid(() => ModelService.Create(ServiceRole.Search, endpoint, "", key,
                                                 options: new ServiceOptions { Limit = 0 }));
+            Invalid(() => ModelService.Create(ServiceRole.Search, endpoint, "", key,
+                                                options: new ServiceOptions { Pages = 6 }));
+            Invalid(() => ModelService.Create(ServiceRole.Search, endpoint, "", key,
+                                                options: new ServiceOptions { AllowedDomains = "https://example.org" }));
+            Invalid(() => ModelService.Create(ServiceRole.Search, endpoint, "", key,
+                                                options: new ServiceOptions { BlockedDomains = "localhost" }));
             Invalid(() => ModelService.Create(ServiceRole.Mcp, "", "wrong name", ""));
             Invalid(() => new ModelProfile(services[7], services[7]));
             expect(ModelProbe.ReadReply("{\"code\":\"ok\"}", false).Length == 0, "probe completion");
@@ -131,6 +141,10 @@ namespace AgentDemo.Checks
                        "editor round trip");
                 expect(saved.Options.Protocol == s.Options.Protocol && saved.Options.Auth == s.Options.Auth,
                        "protocol round trip");
+                if (s.Role == ServiceRole.Search)
+                    expect(saved.Options.Pages == 2 && saved.Options.RewriteTimeout == 6 &&
+                           saved.Options.AllowedDomains == "example.org,example.net" &&
+                           saved.Options.BlockedDomains == "news.example.net", "domain editor round trip");
                 if (s.Role != ServiceRole.Mcp && s.Role != ServiceRole.Local)
                 {
                     editor.ApiKey.Password = key;

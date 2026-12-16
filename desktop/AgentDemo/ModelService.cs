@@ -170,6 +170,10 @@ namespace AgentDemo
                     env["WEB_SEARCH_REQUIRE_CONFIRMATION"] = opt.Confirm.ToString();
                     env["WEB_SEARCH_REWRITE_QUERY"] = opt.Rewrite.ToString();
                     env["WEB_SEARCH_FETCH_RESULTS"] = opt.Fetch.ToString();
+                    env["WEB_SEARCH_FETCH_MAX_PAGES"] = opt.Pages.ToString();
+                    env["WEB_SEARCH_REWRITE_TIMEOUT_SECONDS"] = opt.RewriteTimeout.ToString();
+                    env["WEB_SEARCH_ALLOW_DOMAINS"] = opt.AllowedDomains;
+                    env["WEB_SEARCH_BLOCK_DOMAINS"] = opt.BlockedDomains;
                     break;
                 case ServiceRole.Mcp:
                     env["MCP_CLIENT_ENABLED"] = (!Disabled).ToString();

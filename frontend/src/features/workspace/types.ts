@@ -57,6 +57,7 @@ export type Catalog = {
   search?: {
     provider: string; host: string | null; configured: boolean; max_results: number;
     timeout: number; require_confirmation: boolean; rewrite: boolean; fetch: boolean;
+    max_pages?: number; allowed_count?: number; blocked_count?: number;
   };
   mcp_client?: boolean;
   mcp_servers?: { name: string; transport: string; status: string }[];

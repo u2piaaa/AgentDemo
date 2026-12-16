@@ -3,6 +3,7 @@ import re
 
 from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from app.schemas import AgentExecutionState
+from app.services.web_search import get_search_provider, search_rows
 
 _DSML = r"(?:[|｜]*DSML[|｜]*\s*)?"
 _TOOL_TAG = r"(?:tool[_▁]calls?|invoke|function_calls?|tool_use|tool_response)"
@@ -166,10 +167,13 @@ class AgentResponsePolicy:
         if tool:
             answer = f"有，我已经加载了 `{tool.manifest.name}` 工具。用途：{tool.manifest.description}"
             if tool.manifest.name == WEB_SEARCH_TOOL_NAME:
-                answer += (
-                    "。它可以被自动触发或直接调用，但真实联网搜索还需要在后端 `.env` "
-                    "里配置 `WEB_SEARCH_PROVIDER` 和对应 API key。"
-                )
+                provider = get_search_provider(self.settings)
+                if provider.problem:
+                    answer += "。当前搜索服务尚未就绪，可在服务设置中选择提供方并检查连接。"
+                elif provider.name == "mock":
+                    answer += "。当前使用模拟数据，不会访问搜索引擎。"
+                else:
+                    answer += f"。当前配置为 {provider.name}，连接状态可在服务设置中测试。"
             return answer
 
         names = ", ".join(f"`{tool.manifest.name}`" for tool in tools[:24])
@@ -188,6 +192,10 @@ class AgentResponsePolicy:
             return None
         status = str(result.get("status") or "")
         if status == "success":
+            if latest["tool_name"] == WEB_SEARCH_TOOL_NAME and not search_rows(result.get("output")):
+                return ("没有找到符合条件的公开来源。请调整查询词、时间范围或域名筛选后重试。"
+                        if self._message_has_cjk(state.message)
+                        else "No matching public sources. Try different terms, dates or domain filters.")
             return None
         if latest.get("provider") == "mcp_server" and not latest.get("search_enrichment"):
             if self._message_has_cjk(state.message):
@@ -223,7 +231,7 @@ class AgentResponsePolicy:
             for item in state.tool_calls
             if item.get("tool_name") == MCP_FETCH_TOOL_NAME and item.get("search_enrichment")
         ]
-        if not enrichment_calls:
+        if not enrichment_calls or any(item.get("result", {}).get("approval_required") for item in enrichment_calls):
             return None
         if any(
             isinstance(item.get("result"), dict)
@@ -235,7 +243,7 @@ class AgentResponsePolicy:
         if not isinstance(result, dict):
             return None
         output = result.get("output")
-        results = self._search_result_items(output)[:5]
+        results = search_rows(output)[:5]
         if not results:
             return None
         provider = "web_search"

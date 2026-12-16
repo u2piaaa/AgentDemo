@@ -91,12 +91,17 @@ namespace AgentDemo
             SendDimensions.IsChecked = options.SendDimensions;
             Limit.Text = options.Limit.ToString();
             TimeoutSeconds.Text = options.Timeout.ToString();
+            PageLimit.Text = options.Pages.ToString();
+            RewriteSeconds.Text = options.RewriteTimeout.ToString();
+            AllowedDomains.Text = options.AllowedDomains;
+            BlockedDomains.Text = options.BlockedDomains;
             Confirm.IsChecked = options.Confirm;
             Rewrite.IsChecked = options.Rewrite;
             Fetch.IsChecked = options.Fetch;
             Address.Text = previous?.Endpoint ?? (role == ServiceRole.Local ? "http://127.0.0.1:8080/v1" : "");
             Names.Text = previous?.Models == null ? (mcp ? "fetch" : "") : string.Join(Environment.NewLine, previous.Models);
-            foreach (var item in new[] { Names, Limit, TimeoutSeconds, MaxTokens, Dimensions })
+            foreach (var item in new[] { Names, Limit, TimeoutSeconds, MaxTokens, Dimensions,
+                                         PageLimit, RewriteSeconds, AllowedDomains, BlockedDomains })
                 item.TextChanged += (_, __) => ResetCheck();
             Address.TextChanged += (_, __) => AddressChanged();
             Identifier.TextChanged += (_, __) => { AddressChanged(); UpdateMode(); };
@@ -191,6 +196,8 @@ namespace AgentDemo
             Dimensions = Number(Dimensions), SendDimensions = SendDimensions.IsChecked == true,
             Confirm = Confirm.IsChecked == true, Rewrite = Rewrite.IsChecked == true,
             Fetch = Fetch.IsChecked == true, Limit = Number(Limit), Timeout = Number(TimeoutSeconds),
+            Pages = Number(PageLimit), RewriteTimeout = Number(RewriteSeconds),
+            AllowedDomains = AllowedDomains.Text, BlockedDomains = BlockedDomains.Text,
         };
         private static int Number(TextBox box) => int.TryParse(box.Text.Trim(), out int value) ? value : 0;
 

@@ -140,7 +140,9 @@ code, pre { font-family: "Cascadia Code", Consolas, ui-monospace, monospace; fon
 .markdown-table tr:last-child td { border-bottom: 0; }
 .markdown-body input[type="checkbox"] { accent-color: var(--primary); }
 .image-description { color: var(--text-muted); font-style: italic; }
-.jump-latest { position: absolute; bottom: 205px; left: 50%; transform: translateX(-50%); border: 1px solid var(--line); border-radius: 24px; background: var(--surface); box-shadow: var(--shadow-sm); padding: 10px 15px; min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.jump-anchor { position: relative; flex: none; height: 0; }
+.message-list:has(+ .jump-anchor) { scroll-padding-bottom: 60px; }
+.jump-latest { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); border: 1px solid var(--line); border-radius: 24px; background: var(--surface); box-shadow: var(--shadow-sm); padding: 10px 15px; min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .stream-status { display: flex; align-items: center; gap: 8px; color: var(--text-muted); padding: 5px max(28px, calc((100% - 760px) / 2)); min-height: 25px; font-size: 12px; }
 
 /* Composer */
@@ -298,7 +300,6 @@ input:not([type="file"]):not([type="checkbox"]), select { min-height: 44px; bord
   .composer-footer { font-size: 10px; padding-top: 3px; }
   .composer-footer .text-link { font-size: 11px; }
   .stream-status { padding: 5px 22px; }
-  .jump-latest { bottom: 170px; }
   .schedule-composer { padding: 14px; gap: 8px; grid-template-columns: 1fr; }
   .schedule-composer label { margin-top: 5px; }
   .schedule-composer input, .schedule-composer select { width: 100%; font-size: 16px; }

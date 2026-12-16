@@ -183,6 +183,10 @@ class Settings(BaseSettings):
     web_search_require_confirmation: bool = False
     web_search_rewrite_query: bool = True
     web_search_fetch_results: bool = True
+    web_search_fetch_max_pages: int = Field(default=3, ge=0, le=5)
+    web_search_allow_domains: str = ""
+    web_search_block_domains: str = ""
+    web_search_rewrite_timeout_seconds: float = Field(default=4, gt=0, le=20)
     web_search_base_url: str = ""
     web_search_max_results: int = 5
     web_search_timeout_seconds: int = 10

@@ -214,6 +214,7 @@ export type AgentPlanData = {
 
 export type ToolCallData = {
   confirmed_approval_id?: string;
+  search_enrichment?: boolean;
   step?: number;
   source?: string;
   tool_name: string;
@@ -253,6 +254,8 @@ export type StreamEvent =
         conversation_id: string;
         citations: Citation[];
         tool_calls?: unknown[];
+        web_sources?: unknown[];
+        resolves_approval_id?: string;
         agent_run?: AgentRun;
         mcp_resources?: McpResource[];
         mcp_prompts?: McpPrompt[];

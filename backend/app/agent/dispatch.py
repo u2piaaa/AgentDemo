@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
 from app.agent.events import emit_event
+from app.agent.web_evidence import format_observation, select_pages
 from app.core.mcp_security import McpIdentity
 from app.schemas import AgentExecutionState, AgentToolPlan, ToolRunResponse
 from app.services.tool_identity import tool_signature
@@ -36,7 +37,9 @@ class ToolDispatcher:
             )
         # Keep a reference to this exact tool across awaits. A concurrent catalog
         # refresh cannot silently replace it between validation and dispatch.
-        signature = tool_signature(tool) if confirmed or plan.requires_confirmation else None
+        search_page = bool(state.confirmed_search_target)
+        signature = (tool_signature(tool, search_page=search_page)
+                     if confirmed or plan.requires_confirmation else None)
         if confirmed and (not signature or signature != self.approved_signature):
             return ToolRunResponse(
                 tool_name=plan.tool_name, status="failed",
@@ -51,7 +54,7 @@ class ToolDispatcher:
             identity=McpIdentity(user_id=state.user_id),
         )
         if getattr(result, "approval_required", False):
-            self.pending_signature = signature or tool_signature(tool)
+            self.pending_signature = signature or tool_signature(tool, search_page=search_page)
         return result
 
     async def execute(self, state: AgentExecutionState, *, confirmed: bool) -> None:
@@ -73,7 +76,7 @@ class ToolDispatcher:
         if target:
             call["search_target"] = target
             state.confirmed_search_target = None
-            observation = self.runtime._format_search_fetch_observation(result, target)
+
         elif (plan.tool_name.startswith("mcp_ref.") and result.status == "success"
               and isinstance(result.output, dict)):
             entry = {**result.output, "server_name": plan.server_name}
@@ -81,12 +84,9 @@ class ToolDispatcher:
                 state.mcp_resources.append(entry)
             else:
                 state.mcp_prompts.append(entry)
-            observation = f"Loaded {plan.provider_tool_id} from {plan.server_name} as quoted context."
-        else:
-            observation = self.runtime._format_tool_observation(result)
         output = result.model_dump()
         state.tool_calls.append({**call, "result": output})
-        state.observations.append(observation)
+        state.observations.append(format_observation(call, result, state.tool_calls))
         emit_event("tool_result", output)
 
         if result.approval_required:
@@ -97,7 +97,15 @@ class ToolDispatcher:
             self._finish_pages(state)
 
     async def _queue_pages(self, state: AgentExecutionState, result: ToolRunResponse):
-        if not self.runtime.settings.web_search_fetch_results:
+        config = self.runtime.settings
+        budget = config.web_search_fetch_max_pages
+        if not config.web_search_fetch_results or budget == 0:
+            return
+        if self.runtime.agent_mode:
+            budget = min(budget, max(0, self.runtime.step_limit - len(state.tool_calls)))
+        targets = select_pages(result.output, state.tool_calls, limit=budget)
+        if not targets:
+            state.observations.append("No further pages selected. Use the available search excerpts.")
             return
         registry = self.runtime.plugin_registry
         if registry and hasattr(registry, "ensure_server"):
@@ -110,16 +118,12 @@ class ToolDispatcher:
                 "Fall back to the web search titles, snippets, and source URLs."
             )
             return
-        state.search_fetch_targets = self.runtime._search_result_fetch_targets(result)
-        if not state.search_fetch_targets:
-            state.observations.append(
-                "Search results did not include any unique http/https URLs. "
-                "Fall back to the search snippets."
-            )
+        state.search_fetch_targets = targets
 
     def page_plan(self, target: dict[str, str]) -> AgentToolPlan | None:
         tool = self._get(MCP_FETCH_TOOL_NAME)
-        if not tool or not tool.manifest.enabled or not self.runtime.settings.web_search_fetch_results:
+        if (not tool or not tool.manifest.enabled or not self.runtime.settings.web_search_fetch_results
+                or not self.runtime.settings.web_search_fetch_max_pages):
             return None
         return AgentToolPlan(
             no_tool=False, source="page", tool_name=tool.manifest.name, provider=tool.provider,

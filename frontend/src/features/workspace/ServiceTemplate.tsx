@@ -31,6 +31,8 @@ type Options = {
   confirm: boolean;
   fetch: boolean;
   rewrite: boolean;
+  pages: number;
+  rewriteTimeout: number;
 };
 
 export function deploymentTemplate(id: ServiceRole, options: Options) {
@@ -62,7 +64,9 @@ export function deploymentTemplate(id: ServiceRole, options: Options) {
       return ["WEB_SEARCH_PROVIDER=" + protocol, "WEB_SEARCH_BASE_URL=", "WEB_SEARCH_API_KEY=",
         "WEB_SEARCH_AUTH=" + auth, "WEB_SEARCH_MAX_RESULTS=5", "WEB_SEARCH_TIMEOUT_SECONDS=10",
         "WEB_SEARCH_REQUIRE_CONFIRMATION=" + confirm, "WEB_SEARCH_REWRITE_QUERY=" + rewrite,
-        "WEB_SEARCH_FETCH_RESULTS=" + fetch].join("\n");
+        "WEB_SEARCH_FETCH_RESULTS=" + fetch, "WEB_SEARCH_FETCH_MAX_PAGES=" + options.pages,
+        "WEB_SEARCH_REWRITE_TIMEOUT_SECONDS=" + options.rewriteTimeout,
+        "WEB_SEARCH_ALLOW_DOMAINS=", "WEB_SEARCH_BLOCK_DOMAINS="].join("\n");
     case "mcp":
       if (protocol === "off") return "MCP_CLIENT_ENABLED=false";
       return ["MCP_CLIENT_ENABLED=true", "MCP_CONFIG_PATH=../mcp.servers.json",
@@ -74,7 +78,7 @@ export function ServiceTemplate({ id, title }: { id: ServiceRole; title: string 
   const choices = protocols[id];
   const [options, set] = useState<Options>({
     protocol: choices[0][0], auth: "auto", full: false, dimensions: 1536, requestDimensions: false,
-    confirm: true, fetch: true, rewrite: true,
+    confirm: true, fetch: true, rewrite: true, pages: 3, rewriteTimeout: 4,
   });
   const change = (patch: Partial<Options>) => set((o) => ({ ...o, ...patch }));
   const body = deploymentTemplate(id, options);
@@ -129,9 +133,19 @@ export function ServiceTemplate({ id, title }: { id: ServiceRole; title: string 
             <label><input type="checkbox" checked={options.confirm}
               onChange={(e) => change({ confirm: e.target.checked })} />搜索前确认</label>
             <label><input type="checkbox" checked={options.rewrite}
-              onChange={(e) => change({ rewrite: e.target.checked })} />允许模型改写搜索词</label>
+              onChange={(e) => change({ rewrite: e.target.checked })} />自动搜索时允许模型改写</label>
             <label><input type="checkbox" checked={options.fetch}
               onChange={(e) => change({ fetch: e.target.checked })} />申请读取结果原文</label>
+            {options.fetch && <label>原文页数上限
+              <select value={options.pages} onChange={(e) => change({ pages: Number(e.target.value) })}>
+                {[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n} 页</option>)}
+              </select>
+            </label>}
+            {options.rewrite && !options.confirm && <label>改写超时
+              <select value={options.rewriteTimeout} onChange={(e) => change({rewriteTimeout:Number(e.target.value)})}>
+                {[1, 2, 4, 8, 12, 20].map(n => <option key={n} value={n}>{n} 秒</option>)}
+              </select>
+            </label>}
           </>
         )}
       </fieldset>

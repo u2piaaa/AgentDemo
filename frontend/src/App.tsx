@@ -994,7 +994,7 @@ export function App() {
     }
   }
 
-  async function handleConfirmTool(assistantSourceId: string, tool: ToolTrace) {
+  async function handleConfirmTool(assistantSourceId: string, tool: ToolTrace, finishSearch = false) {
     if (!activeConversationId || isStreaming || cancellingApproval) return;
     const originalMessage = approvalMessage(assistantSourceId, messages, earlierTools);
     if (!originalMessage) {
@@ -1008,9 +1008,9 @@ export function App() {
     followLatest.current = true;
     pendingConfirmationConversationRef.current = null;
     const assistantMessageId = makeClientId("assistant-confirmed");
-    setConfirmationDecisions((current) => ({ ...current, [tool.id]: "confirmed" }));
+    setConfirmationDecisions((current) => ({ ...current, [tool.id]: finishSearch ? "skipped" : "confirmed" }));
     setIsStreaming(true);
-    setStatus(`正在继续执行 ${tool.tool_name}`);
+    setStatus(finishSearch ? "正在根据已取得的内容回答" : `正在继续执行 ${tool.tool_name}`);
     const initialTrace = createExecutionTrace();
     executionTraceRef.current = { ...executionTraceRef.current, [assistantMessageId]: initialTrace };
     setExecutionTraces((current) => ({ ...current, [assistantMessageId]: initialTrace }));
@@ -1024,6 +1024,7 @@ export function App() {
         {
           conversationId: activeConversationId,
           approvalId: tool.approval_id,
+          action: finishSearch ? "finish_search" : "execute",
           message: originalMessage,
           toolName: tool.tool_name,
           arguments: tool.arguments,
@@ -1086,6 +1087,7 @@ export function App() {
             {
               id: toolId,
               confirmed_approval_id: event.data.confirmed_approval_id,
+              search_enrichment: event.data.search_enrichment,
               step: event.data.step,
               source: event.data.source,
               tool_name: event.data.tool_name,
@@ -1135,6 +1137,7 @@ export function App() {
       if (event.data.workspace?.episode_id || event.data.workspace?.memory_saved?.length) desk.refresh();
       setMessages(current => current.map(m => m.id === assistantMessageId ? {
         ...m, metadata: { ...m.metadata, preview: false, workspace: event.data.workspace,
+          web_sources: event.data.web_sources, resolves_approval_id: event.data.resolves_approval_id,
           answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls, agent_run: event.data.agent_run }
       } : m));
       setStatus(awaitingConfirmation ? "等待工具确认" : "已完成");
@@ -1281,7 +1284,7 @@ export function App() {
       <ExecutionTraceCard trace={trace} decisions={confirmationDecisions}
         active={isStreaming && message.id === messages.at(-1)?.id}
         busy={isStreaming || cancellingApproval}
-        onConfirm={tool => void handleConfirmTool(message.id, tool)}
+        onConfirm={(tool, finish) => void handleConfirmTool(message.id, tool, finish)}
         onCancel={tool => void handleCancelTool(tool)}/>
     );
   }
@@ -1634,11 +1637,11 @@ export function App() {
                 </article>
               ))}
             </div>
-            {showJumpToLatest && <button className="jump-latest" type="button" onClick={() => {
+            {showJumpToLatest && <div className="jump-anchor"><button className="jump-latest" type="button" onClick={() => {
               followLatest.current = true;
               if (messageListRef.current) messageListRef.current.scrollTop = messageListRef.current.scrollHeight;
               setShowJumpToLatest(false);
-            }}><ArrowDown size={16} /> 回到底部</button>}
+            }}><ArrowDown size={16} /> 回到底部</button></div>}
             {isStreaming && <div className="stream-status" role="status"><Loader2 className="spin" size={14} />{status}</div>}
             {feedback && <div className="chat-feedback" role="alert">
               <span>{feedback.message}</span>

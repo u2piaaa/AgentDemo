@@ -15,6 +15,7 @@ const stopReasons: Record<string, string> = {
   catalog_changed: "工具目录发生变化，本轮不执行新建议。",
   duplicate: "已跳过相同操作，使用上次结果。",
   context_limit: "问题接近长度上限，已为回答保留空间。",
+  snippets_only: "已跳过后续网页读取，使用已有来源回答。",
   no_tools: "当前没有可选工具，使用已有内容回答。",
   tool_failed: "上一步没有取得完整结果，停止追加操作。",
   needs_arguments: "工具还需要参数，请补充信息后重试。",
@@ -27,7 +28,7 @@ export function providerLabel(provider: string | undefined, name?: string): stri
 
 type TraceActions = {
   busy: boolean;
-  onConfirm: (tool: ToolTrace) => void;
+  onConfirm: (tool: ToolTrace, finishSearch?: boolean) => void;
   onCancel: (tool: ToolTrace) => void;
 };
 
@@ -49,11 +50,11 @@ function RunProgress({ run, label }: { run: AgentRun; label: string }) {
 function ToolStep({ tool, decision, actions }: {
   tool: ToolTrace; decision?: ConfirmationDecision; actions: TraceActions;
 }) {
-  const decided = decision === "confirmed" || decision === "cancelled";
+  const decided = decision === "confirmed" || decision === "cancelled" || decision === "skipped";
   const pending = !decided && isPending(tool);
-  const status = decided ? decision === "confirmed" ? "approved" : "cancelled" : tool.status;
+  const status = decided ? decision === "confirmed" ? "approved" : decision : tool.status;
   const Icon = pending ? ShieldCheck : status === "running" ? Loader2 :
-    status === "success" || status === "approved" ? CheckCircle2 : status === "cancelled" ? PauseCircle : XCircle;
+    status === "success" || status === "approved" ? CheckCircle2 : ["cancelled", "skipped"].includes(status) ? PauseCircle : XCircle;
   const source = tool.source === "model" ? "模型建议" : tool.source === "page" ? "核对搜索结果" :
     tool.source === "direct" ? "指定操作" : "";
   const showReason = tool.reason && !["model", "approved"].includes(tool.source ?? "");
@@ -73,6 +74,7 @@ function ToolStep({ tool, decision, actions }: {
           {tool.provider_tool_id && tool.provider_tool_id !== tool.tool_name && <code>{tool.provider_tool_id}</code>}
           {source && <span>{source}</span>}
         </div>
+        {tool.page_title && <p><strong>{tool.page_title}</strong></p>}
         {showReason && <p>{displayLabel(tool.reason!)}</p>}
         <pre tabIndex={pending ? 0 : undefined} aria-label="工具参数" dir="ltr">
           {pending ? JSON.stringify(tool.arguments, null, 2) : compactSummary(tool.arguments, 500)}
@@ -81,12 +83,17 @@ function ToolStep({ tool, decision, actions }: {
         {tool.error && !pending && !decided && <p className="inline-error">{displayLabel(tool.error)}</p>}
         {pending && (
           <div className="confirmation-box">
-            <p>请核对目标与完整参数。本次只批准上面这一项操作。</p>
+            <p>{tool.search_enrichment ? "可确认读取此页，或跳过剩余网页，用已有内容回答。" :
+              "请核对目标与完整参数。本次只批准上面这一项操作。"}</p>
             <div className="confirmation-actions">
               <button className="primary-action compact" type="button" disabled={actions.busy || !tool.approval_id}
                 onClick={() => actions.onConfirm(tool)}>
                 <Check size={15} aria-hidden="true"/>确认执行
               </button>
+              {tool.search_enrichment && <button className="secondary-action compact" type="button"
+                disabled={actions.busy || !tool.approval_id} onClick={() => actions.onConfirm(tool, true)}>
+                用已有内容回答
+              </button>}
               <button className="secondary-action compact" type="button" disabled={actions.busy || !tool.approval_id}
                 onClick={() => actions.onCancel(tool)}>
                 <X size={15} aria-hidden="true"/>取消
@@ -105,10 +112,11 @@ export function ExecutionTraceCard({ trace, decisions, active, ...actions }: Tra
 }) {
   const { run, statuses, toolCalls, error, plans } = trace;
   const latest = toolCalls.at(-1);
-  const pending = toolCalls.some(t => isPending(t) && !["cancelled", "confirmed"].includes(decisions[t.id]));
+  const pending = toolCalls.some(t => isPending(t) && !["cancelled", "confirmed", "skipped"].includes(decisions[t.id]));
   const decided = latest && decisions[latest.id];
   const approval = latest?.approval_status;
   const label = pending ? "等待确认" : error ? "运行中断" :
+    decided === "skipped" || approval === "skipped" ? "已跳过" :
     decided === "cancelled" || approval === "cancelled" ? "已取消" :
     approval === "expired" ? "已过期" : approval === "failed" ? "运行中断" :
     decided === "confirmed" || approval === "completed" || approval === "approved" ? "已批准" :

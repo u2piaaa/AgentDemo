@@ -80,6 +80,7 @@ class ChatRequest(BaseModel):
 
 class ToolConfirmationRequest(BaseModel):
     conversation_id: UUID
+    action: Literal["execute", "finish_search"] = "execute"
     approval_id: UUID | None = None
     message: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)

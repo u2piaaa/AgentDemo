@@ -233,3 +233,10 @@
   .chat-control.agent-control, .chat-control.persona-control { padding-inline: 6px; min-width: 32px; }
   .chat-control.scope-control { min-width: 0; }
 }
+
+/* Keep the return action out of the reading area on narrow panes. */
+@container canvas (max-width: 650px) {
+  .chat-panel .jump-anchor { height: 50px; display: grid; place-items: center; }
+  .chat-panel .jump-latest { position: static; transform: none; padding: 7px 14px; }
+  .chat-panel .message-list:has(+ .jump-anchor) { scroll-padding-bottom: 14px; }
+}

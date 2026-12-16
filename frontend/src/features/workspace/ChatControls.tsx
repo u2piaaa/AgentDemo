@@ -39,7 +39,8 @@ import type { DraftMessage } from "../runtime/runtimeTrace";
 import { CopyButton, MessageContent } from "../chat/MessageContent";
 import { Emblem } from "./Shared";
 import { ModelSettingsLink, inClient, onDevice } from "./LocalAccess";
-import { fetchedSources } from "./fetchedSources";
+import { fetchedSources, webEvidence, type WebExcerpt } from "./fetchedSources";
+import { WebSources } from "./WebSources";
 import { useAction, useWorkspace } from "./Workspace";
 import {
   agentLimit,
@@ -870,12 +871,32 @@ export function AnswerBody({
   const meta = message.metadata ?? message.metadata_ ?? {};
   const trace = meta.workspace as WorkspaceTrace | undefined;
   const answers = (meta.answers ?? []) as Answer[];
-  const excerpts = fetchedSources(meta.tool_calls);
+  const web = useMemo(() => webEvidence(meta.web_sources, meta.tool_calls), [meta.web_sources, meta.tool_calls]);
+  const excerpts = useMemo(() => web.length ? [] : fetchedSources(meta.tool_calls), [meta.tool_calls, web]);
+  const evidence = useRef<HTMLDivElement>(null);
+  function saveWeb({ url, content }: WebExcerpt) {
+    open({
+      type: "add", mode: "web", url, content,
+      ids: trace?.options.scope.space_ids.filter(id => spaces.some(s => s.id === id)) ?? [],
+    });
+  }
   const citations = (meta.citations ?? []) as Citation[];
   const list = useRef<HTMLDivElement>(null);
   const sources = useMemo(() => {
-    if (!citations.length) return;
+    if (!citations.length && !web.length) return;
     return {
+      web: {
+        titles: new Map(web.map(item => [item.id, item.title])),
+        show(id: string) {
+          const item = evidence.current?.querySelector<HTMLDetailsElement>(`details[data-source="${id}"]`);
+          if (!item) return;
+          const parent = item.closest<HTMLDetailsElement>(".web-more");
+          if (parent) parent.open = true;
+          item.open = true;
+          item.querySelector("summary")?.focus({ preventScroll: true });
+          item.scrollIntoView({ block: "nearest" });
+        },
+      },
       titles: new Map(citations.map((c, i) => [c.source_number ?? i + 1, c.title])),
       show(number: number) {
         const item = list.current?.querySelector<HTMLDetailsElement>(`details[data-number="${number}"]`);
@@ -885,7 +906,7 @@ export function AnswerBody({
         item.scrollIntoView({ block: "nearest" });
       },
     };
-  }, [citations]);
+  }, [citations, web]);
   const persistent = !busy && !message.id.startsWith("assistant-");
   const branch = (answer_index?: number) =>
     action.run(async () => {
@@ -1124,6 +1145,7 @@ export function AnswerBody({
           ))}
         </div>
       )}
+      <WebSources list={evidence} rows={web} onSave={persistent ? saveWeb : undefined}/>
       {persistent && !!excerpts.length && (
         <div className="row-actions fetched-sources">
           {excerpts.map(({ url, content, host }, i) => (
@@ -1132,17 +1154,7 @@ export function AnswerBody({
               className="text-link"
               type="button"
               title={url}
-              onClick={() =>
-                open({
-                  type: "add",
-                  mode: "web",
-                  url,
-                  content,
-                  ids:
-                    trace?.options.scope.space_ids.filter((id) => spaces.some((space) => space.id === id)) ??
-                    [],
-                })
-              }
+              onClick={() => saveWeb({url, host, content})}
             >
               <Globe2 size={15} /> 保存网页内容 · {host}
               {excerpts.length > 1 ? ` (${i + 1})` : ""}

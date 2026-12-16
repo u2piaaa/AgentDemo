@@ -9,8 +9,10 @@ from fastapi import HTTPException
 import httpx
 
 from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
-from app.agent.tool_selection import mentioned_urls, shortlist
+from app.agent.tool_selection import shortlist
+from app.core.public_web import mentioned_urls
 from app.core.mcp_security import validate_mcp_fetch_url
+from app.services.web_search import get_search_provider
 from app.schemas import AgentExecutionState, AgentToolPlan
 from app.services.chat_protocols import ModelResponseError
 from app.services.plugin_registry import RegisteredTool
@@ -109,7 +111,10 @@ async def choose_action(runtime: "AgentRuntime", state: AgentExecutionState) -> 
         return stop("context_limit", "问题已接近上下文上限，保留空间用于回答。")
     offers = shortlist(
         runtime._available_tools(), state.message, limit=settings.agent_planner_max_tools,
-        budget=budget, allow_search=settings.web_search_rewrite_query,
+        budget=budget, allow_search=bool(
+            settings.web_search_rewrite_query and not settings.web_search_require_confirmation
+            and not get_search_provider(settings).problem
+        ),
         # Pages found by search have their own queue. Never allow a model to
         # invent a new destination from an untrusted page.
         allow_fetch=bool(mentioned_urls(state.message)),

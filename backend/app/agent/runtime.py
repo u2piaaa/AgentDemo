@@ -5,7 +5,6 @@ from dataclasses import asdict
 import json
 import logging
 import re
-from urllib.parse import urlparse
 from uuid import UUID, uuid4
 
 import httpx
@@ -19,16 +18,13 @@ from app.services.earlier_messages import EarlierTurn, recall
 from app.agent.graph import build_agent_graph
 from app.agent.nodes import AgentGraphNodes
 from app.agent.context_budget import TRUNCATED, fit_context
-from app.agent.constants import (
-    MCP_FETCH_TOOL_NAME,
-    WEB_SEARCH_TOOL_NAME,
-)
 from app.agent.response_policy import AgentResponsePolicy, AnswerStream
 from app.agent.state import AgentGraphState
 from app.core.config import get_settings
 from app.agent.dispatch import ToolDispatcher
 from app.agent.routes import DirectRoutes
 from app.agent.planner import choose_action
+from app.agent.web_evidence import evidence_metadata
 from app.models.conversation import Conversation, MemorySummary, Message
 from app.models.base import utc_now
 from app.schemas import (
@@ -52,9 +48,6 @@ from app.services.workspace_turn import WorkspaceTurn, bind_scope, resolve_turn
 from app.workspace_schemas import WorkspaceOptions
 
 logger = logging.getLogger(__name__)
-
-SEARCH_FETCH_MAX_PAGES = 3
-
 
 class AgentRuntime(AgentResponsePolicy):
     def __init__(
@@ -206,12 +199,22 @@ class AgentRuntime(AgentResponsePolicy):
             )},
             "confirmed_search_target": (approval.metadata_.get("tool_calls") or [{}])[-1].get("search_target"),
         }
+        skipped = stored["status"] == "skipped"
+        if skipped:
+            state.update(
+                finish_search=True, search_fetch_targets=[], confirmed_search_target=None,
+                confirmed_tool_name=None, confirmed_arguments={}, confirmed_reason="",
+            )
+            state["observations"] = [*state["observations"],
+                "The user skipped further page reads. Answer only from evidence already available. "
+                "Label search snippets as excerpts. Never claim to have read skipped pages."]
         completed = False
         try:
             async with aclosing(self._run_graph(state)) as events:
                 async for event in events:
                     if event["event"] == "done":
-                        await self.approvals.finish(approval, "completed")
+                        if not skipped:
+                            await self.approvals.finish(approval, "completed")
                         completed = True
                     yield event
         except Exception as exc:
@@ -276,7 +279,7 @@ class AgentRuntime(AgentResponsePolicy):
 
     def _graph_config(self, state: AgentGraphState) -> dict:
         conversation_id = state.get("conversation_id")
-        config = {"recursion_limit": 16 + 2 * state["max_tool_rounds"] + 2 * SEARCH_FETCH_MAX_PAGES}
+        config = {"recursion_limit": 16 + 2 * state["max_tool_rounds"] + 2 * self.settings.web_search_fetch_max_pages}
         if conversation_id is not None:
             config["configurable"] = {"thread_id": str(conversation_id)}
         return config
@@ -540,6 +543,7 @@ class AgentRuntime(AgentResponsePolicy):
                 "mcp_resources": state.mcp_resources,
                 "mcp_prompts": state.mcp_prompts,
                 "tool_calls": state.tool_calls,
+                **evidence_metadata(state.tool_calls),
                 # Personal turns expose the number used without copying the summary
                 # into another permanent message on every answer.
                 **({} if state.workspace else {"memory_summaries": state.memory_summaries}),
@@ -575,116 +579,6 @@ class AgentRuntime(AgentResponsePolicy):
 
     async def _execute_tool_plan(self, state: AgentExecutionState) -> ToolRunResponse:
         return await self.dispatcher.run(state)
-
-    def _format_tool_observation(self, result: ToolRunResponse) -> str:
-        if result.status == "success":
-            output = self._tool_output_text(result)
-            if result.tool_name == WEB_SEARCH_TOOL_NAME:
-                return (
-                    "Web search results. Use these results for current external facts and cite "
-                    f"result URLs when answering:\n{output}"
-                )
-            if result.tool_name == MCP_FETCH_TOOL_NAME:
-                url = ""
-                if isinstance(result.output, dict):
-                    url = str(result.output.get("url") or "")
-                    if not url:
-                        raw = result.output.get("raw")
-                        if isinstance(raw, dict):
-                            url = str(raw.get("url") or "")
-                return (
-                    "Fetched web page content. Summarize the content from this page and preserve "
-                    f"the source URL in the answer: {url}\n{output}"
-                )
-            if result.tool_name.startswith("mcp.github."):
-                return (
-                    "GitHub repository content. Analyze this repository or code file from "
-                    f"the GitHub MCP result and mention the source GitHub URL if available:\n{output}"
-                )
-            if result.tool_name.startswith("mcp.huggingface."):
-                return (
-                    "Hugging Face Hub MCP results. Use these results for Hugging Face models, "
-                    "datasets, Spaces, papers, documentation, or repository details; preserve "
-                    f"Hub links or resource IDs in the answer:\n{output}"
-                )
-            return f"{result.tool_name} succeeded: {output}"
-        return f"{result.tool_name} failed with status {result.status}: {result.error}"
-
-    def _tool_output_text(self, result: ToolRunResponse) -> str:
-        if isinstance(result.output, dict):
-            content = result.output.get("content")
-            if isinstance(content, str):
-                return content
-        if isinstance(result.output, str):
-            return result.output
-        if result.output is not None:
-            return json.dumps(result.output, ensure_ascii=False, default=str)
-        return result.output_summary or ""
-
-    def _format_search_fetch_observation(
-        self, result: ToolRunResponse, target: dict[str, str]
-    ) -> str:
-        url = target["url"]
-        title = target.get("title") or "(untitled)"
-        snippet = target.get("snippet") or ""
-        if result.status == "success":
-            output = self._tool_output_text(result)
-            return (
-                "Search result page content. This body text was fetched from one of the "
-                "web_search result URLs. Summarize and analyze this body content, compare it "
-                "with the other fetched pages when available, and preserve the source URL.\n"
-                f"Title: {title}\nURL: {url}\nSearch snippet: {snippet}\nFetched content:\n{output}"
-            )
-        return (
-            "Search result page fetch failed. Skip this source if other fetched pages are "
-            "available; if every page fetch failed, fall back to search result snippets and "
-            "explain the body-fetch failure.\n"
-            f"Title: {title}\nURL: {url}\nSearch snippet: {snippet}\n"
-            f"Error: {result.error or result.status}"
-        )
-
-    def _search_result_fetch_targets(self, search_result: ToolRunResponse) -> list[dict[str, str]]:
-        targets: list[dict[str, str]] = []
-        seen_urls: set[str] = set()
-        for item in self._search_result_items(search_result.output):
-            if not isinstance(item, dict):
-                continue
-            url = str(item.get("url") or "").strip()
-            url = url.rstrip(".,;:!?)\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\u3011\u300d'\"")
-            if not self._is_http_url(url):
-                continue
-            key = url.lower()
-            if key in seen_urls:
-                continue
-            seen_urls.add(key)
-            targets.append(
-                {
-                    "url": url,
-                    "title": str(item.get("title") or ""),
-                    "snippet": str(item.get("snippet") or ""),
-                }
-            )
-            if len(targets) >= SEARCH_FETCH_MAX_PAGES:
-                break
-        return targets
-
-    def _search_result_items(self, output) -> list:
-        payload = output
-        if isinstance(payload, str):
-            try:
-                payload = json.loads(payload)
-            except json.JSONDecodeError:
-                return []
-        if not isinstance(payload, dict):
-            return []
-        results = payload.get("results")
-        return results if isinstance(results, list) else []
-
-    def _is_http_url(self, url: str) -> bool:
-        if not url:
-            return False
-        parsed = urlparse(url)
-        return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
     async def _ensure_conversation(self, request: ChatRequest) -> Conversation:
         if request.conversation_id is not None:

@@ -255,6 +255,11 @@ class ToolExecutor:
 
     def _limit_output(self, tool: RegisteredTool, output: Any) -> Any:
         max_chars = self._output_limit(tool)
+        if (tool.manifest.name == "web_search" and isinstance(output, dict)
+                and isinstance(output.get("results"), list) and not self._is_mcp_error_output(output)):
+            from app.services.web_search import bounded_search
+
+            return bounded_search(output, max_chars)
         if isinstance(output, str):
             return output[:max_chars]
         remaining, truncated = max_chars, False

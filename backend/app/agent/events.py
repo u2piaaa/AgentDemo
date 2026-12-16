@@ -5,6 +5,7 @@ from uuid import UUID
 from langgraph.config import get_stream_writer
 
 from app.agent.state import AgentGraphState
+from app.agent.web_evidence import evidence_metadata
 from app.schemas import AgentExecutionState
 
 
@@ -34,6 +35,8 @@ def done_event(conversation_id: UUID, state: AgentExecutionState, route) -> dict
             "mcp_resources": state.mcp_resources,
             "mcp_prompts": state.mcp_prompts,
             "tool_calls": state.tool_calls,
+            **evidence_metadata(state.tool_calls),
+            **({"resolves_approval_id": str(state.approval_id)} if state.approval_id else {}),
             "trace_id": state.trace_id,
             "model_route": asdict(route),
             **({"agent_run": state.agent_run} if state.agent_run else {}),

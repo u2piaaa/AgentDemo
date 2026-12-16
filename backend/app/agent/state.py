@@ -23,6 +23,7 @@ class AgentGraphState(TypedDict, total=False):
     tool_calls: list[dict[str, Any]]
     observations: list[str]
     search_fetch_targets: list[dict[str, str]]
+    finish_search: bool
     confirmed_search_target: dict[str, str] | None
     final_answer: str
     context_budget: dict[str, int]
