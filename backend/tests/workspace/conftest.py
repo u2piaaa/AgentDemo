@@ -36,6 +36,8 @@ async def ws(monkeypatch):
     settings = get_settings()
     for key in ("agent_access_token", "llm_api_key", "openai_api_key", "deepseek_api_key"):
         monkeypatch.setattr(settings, key, "")
+    for name in ("secondary_llm_base_url", "embedding_base_url", "rag_rerank_url"):
+        monkeypatch.setattr(settings, name, "")
     app = create_app()
     app.dependency_overrides[get_session] = connection
     app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=ctx.uid)

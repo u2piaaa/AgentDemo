@@ -22,6 +22,8 @@ async def test_queued_and_scheduled_turns_pin_selection_and_do_not_reconfigure_c
         yield "model result"
 
     monkeypatch.setattr(get_settings(), "llm_api_key_required", False)
+    monkeypatch.setattr(get_settings(), "llm_base_url", "http://127.0.0.1:9000/v1")
+    monkeypatch.setattr(get_settings(), "llm_chat_model", "chat")
     monkeypatch.setattr(ModelGateway, "stream_reply", reply)
     sid = (await client.post("spaces", json={"name": "报告"})).json()["id"]
     await client.post("items", json={"title": "报告", "content": "复盘 XT-512", "space_ids": [sid]})

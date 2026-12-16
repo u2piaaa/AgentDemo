@@ -11,6 +11,7 @@ from app.services.retrieval_reranker import RetrievalReranker, diverse_indices
 def settings(**overrides):
     return Settings(
         rag_rerank_mode="api",
+        rag_rerank_model="jina-reranker-v3.5",
         rag_rerank_url="https://reranker.example/v1/rerank",
         rag_rerank_api_key="synthetic-test-key",
         **overrides,

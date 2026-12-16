@@ -487,3 +487,41 @@ async def test_invalid_memory_output_is_not_saved_or_marked_processed(database, 
         assert not await memory(session, users[0], gateway).update(conversations[0])
         conversation = await session.get(Conversation, conversations[0])
         assert "memory_cursor" not in conversation.metadata_
+
+
+async def test_vector_search_binds_model_and_endpoint_without_binding_api_keys(database):
+    sessions, users, conversations = database
+    async with sessions() as session:
+        rag = RagService(session, users[0])
+        rag._embed_or_empty = query_embedding
+        initial = Settings(
+            _env_file=None, embedding_base_url="https://vector.example/a",
+            embedding_api_key="private-key", embedding_model="first",
+        )
+        rag.model_gateway.settings = initial
+        doc = await rag.index_text(KnowledgeDocumentCreate(
+            title="Aurora", content="Aurora project", conversation_id=conversations[0],
+        ))
+        assert doc.metadata_["embedding_service"] == initial.embedding.signature
+        assert "vector.example" not in str(doc.metadata_) and "private-key" not in str(doc.metadata_)
+
+        async def find(**updates):
+            rag.model_gateway.settings = initial.model_copy(update=updates)
+            return [r.document_id for r in await rag._search_by_vector("query", conversations[0], 5)]
+
+        assert await find(embedding_api_key="rotated") == [str(doc.id)]
+        assert await find(embedding_model="second") == []
+        assert await find(embedding_base_url="https://vector.example/b") == []
+        assert await rag._search_by_keywords("Aurora", conversations[0], 5)
+        rag.offline = True
+        await rag.reindex_document(doc.id)
+        assert doc.metadata_["embedding_service"] == initial.embedding.signature
+        rag.offline = False
+        await rag.reindex_document(doc.id)
+        assert await find(embedding_base_url="https://vector.example/b") == [str(doc.id)]
+        assert await find() == []
+        # Version 1.2 stored only the model. Keep its same-model index usable.
+        doc.metadata_ = {"embedding_model": "first"}
+        await session.commit()
+        assert await find() == [str(doc.id)]
+        assert await find(embedding_model="second") == []

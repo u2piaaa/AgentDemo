@@ -180,7 +180,8 @@ class RagService:
                 "local_chunks": len(local),
                 "local_model": local_encoder.MODEL_ID if local else None,
                 "retrieval_mode": "hybrid" if embeddings else "keyword",
-                "embedding_model": self.model_gateway.settings.openai_embedding_model,
+                "embedding_model": self.model_gateway.settings.embedding.model if embeddings else None,
+                "embedding_service": self.model_gateway.settings.embedding.signature if embeddings else None,
                 "contextualization": "extractive-headings-v1",
             },
         )
@@ -258,10 +259,10 @@ class RagService:
             "embedded_chunks": embedded,
             **({"local_chunks": len(local), "local_model": local_encoder.MODEL_ID} if local else {}),
             "retrieval_mode": "hybrid" if embedded else "keyword",
-            "embedding_model": (
-                (document.metadata_ or {}).get("embedding_model")
-                if self.offline else self.model_gateway.settings.openai_embedding_model
-            ),
+            **({
+                "embedding_model": self.model_gateway.settings.embedding.model if embeddings else None,
+                "embedding_service": self.model_gateway.settings.embedding.signature if embeddings else None,
+            } if not self.offline else {}),
             "contextualization": "extractive-headings-v1",
         }
         await self.session.commit()
@@ -446,6 +447,16 @@ class RagService:
             .order_by(distance, *self._retrieval_order(conversation_id), KnowledgeChunk.id)
             .limit(limit)
         )
+        # Equal dimensions do not imply compatible vector spaces. Earlier versions
+        # kept only the model name. New indexes also bind the exact service.
+        service = self.model_gateway.settings.embedding
+        if service.enabled:
+            meta = KnowledgeDocument.metadata_
+            signature = meta["embedding_service"].astext
+            statement = statement.where(or_(
+                signature == service.signature,
+                signature.is_(None) & (meta["embedding_model"].astext == service.model),
+            ))
         statement = self._scope_statement(statement, conversation_id, include_global)
         result = await self.session.execute(statement)
         citations = []
@@ -832,7 +843,7 @@ class RagService:
                     "rerank_status": "applied"
                     if ranked is not None
                     else "fallback"
-                    if not self.offline and settings.rag_rerank_mode == "api" and len(pool) >= 2
+                    if not self.offline and settings.reranker.enabled and len(pool) >= 2
                     else "local",
                 },
             )

@@ -112,18 +112,18 @@ class ModelGateway:
             payload["reasoning_effort"] = self.settings.llm_reasoning_effort
         else:
             payload["temperature"] = 0.3
-        api_key = self.settings.llm_api_key
-        if not api_key and self.settings.llm_provider == "deepseek":
-            api_key = self.settings.deepseek_api_key
-        headers = self._auth_headers(api_key, required=self.settings.llm_api_key_required)
+        service = self.settings.primary
+        headers = self._auth_headers(service.key, required=self.settings.llm_api_key_required)
+        if not service.enabled or not model_name.strip():
+            raise RuntimeError("Chat service is not configured")
         headers["Accept"] = "text/event-stream"
-        url = self._join_url(self.settings.llm_base_url, "/chat/completions")
+        url = self._join_url(service.url, "/chat/completions")
         emitted = False
         try:
             # HTTPX's read timeout bounds network inactivity, not total generation time.
             # This deadline includes connection setup, all retries, and backoff.
             async with asyncio.timeout(self.settings.llm_request_timeout_seconds):
-                async with self._client() as client:
+                async with self._client(local=service.loopback) as client:
                     for attempt in range(self.settings.llm_max_retries + 1):
                         try:
                             async with client.stream(
@@ -154,17 +154,20 @@ class ModelGateway:
     async def embed_texts(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        headers = self._auth_headers(self.settings.openai_api_key)
-        url = self._join_url(self.settings.openai_base_url, "/embeddings")
+        service = self.settings.embedding
+        if not service.enabled:
+            raise RuntimeError("Embedding service is not configured")
+        headers = self._auth_headers(service.key, required=not service.loopback)
+        url = self._join_url(service.url, "/embeddings")
         embeddings: list[list[float]] = []
         try:
             async with asyncio.timeout(self.settings.llm_request_timeout_seconds):
-                async with self._client() as client:
+                async with self._client(local=service.loopback) as client:
                     for start in range(0, len(texts), self.settings.embedding_batch_size):
                         batch = texts[start : start + self.settings.embedding_batch_size]
                         data = await self._post_json(
                             client, url,
-                            {"model": self.settings.openai_embedding_model, "input": batch},
+                            {"model": service.model, "input": batch},
                             headers,
                         )
                         embeddings.extend(self._validate_embeddings(data, len(batch)))
@@ -173,12 +176,12 @@ class ModelGateway:
         return embeddings
 
     @asynccontextmanager
-    async def _client(self) -> AsyncIterator[httpx.AsyncClient]:
+    async def _client(self, *, local: bool) -> AsyncIterator[httpx.AsyncClient]:
         if self._http_client is not None:
             yield self._http_client
         else:
             async with httpx.AsyncClient(
-                timeout=self._timeout(), trust_env=self.settings.llm_provider != "loopback"
+                timeout=self._timeout(), trust_env=not local
             ) as client:
                 yield client
 

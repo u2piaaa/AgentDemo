@@ -29,10 +29,10 @@ def sse(response):
 @pytest.fixture
 def gateway(monkeypatch):
     settings = get_settings()
-    monkeypatch.setattr(settings, "llm_api_key_required", False)
+    monkeypatch.setattr(settings, "llm_api_key", "private-secret")
     monkeypatch.setattr(settings, "llm_chat_model", "fast")
     monkeypatch.setattr(settings, "llm_extra_models", ["slow", "down"])
-    monkeypatch.setattr(settings, "llm_base_url", "http://user:private@test.local/v1?secret=1")
+    monkeypatch.setattr(settings, "llm_base_url", "https://test.local/v1/private")
     collected = []
 
     async def reply(self, model_name, prompt, context, history):
@@ -784,7 +784,9 @@ async def test_auto_routes_once_per_prompt_and_never_combines_service_credential
 ):
     c = ws.client
     settings = get_settings()
-    monkeypatch.setattr(settings, "openai_api_key", "private")
+    monkeypatch.setattr(settings, "secondary_llm_api_key", "private")
+    monkeypatch.setattr(settings, "secondary_llm_base_url", "https://test.local/other")
+    monkeypatch.setattr(settings, "secondary_llm_chat_model", "other")
     monkeypatch.setattr(settings, "local_llm_models", ["alpha", "beta"])
     catalog = (await c.get("models")).json()
     primary, loops = catalog["route_groups"]
@@ -849,7 +851,7 @@ async def test_frozen_auto_route_keeps_both_candidates_and_does_not_switch_on_re
         assert turn.snapshot == snapshot
         assert len(turn.gateways) == 1 and turn.gateways[0].settings.llm_chat_model == "slow"
         with monkeypatch.context() as patch:
-            patch.setattr(settings, "llm_base_url", "http://test.local:9010/v1")
+            patch.setattr(settings, "llm_base_url", "https://test.local:9010/v1")
             with pytest.raises(HTTPException) as changed:
                 await resolve_turn(db, ws.owner, settings, opts, snapshot)
             assert changed.value.status_code == 409
@@ -975,3 +977,28 @@ async def test_follow_up_with_identical_settings_moves_chat_to_top(ws, gateway):
     sse(await c.post(CHAT + "stream", json={**data, "conversation_id": first["conversation_id"]}))
     assert (await c.get(api)).json()[0]["id"] == first["conversation_id"]
     assert (await c.get("history")).json()["items"][0]["id"] == first["conversation_id"]
+
+
+async def test_queued_semantic_requests_do_not_follow_service_changes(ws, gateway):
+    from app.services.workspace_turn import task_workspace, resolve_turn
+    from app.workspace_schemas import WorkspaceOptions
+    from fastapi import HTTPException
+
+    settings = get_settings().model_copy(update={
+        "embedding_base_url": "https://embed.example/a", "embedding_model": "embed",
+        "embedding_api_key": "private-key", "rag_rerank_url": "http://localhost:9000/rerank",
+        "rag_rerank_mode": "api", "rag_rerank_model": "rank",
+    })
+    opts = WorkspaceOptions(model_ids=["default"], semantic=True)
+    async with ws.sessions() as db:
+        snapshot = await task_workspace(db, ws.owner, settings, None, opts, "资料查询")
+        assert "private-key" not in str(snapshot) and "embed.example" not in str(snapshot)
+        rotated = settings.model_copy(update={"embedding_api_key": "rotated"})
+        await resolve_turn(db, ws.owner, rotated, opts, snapshot)
+        for update in (
+            {"embedding_base_url": "https://embed.example/b"}, {"embedding_model": "other"},
+            {"rag_rerank_url": "http://localhost:9050/rerank"}, {"rag_rerank_model": "new"},
+        ):
+            with pytest.raises(HTTPException) as changed:
+                await resolve_turn(db, ws.owner, settings.model_copy(update=update), opts, snapshot)
+            assert changed.value.status_code == 409

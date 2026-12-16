@@ -17,8 +17,7 @@ class RetrievalReranker:
 
     async def rank(self, query: str, documents: list[str]) -> list[tuple[int, float]] | None:
         if (
-            self.settings.rag_rerank_mode != "api"
-            or not self.settings.rag_rerank_url
+            not self.settings.reranker.enabled
             or not 2 <= len(documents) <= self.settings.rag_rerank_candidates
         ):
             return None
@@ -30,7 +29,10 @@ class RetrievalReranker:
             async with asyncio.timeout(timeout):
                 if self.client is not None:
                     return await self._request(self.client, query, documents)
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                async with httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False,
+                    trust_env=not self.settings.reranker.loopback,
+                ) as client:
                     return await self._request(client, query, documents)
         except Exception:
             # No retries or provider text in logs: keep the local retrieval result.

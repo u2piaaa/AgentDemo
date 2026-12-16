@@ -48,11 +48,7 @@ def hostname(url: str):
 def targets(settings: Settings) -> dict[str, ModelTarget]:
     """Browser requests select an ID only. Never accept an endpoint or key here."""
     result = {}
-    if (
-        settings.llm_api_key
-        or not settings.llm_api_key_required
-        or (settings.llm_provider == "deepseek" and settings.deepseek_api_key)
-    ):
+    if settings.primary.enabled:
         for idx, name in enumerate([settings.llm_chat_model, *settings.llm_extra_models]):
             name = name.strip()
             if not name or len(name) > 120 or any(r.name == name for r in result.values()):
@@ -65,21 +61,19 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
                 hostname(settings.llm_base_url),
                 settings.model_copy(update={"llm_chat_model": name}),
             )
-    if (
-        settings.openai_api_key
-        and settings.openai_chat_model
-        and not any(
-            r.name == settings.openai_chat_model and r.host == hostname(settings.openai_base_url)
-            for r in result.values()
-        )
+    second = settings.secondary
+    if second.enabled and not any(
+        r.name == second.model and r.settings.llm_base_url.rstrip("/") == second.url.rstrip("/")
+        for r in result.values()
     ):
         cfg = settings.model_copy(
             update={
                 "llm_provider": "openai-compatible",
-                "llm_chat_model": settings.openai_chat_model,
-                "llm_api_key": settings.openai_api_key,
-                "llm_base_url": settings.openai_base_url,
-                "llm_api_key_required": True,
+                "llm_chat_model": second.model,
+                "llm_api_key": second.key,
+                "llm_base_url": second.url,
+                "deepseek_api_key": "",
+                "llm_api_key_required": not second.loopback,
                 "llm_reasoning_effort": None,
             }
         )
@@ -158,10 +152,8 @@ def model_catalog(settings: Settings) -> dict:
         "default_id": next(iter(routes)),
         "route_groups": route_groups(routes),
         "local_encoder": local_encoder.MODEL_ID if local_encoder.available() else None,
-        "embedding_host": hostname(settings.openai_base_url) if settings.openai_api_key else None,
-        "rerank_host": hostname(settings.rag_rerank_url)
-        if settings.rag_rerank_mode == "api"
-        else None,
+        "embedding_host": hostname(settings.embedding.url) if settings.embedding.enabled else None,
+        "rerank_host": hostname(settings.reranker.url) if settings.reranker.enabled else None,
     }
 
 
@@ -381,6 +373,8 @@ async def resolve_turn(
     }
     if not previous or "endpoints" in previous:
         snapshot["endpoints"] = [endpoint_signature(available[k]) for k in options.model_ids]
+    if options.semantic:
+        snapshot["retrieval_services"] = [settings.embedding.signature, settings.reranker.signature]
     if options.include_global:
         snapshot["global_count"] = len(style.get("general_preferences", []))
     if options.scope.mode == "items":

@@ -13,6 +13,8 @@ from app.services.model_gateway import ModelGateway, ModelResponseError
 def settings(**overrides):
     return Settings(_env_file=None, **{
         "llm_provider": "deepseek",
+        "llm_chat_model": "test-model",
+        "openai_embedding_model": "test-embedding",
         "llm_api_key": "test-chat-key",
         "deepseek_api_key": "test-legacy-key",
         "openai_api_key": "test-embedding-key",
@@ -88,9 +90,12 @@ async def test_legacy_key_fallback_and_explicit_keyless_local_provider():
         return success()
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        await reply(ModelGateway(settings(llm_api_key=""), client))
+        await reply(ModelGateway(settings(
+            llm_api_key="", llm_base_url="https://api.deepseek.com",
+        ), client))
         await reply(ModelGateway(settings(
             llm_api_key="", llm_provider="local", llm_api_key_required=False,
+            llm_base_url="http://127.0.0.1:9000/v1",
         ), client))
         with pytest.raises(RuntimeError, match="Missing API key"):
             await reply(ModelGateway(settings(llm_api_key="", llm_provider="other"), client))

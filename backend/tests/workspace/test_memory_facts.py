@@ -116,6 +116,8 @@ async def test_raw_provider_input_and_output_and_pause_for_untrusted_sources(ws,
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "llm_api_key_required", False)
+    monkeypatch.setattr(get_settings(), "llm_base_url", "http://127.0.0.1:9000/v1")
+    monkeypatch.setattr(get_settings(), "llm_chat_model", "chat")
     sent = []
 
     async def answer(self, model_name, prompt, context, history):

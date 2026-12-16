@@ -1,17 +1,15 @@
+from app.core.config import Settings
 from app.services.model_gateway import ModelGateway
 
 
-def test_routes_low_risk_summary_to_local_model() -> None:
-    route = ModelGateway().route("summary", "short text")
-
-    assert route.provider == "deepseek"
-    assert route.model_name == "deepseek-v4-pro"
-
-
-def test_routes_default_to_deepseek_model() -> None:
-    route = ModelGateway().route("conversation", "explain an architecture")
-
-    assert route.provider == "deepseek"
+def test_summary_and_chat_use_the_operator_selected_model() -> None:
+    gateway = ModelGateway(Settings(
+        _env_file=None, llm_provider="my-provider", llm_chat_model="my-model",
+    ))
+    for task in ("summary", "conversation"):
+        route = gateway.route(task, "short text")
+        assert route.provider == "my-provider"
+        assert route.model_name == "my-model"
 
 
 def test_build_messages_includes_conversation_history_before_current_prompt() -> None:

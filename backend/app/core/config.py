@@ -1,11 +1,54 @@
+from dataclasses import dataclass, field
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+@dataclass(frozen=True)
+class ModelService:
+    """One credential belongs to one explicitly configured endpoint and model."""
+
+    url: str
+    model: str
+    key: str = field(repr=False)
+    allow_keyless_local: bool = True
+
+    @property
+    def loopback(self) -> bool:
+        try:
+            return urlsplit(self.url).hostname in {"127.0.0.1", "::1", "localhost"}
+        except ValueError:
+            return False
+
+    @property
+    def signature(self) -> str | None:
+        """Bind indexes and queued work to a service, independently of key rotation."""
+        if not self.enabled:
+            return None
+        return sha256(f"{self.url.rstrip('/')}\0{self.model}".encode()).hexdigest()
+
+    @property
+    def enabled(self) -> bool:
+        if not self.model.strip() or len(self.model) > 120 or not self.url:
+            return False
+        try:
+            parsed = urlsplit(self.url)
+            valid = (
+                parsed.hostname
+                and parsed.port != 0
+                and parsed.username is None
+                and not re.search(r"[\s\\?#\x00-\x1f]", self.url)
+                and (parsed.scheme == "https" or (self.loopback and parsed.scheme == "http"))
+            )
+        except ValueError:
+            return False
+        return bool(valid and (self.key.strip() or (self.allow_keyless_local and self.loopback)))
 
 
 class Settings(BaseSettings):
@@ -27,16 +70,23 @@ class Settings(BaseSettings):
     database_command_timeout_seconds: float = Field(default=15, gt=0, le=300)
     health_timeout_seconds: float = Field(default=2, gt=0, le=30)
     plugin_dir: Path = Path("../plugins")
-    openai_api_key: str = ""
-    openai_base_url: str = "https://api.openai.com/v1"
-    openai_embedding_model: str = "text-embedding-3-small"
-    openai_chat_model: str = "gpt-5.4-mini"
-    deepseek_api_key: str = ""
-    llm_provider: str = Field(default="deepseek", min_length=1)
-    llm_api_key: str = ""
+    # Compatibility only. New deployments set each service independently.
+    openai_api_key: str = Field(default="", repr=False, exclude=True)
+    openai_base_url: str = ""
+    openai_embedding_model: str = ""
+    openai_chat_model: str = ""
+    deepseek_api_key: str = Field(default="", repr=False, exclude=True)
+    llm_provider: str = Field(default="openai-compatible", min_length=1)
+    llm_api_key: str = Field(default="", repr=False, exclude=True)
     llm_api_key_required: bool = True
-    llm_base_url: str = "https://api.deepseek.com"
-    llm_chat_model: str = "deepseek-v4-pro"
+    llm_base_url: str = ""
+    llm_chat_model: str = ""
+    secondary_llm_base_url: str | None = None
+    secondary_llm_chat_model: str | None = None
+    secondary_llm_api_key: str | None = Field(default=None, repr=False, exclude=True)
+    embedding_base_url: str | None = None
+    embedding_model: str | None = None
+    embedding_api_key: str | None = Field(default=None, repr=False, exclude=True)
     llm_extra_models: list[str] = Field(default_factory=list, max_length=24)
     local_llm_base_url: str = "http://127.0.0.1:8080/v1"
     local_llm_models: list[str] = Field(default_factory=list, max_length=24)
@@ -54,8 +104,8 @@ class Settings(BaseSettings):
     embedding_batch_size: int = Field(default=64, ge=1, le=2048)
     rag_rerank_mode: Literal["local", "api"] = "local"
     rag_rerank_url: str = ""
-    rag_rerank_model: str = "jina-reranker-v3.5"
-    rag_rerank_api_key: str = Field(default="", repr=False)
+    rag_rerank_model: str = ""
+    rag_rerank_api_key: str = Field(default="", repr=False, exclude=True)
     rag_rerank_timeout_seconds: float = Field(default=3, gt=0, le=30)
     rag_rerank_candidates: int = Field(default=24, ge=2, le=64)
     agent_memory_message_limit: int = 12
@@ -89,6 +139,60 @@ class Settings(BaseSettings):
     mcp_access_policy: str = "local-only"
     mcp_server_bind_host: str = "127.0.0.1"
     mcp_max_concurrent_tool_calls: int = 4
+
+    @property
+    def _legacy_primary(self) -> bool:
+        # An old key must never follow an edit to the provider address.
+        return bool(self.deepseek_api_key) and self.llm_base_url.rstrip("/") in {
+            "https://api.deepseek.com", "https://api.deepseek.com/v1",
+        }
+
+    @model_validator(mode="after")
+    def infer_legacy_provider(self):
+        if "llm_provider" not in self.model_fields_set and self._legacy_primary:
+            self.llm_provider = "deepseek"
+        return self
+
+    @property
+    def primary(self) -> ModelService:
+        legacy = self.llm_provider == "deepseek" and self._legacy_primary
+        return ModelService(
+            self.llm_base_url, self.llm_chat_model,
+            self.llm_api_key or (self.deepseek_api_key if legacy else ""),
+            allow_keyless_local=not self.llm_api_key_required,
+        )
+
+    def _independent_service(
+        self, url: str | None, model: str | None, key: str | None, legacy_model: str
+    ) -> ModelService:
+        # None means absent. Even a blank override disables inheritance for
+        # this entire role so another host cannot receive a legacy credential.
+        if url is None and model is None and key is None:
+            return ModelService(
+                self.openai_base_url, legacy_model, self.openai_api_key, allow_keyless_local=False,
+            )
+        return ModelService(url or "", model or "", key or "")
+
+    @property
+    def secondary(self) -> ModelService:
+        return self._independent_service(
+            self.secondary_llm_base_url, self.secondary_llm_chat_model,
+            self.secondary_llm_api_key, self.openai_chat_model,
+        )
+
+    @property
+    def embedding(self) -> ModelService:
+        return self._independent_service(
+            self.embedding_base_url, self.embedding_model,
+            self.embedding_api_key, self.openai_embedding_model,
+        )
+
+    @property
+    def reranker(self) -> ModelService:
+        return ModelService(
+            self.rag_rerank_url if self.rag_rerank_mode == "api" else "",
+            self.rag_rerank_model, self.rag_rerank_api_key,
+        )
 
     @field_validator("local_llm_base_url")
     @classmethod
