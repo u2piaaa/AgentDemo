@@ -16,6 +16,7 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  LockKeyhole,
   Menu,
   MessageSquare,
   MessageSquarePlus,
@@ -59,6 +60,7 @@ import {
   getTools,
   login,
   logout,
+  openLocalWorkspace,
   register,
   setAccessToken,
   setAuthToken,
@@ -75,6 +77,8 @@ import { freshOptions, type Options, type Page } from "./features/workspace/type
 import { AnswerBody, ChatControls, RoutingHint, SelectedSources, UserMessage } from "./features/workspace/ChatControls";
 import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/workspace/Navigation";
 import { Mark } from "./features/workspace/Shared";
+import { LocalGate } from "./features/workspace/LocalIdentity";
+import { useLocalAccount } from "./features/workspace/useLocalAccount";
 import { displayLabel } from "./features/runtime/display";
 import { useModalLayer } from "./lib/useModalLayer";
 import { useMediaQuery } from "./lib/useMediaQuery";
@@ -213,6 +217,12 @@ export function App() {
   const [cancellingApproval, setCancellingApproval] = useState(false);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const desk = useWorkspaceState(currentUser?.id);
+  function reconnect() {
+    setIsCheckingAuth(true);
+    setAuthRetry((value) => value + 1);
+  }
+  const localAccount = useLocalAccount(setCurrentUser, resetWorkspace, reconnect, desk.notify);
+  const identity = localAccount.identity;
   const compactLayout = useMediaQuery("(max-width: 1100px)");
   const sidebarRef = useModalLayer<HTMLElement>(compactLayout && isSidebarOpen, () => setIsSidebarOpen(false));
   const inspectorRef = useModalLayer<HTMLElement>(compactLayout && isInspectorOpen, () => setIsInspectorOpen(false), ".mobile-inspector-button");
@@ -287,6 +297,7 @@ export function App() {
         setAccessRequired(accessStatus.required);
         if (accessStatus.required) {
           const isAllowed = await checkAccessToken();
+          if (!active) return;
           if (!isAllowed) {
             clearAccessToken();
             setHasAccess(false);
@@ -295,6 +306,12 @@ export function App() {
           }
         }
         setHasAccess(true);
+        if (accessStatus.local) {
+          const result = await openLocalWorkspace();
+          if (active) localAccount.restore(result);
+          return;
+        }
+        localAccount.reset();
         try {
           const user = await getCurrentUser();
           if (active) setCurrentUser(user);
@@ -353,7 +370,7 @@ export function App() {
       setConversations(items);
       const requested = consumeChatLink();
       const selected = requested ? items.find((item) => item.id === requested) : items[0];
-      if (requested && !selected) desk.notify("当前账号中找不到这段对话，请检查登录账号。");
+      if (requested && !selected) desk.notify("当前工作区中找不到这段对话，请检查所用的账号。");
       setActiveConversationId(selected?.id ?? null);
       desk.setOptions(selected ? selected.last_workspace ?? freshOptions() : null);
     }).catch(failed);
@@ -647,7 +664,7 @@ export function App() {
   }
 
   const workspace: Workspace = {
-    ...desk, navigate, compose, selectChat: handleSelectConversation,
+    ...desk, navigate, compose, identity, selectChat: handleSelectConversation,
     resume(conversation) {
       setConversations(items => [conversation, ...items.filter(c => c.id !== conversation.id)]);
       handleSelectConversation(conversation.id, conversation);
@@ -699,16 +716,7 @@ export function App() {
       setAccessToken(token);
       setHasAccess(true);
       setAccessTokenInput("");
-      try {
-        setCurrentUser(await getCurrentUser());
-      } catch (error) {
-        if (error instanceof ApiError && error.status === 401) {
-          clearAuthToken();
-          setCurrentUser(null);
-        } else {
-          setBootstrapError(error instanceof Error ? error.message : "服务暂不可用");
-        }
-      }
+      reconnect();
     } catch (error) {
       clearAccessToken();
       setAccessError(error instanceof Error ? error.message : "访问令牌无效");
@@ -752,6 +760,8 @@ export function App() {
   }
 
   function resetWorkspace() {
+    localAccount.reset();
+    desk.clearOwner();
     setAuthMode("login");
     setAuthUsername("");
     setAuthPassword("");
@@ -1429,8 +1439,7 @@ export function App() {
         <div className="auth-panel">
           <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
           <h1>个人记忆工作区</h1>
-          <p className="auth-lead">正在载入工作区。</p>
-          <p className="muted auth-loading"><Loader2 className="spin" size={15} aria-hidden="true" /> 检查登录状态…</p>
+          <p className="muted auth-loading"><Loader2 className="spin" size={15} aria-hidden="true" /> 正在打开工作区…</p>
         </div>
       </main>
     );
@@ -1439,7 +1448,7 @@ export function App() {
   if (bootstrapError) {
     return <main className="auth-screen"><div className="auth-panel">
       <h1>工作区暂不可用</h1>
-      <p className="auth-lead">已保留登录状态，服务恢复后可重试。</p>
+      <p className="auth-lead">请确认 AgentDemo 服务已启动，然后重试。</p>
       <p className="auth-error" role="alert">{bootstrapError}</p>
       <button className="primary-action" onClick={() => setAuthRetry((value) => value + 1)}>重新连接</button>
     </div></main>;
@@ -1469,6 +1478,10 @@ export function App() {
         </form>
       </main>
     );
+  }
+
+  if (localAccount.gate) {
+    return <LocalGate mode={localAccount.gate} unlock={localAccount.unlock} reconnect={reconnect}/>;
   }
 
   if (!currentUser) {
@@ -1616,7 +1629,13 @@ export function App() {
           <button className="icon-button" aria-label="切换主题" title="切换主题" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>
             {theme === "dark" ? <Sun size={17}/> : <Moon size={17}/>}
           </button>
-          <button className="icon-button" title="退出登录" aria-label="退出登录" onClick={handleLogout} disabled={isLoggingOut}><LogOut size={17}/></button>
+          {identity?.protected && (
+            <button className="icon-button" title="立即锁定" aria-label="立即锁定" disabled={identity.busy}
+              onClick={() => void identity.lock().catch((error) => desk.notify(error.message || "锁定失败，请重试。"))}>
+              <LockKeyhole size={17}/>
+            </button>
+          )}
+          {!identity && <button className="icon-button" title="退出登录" aria-label="退出登录" onClick={handleLogout} disabled={isLoggingOut}><LogOut size={17}/></button>}
         </div>
       </aside>
 
@@ -1822,6 +1841,11 @@ export function App() {
               {uploadError ? <p className="inline-error" role="alert">{uploadError}</p> : null}
             </form>
             {!messages.length && <QuickStart/>}
+            {!messages.length && !conversations.length && identity && !identity.linked && (
+              <button className="text-link restore-account" onClick={() => navigate("settings")}>
+                已有账号？关联原有资料
+              </button>
+            )}
           </section>
 
           <aside ref={inspectorRef} className={isInspectorOpen ? "inspector mobile-open" : "inspector"} aria-label="运行详情"

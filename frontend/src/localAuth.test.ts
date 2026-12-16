@@ -1,0 +1,59 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  checkLocalSession, clearAccessToken, clearAuthToken, lockLocalWorkspace, openLocalWorkspace,
+  setAccessToken, setAuthToken, updateLocalWorkspace,
+} from "./api";
+
+afterEach(() => {
+  clearAuthToken();
+  clearAccessToken();
+  vi.unstubAllGlobals();
+});
+
+it("requests same-origin access without forwarding an old browser login or keeping local tokens", async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ locked: true }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", request);
+  setAuthToken("old-password-login");
+  setAccessToken("project-gate");
+  expect(await openLocalWorkspace()).toEqual({ locked: true });
+  expect(request.mock.calls[0][0]).toBe("/api/auth/local/open");
+  const init = request.mock.calls[0][1];
+  expect(init.mode).toBe("same-origin");
+  expect(init.body).toBe("{}");
+  expect(init.headers).toMatchObject({
+    "Content-Type": "application/json", "x-agentdemo-local": "1", "x-agent-access-token": "project-gate",
+  });
+  expect(init.headers.Authorization).toBeUndefined();
+  setAuthToken("local.synthetic");
+  expect(localStorage.getItem("agent_auth_token")).toBeNull();
+  await lockLocalWorkspace();
+  expect(request.mock.calls[1][1].headers.Authorization).toBe("Bearer local.synthetic");
+  expect(request.mock.calls[1][1].body).toBe("{}");
+});
+
+it("preserves the current workspace after a rejected association", async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ detail: "关联失败" }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ linked: false }));
+  vi.stubGlobal("fetch", request);
+  setAuthToken("local.original");
+  await expect(updateLocalWorkspace({ action: "link", username: "test", password: "wrong" }))
+    .rejects.toThrow("关联失败");
+  await updateLocalWorkspace({ action: "unlink" });
+  expect(request.mock.calls[1][1].headers.Authorization).toBe("Bearer local.original");
+  expect(request.mock.calls[1][1].body).toBe("{}");
+});
+
+it.each([["1", "agent-local-reopen"], ["0", "agent-local-expired"]])(
+  "distinguishes cross-window invalidation from an ordinary expiry (%s)", async (flag, name) => {
+    setAuthToken("local.synthetic");
+    const handler = vi.fn();
+    window.addEventListener(name, handler, { once: true });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({}, {
+      status: 401, headers: { "X-AgentDemo-Reopen": flag },
+    })));
+    await expect(checkLocalSession(new AbortController().signal)).rejects.toMatchObject({ status: 401 });
+    expect(handler).toHaveBeenCalledOnce();
+  },
+);

@@ -83,6 +83,9 @@ class LocalAccess:
     def accepts(self, token: str) -> bool:
         return hash_session_token(token) in self._sessions
 
+    def forget(self, token: str) -> None:
+        self._sessions.pop(hash_session_token(token), None)
+
     def invalidate(self) -> tuple[str, ...]:
         previous = tuple(self._sessions)
         self._sessions.clear()

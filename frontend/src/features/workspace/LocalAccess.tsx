@@ -37,7 +37,7 @@ export function ModelSettingsLink() {
 
 export function LocalAccess() {
   const [copied, setCopied] = useState(false);
-  const { notify } = useWorkspace();
+  const { notify, identity } = useWorkspace();
   if (!onDevice()) return null;
   const address = location.origin + "/";
   const copy = async () => {
@@ -61,7 +61,9 @@ export function LocalAccess() {
         </button>
         <WebEntry />
       </div>
-      <p>客户端和浏览器需要分别登录。同一账号共享对话、资料和记忆，未发送的草稿留在当前窗口。</p>
+      <p>{identity
+        ? "客户端和本机浏览器共用当前工作区。"
+        : "客户端和浏览器需要分别登录。"}同一账号共享对话、资料和记忆，未发送的草稿留在当前窗口。</p>
       <p>双击「AgentDemo」或「AgentDemo 网页版」启动。关闭客户端窗口后，网页仍可访问。要停止服务，请在系统托盘右键退出。</p>
     </section>
   );

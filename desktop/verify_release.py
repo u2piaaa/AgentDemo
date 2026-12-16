@@ -150,11 +150,14 @@ def test_install(setup, directory, browser=False):
     exe = app / "AgentDemo.exe"
     original = digest(exe)
     require(not personal.exists(), "Installer shipped runtime data")
-    with serve(root, first=True):
+    def check_browser(phase):
         if browser:
             subprocess.run([
-                "node", ROOT / "frontend/qa/offline.mjs", f"http://127.0.0.1:{ui}/",
+                "node", ROOT / "frontend/qa/offline.mjs", f"http://127.0.0.1:{ui}/", phase,
             ], check=True, timeout=120)
+
+    with serve(root, first=True):
+        check_browser("first")
         attached = api(api_port, "auth/register", data=account)
         other = api(ui, "auth/login", data=account)
         require(attached["token"] != other["token"], "Both sessions use the same token")
@@ -194,6 +197,7 @@ def test_install(setup, directory, browser=False):
     with test_model(app, pg_port), serve(root):
         active = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
         require(active != pg_port, "Managed cluster did not use a temporary port")
+        check_browser("upgrade")
         session = api(ui, "auth/login", data=account)
         token = session["token"]
         require(api(ui, "conversations", token)[0]["id"] == chat_id, "Upgrade lost history")
@@ -212,6 +216,7 @@ def test_install(setup, directory, browser=False):
     with serve(root):
         restored = int((personal / "data/postmaster.pid").read_bytes().splitlines()[3])
         require(restored == pg_port, "Preferred port was not reused")
+        check_browser("restored")
         login = api(ui, "auth/login", data=account)
         choices = api(ui, "workspace/models", login["token"])["models"]
         require([m["id"] for m in choices] == ["local"], "Model reset or clean environment failed")

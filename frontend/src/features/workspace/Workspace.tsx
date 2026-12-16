@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../../api";
+import type { LocalIdentity } from "./useLocalAccount";
 import { FolderTracker } from "./folderTracker";
 import type { Conversation } from "../../types";
 import {
@@ -76,8 +77,7 @@ export function useWorkspaceState(userId?: string) {
     window.addEventListener("hashchange", back);
     return () => window.removeEventListener("hashchange", back);
   }, []);
-  useEffect(() => {
-    if (userId) return;
+  const clearOwner = useCallback(() => {
     open(null);
     focusHistory(null);
     setSpaces([]);
@@ -87,7 +87,10 @@ export function useWorkspaceState(userId?: string) {
     setPreferences({ revision: 0, traits: [], defaults: null });
     notify("");
     setLoadError("");
-  }, [userId]);
+  }, []);
+  useEffect(() => {
+    if (!userId) clearOwner();
+  }, [userId, clearOwner]);
   useEffect(() => {
     if (!userId) return;
     const controller = new AbortController();
@@ -145,6 +148,7 @@ export function useWorkspaceState(userId?: string) {
       (!!effective.persona_id && !presets.some((p) => p.id === effective.persona_id)));
   return {
     page,
+    clearOwner,
     spaceId,
     sheet,
     open,
@@ -170,6 +174,7 @@ export function useWorkspaceState(userId?: string) {
 }
 
 export type Workspace = ReturnType<typeof useWorkspaceState> & {
+  identity?: LocalIdentity;
   navigate: (next: Page, spaceId?: string) => void;
   compose: (options: Options, prompt?: string) => void;
   selectChat: (id: string) => void;

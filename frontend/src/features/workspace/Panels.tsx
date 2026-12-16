@@ -23,6 +23,7 @@ import { Attachment } from "./Attachment";
 import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
+import { LocalIdentitySettings } from "./LocalIdentity";
 import { LocalAccess, ModelSettingsLink, onDevice } from "./LocalAccess";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
@@ -38,6 +39,7 @@ function SettingsPage() {
         </button>
       </PageHeading>
       <div className="settings-stack">
+        <LocalIdentitySettings />
         <section>
           <h3>
             <CircleHelp size={18} />

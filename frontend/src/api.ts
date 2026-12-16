@@ -48,7 +48,13 @@ async function request(url: string, init: RequestInit = {}): Promise<Response> {
   if (response.status === 401 && startedWithToken && startedWithToken === authToken
       && !["/api/auth/login", "/api/auth/register"].includes(url)) {
     const detail = await response.clone().json().catch(() => ({}));
+    if (authToken !== startedWithToken) throw new DOMException("Session changed", "AbortError");
     const accessRequired = detail.code === "access_token_required";
+    if (startedWithToken.startsWith("local.") && !accessRequired) {
+      const reopen = response.headers.get("X-AgentDemo-Reopen") === "1";
+      window.dispatchEvent(new Event(reopen ? "agent-local-reopen" : "agent-local-expired"));
+      throw new ApiError(401, "本机工作区已锁定或会话已过期。");
+    }
     clearAuthToken();
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event(accessRequired ? "agent-access-required" : "agent-session-expired"));
@@ -81,7 +87,9 @@ export function setAuthToken(token: string) {
   sessionRequests.abort();
   sessionRequests = new AbortController();
   authToken = token;
-  writeBrowserStorage("agent_auth_token", token);
+  // Desktop access is reacquired from the local host on each page load.
+  if (token.startsWith("local.")) removeBrowserStorage("agent_auth_token");
+  else writeBrowserStorage("agent_auth_token", token);
 }
 
 export function clearAuthToken() {
@@ -101,10 +109,62 @@ export function clearAccessToken() {
   removeBrowserStorage("agent_access_token");
 }
 
-export async function getAuthStatus(): Promise<{ required: boolean }> {
+export async function getAuthStatus(): Promise<{ required: boolean; local?: boolean }> {
   const response = await request("/api/auth/status");
-  if (!response.ok) throw new Error("无法加载登录状态");
+  if (!response.ok) throw new Error("无法连接工作区服务");
   return response.json();
+}
+
+export type LocalReady = AuthResponse & {
+  locked: false;
+  linked: boolean;
+  protected: boolean;
+  lost_link: boolean;
+};
+
+export type LocalChange =
+  | { action: "password"; current_password?: string; new_password: string | null }
+  | { action: "link"; username: string; password: string }
+  | { action: "unlink" };
+
+async function localRequest(action: string, body: object) {
+  const response = await request("/api/auth/local/" + action, {
+    method: "POST",
+    mode: "same-origin",
+    headers: {
+      ...jsonHeaders,
+      ...(action === "open" ? accessHeaders() : authHeaders()),
+      "x-agentdemo-local": "1",
+    },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw new ApiError(response.status, await readError(response, "本机工作区暂不可用"));
+  return response;
+}
+
+export async function openLocalWorkspace(password?: string): Promise<LocalReady | { locked: true }> {
+  return (await localRequest("open", { password })).json();
+}
+
+export async function updateLocalWorkspace({ action, ...payload }: LocalChange): Promise<LocalReady> {
+  return (await localRequest(action, payload)).json();
+}
+
+export async function lockLocalWorkspace(): Promise<void> {
+  await localRequest("lock", {});
+}
+
+// Page credentials are intentionally ephemeral. Release the previous page's
+// session on refresh so it doesn't consume a slot needed by another open view.
+export function releaseLocalSession() {
+  if (!authToken.startsWith("local.")) return;
+  void fetch("/api/auth/logout", {
+    method: "POST", headers: authHeaders(), keepalive: true, mode: "same-origin",
+  }).catch(() => undefined);
+}
+
+export async function checkLocalSession(signal: AbortSignal): Promise<void> {
+  await request("/api/auth/local/current", { signal, headers: authHeaders(), mode: "same-origin" });
 }
 
 export async function checkAccessToken(token = accessToken): Promise<boolean> {

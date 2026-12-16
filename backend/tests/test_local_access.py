@@ -123,6 +123,8 @@ async def test_concurrent_first_launch_restart_and_normal_session_are_isolated(d
     assert owner["id"] != original.json()["user"]["id"] and a.json()["token"] != b.json()["token"]
     assert a.headers["cache-control"] == "no-store" and not a.json()["linked"]
     assert (await client.get("/api/auth/me", headers=authorization(b))).json() == owner
+    assert (await client.get("http://127.0.0.1:8000/api/auth/me", headers=authorization(b))).status_code == 401
+    assert (await client.get("/api/auth/me", headers={**authorization(b), "forwarded": "for=proxy"})).status_code == 401
     assert (await client.get("/api/conversations")).status_code == 401
     profile = PersonalProfile.model_validate_json(store.payload)
     async with sessions() as session:
@@ -137,6 +139,7 @@ async def test_concurrent_first_launch_restart_and_normal_session_are_isolated(d
     after = await client.post(LOCAL + "open", json={})
     assert after.json()["user"] == owner
     assert (await client.post("/api/auth/logout", headers=authorization(after))).status_code == 204
+    assert (await client.get(LOCAL + "current", headers=authorization(after))).status_code == 401
     assert (await client.get("/api/auth/me", headers=authorization(after))).status_code == 401
 
 

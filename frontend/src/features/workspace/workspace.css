@@ -156,3 +156,28 @@ button, input, textarea, select { min-width: 0; }
   .topbar .web-entry { display: none; }
   .local-address button, .local-address .web-entry { min-height: 42px; }
 }
+
+/* The desktop account and launch password share the existing settings surface. */
+.chat-panel .restore-account { align-self: center; margin: 9px auto 0; min-height: 40px; font-size: 13px; }
+.identity-row, .identity-actions, .identity-row strong {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 9px;
+}
+.identity-row { justify-content: space-between; margin: 20px 0 4px; gap: 12px; }
+.identity-row > div:first-child { flex: 1 1 300px; min-width: 0; }
+.identity-row strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.identity-row strong svg { color: var(--text-muted); }
+.local-identity .identity-row p, .local-identity .identity-form p {
+  font-size: 13px; line-height: 1.7; margin: 6px 0 0; max-width: 54ch;
+}
+.identity-actions button { min-height: 40px; padding: 8px 14px; }
+.identity-form {
+  display: grid; gap: 15px; padding: 16px 20px 20px; margin-top: 16px;
+  background: var(--surface-soft); border-radius: 14px;
+}
+.identity-form label { display: grid; gap: 7px; font-size: 13px; max-width: 380px; color: var(--text-soft); }
+.identity-form input { width: 100%; min-height: 44px; min-width: 0; }
+@media (max-width: 780px) {
+  .identity-actions button, .chat-panel .restore-account { min-height: 44px; }
+  .identity-form { padding: 12px 15px 16px; }
+  .identity-actions button { padding-inline: 10px; }
+}

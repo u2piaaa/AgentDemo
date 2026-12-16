@@ -36,9 +36,9 @@ namespace AgentDemo.Setup
                 bool update = installer.Exists;
                 Title = update ? "更新 AgentDemo" : "安装 AgentDemo";
                 Heading.Text = update ? "更新或修复工作区" : "把个人工作区装到这台电脑";
-                Caption.Text = "在桌面和本机浏览器之间切换。使用相同账号，就能接着聊、查看资料和整理记忆。";
+                Caption.Text = "双击即可使用，无需注册。客户端和本机浏览器共享对话、资料和记忆。";
                 Subhead.Text = update ? "保留现有资料与设置" : "只为当前 Windows 用户安装";
-                Explanation.Text = update ? "安装前请从系统托盘退出 AgentDemo。程序更新后，仍会连接到原有的工作区。"
+                Explanation.Text = update ? "请先从系统托盘退出 AgentDemo。升级后可在「账号与启动」关联原账号，继续使用原有资料。"
                     : "内置本地数据库，无需另装开发工具。双击启动，仅限本机访问。";
                 Shortcuts.IsChecked = installer.Desktop;
                 Confirm.Content = update ? "更新或修复" : "安装 AgentDemo";

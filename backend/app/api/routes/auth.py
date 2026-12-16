@@ -152,7 +152,7 @@ async def get_current_user(
     row = result.one_or_none()
     if token.startswith("local."):
         local = getattr(request.app.state, "local_access", None)
-        if local is None or not local.accepts(token):
+        if local is None or not local_origin(request, local.port) or not local.accepts(token):
             raise HTTPException(401, "Authentication required", headers={"X-AgentDemo-Reopen": "1"})
     if row is None:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -178,6 +178,7 @@ async def me(current_user: CurrentUser) -> UserRead:
 
 @router.post("/logout", status_code=204)
 async def logout(
+    request: Request,
     authorization: Annotated[str | None, Header()] = None,
     session: AsyncSession = Depends(get_session),
 ) -> Response:
@@ -188,6 +189,9 @@ async def logout(
                 UserSession.token_hash == hash_session_token(token), UserSession.revoked_at.is_(None),
             ).values(revoked_at=datetime.now(UTC)))
             await session.commit()
+            device = getattr(request.app.state, "local_access", None)
+            if device is not None and token.startswith("local."):
+                device.forget(token)
     return Response(status_code=204)
 
 
