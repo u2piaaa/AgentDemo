@@ -13,6 +13,8 @@ import anyio
 from mcp.client.stdio import get_default_environment
 from mcp.shared.exceptions import MCPError
 
+from app import __version__
+
 
 class LegacyStdioConnection:
     def __init__(self, server, environment):
@@ -40,7 +42,7 @@ class LegacyStdioConnection:
                 {
                     "protocolVersion": "2025-11-25",
                     "capabilities": {},
-                    "clientInfo": {"name": "AgentDemo", "version": "0.1.0"},
+                    "clientInfo": {"name": "AgentDemo", "version": __version__},
                 },
             )
             self.protocol_version = initialized.get("protocolVersion")

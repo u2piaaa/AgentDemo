@@ -21,7 +21,12 @@ function Invoke-CheckedBuild {
 Push-Location $root
 try {
     Invoke-CheckedBuild 'python' @('-B', '-c', 'import sys; assert sys.version_info >= (3, 11)')
-    if ([version]((node --version).TrimStart('v')) -lt [version]'22.12.0') { throw 'Node 22.12 or later is required' }
+    $node = [version]((node --version).TrimStart('v'))
+    if (-not (($node.Major -eq 22 -and $node -ge [version]'22.22.2') -or
+               ($node.Major -eq 24 -and $node -ge [version]'24.15.0') -or
+               ($node.Major -ge 26))) {
+        throw 'Use Node 24.15+ LTS, Node 22.22.2+ in the 22.x line, or Node 26 and above'
+    }
     $npmHome = Split-Path -Parent (Get-Command npm.cmd -ErrorAction Stop).Source
     $npmCli = Join-Path $npmHome 'node_modules/npm/bin/npm-cli.js'
     Invoke-CheckedBuild 'uv' @('--version')
