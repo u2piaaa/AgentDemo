@@ -17,11 +17,12 @@ from app.core.config import Settings
 from app.models import (
     Conversation,
     KnowledgeDocument,
+    MemoryFact,
     Message,
     WorkspacePreference,
     WorkspacePreset,
 )
-from app.services import local_encoder
+from app.services import local_encoder, memory_facts
 from app.services.rag import RagService
 from app.services.library import owned, require_spaces, selected_items
 from app.services.model_gateway import ModelGateway, ModelRoute
@@ -195,7 +196,9 @@ class WorkspaceTurn:
             return "无记忆模式没有读取资料或历史。本地摘录仅查找原文，生成回答请选用对话模型。"
         if citations:
             blocks = [
-                f"**[{i}] {c['title']}** · 第 {c['chunk_index'] + 1} 段\n\n"
+                f"**[{i}] {c['title']}**"
+                + (f" · {c['metadata']['recorded_at'][:10]}\n\n" if (c.get("metadata") or {}).get("memory_id")
+                   else f" · 第 {c['chunk_index'] + 1} 段\n\n")
                 + "\n".join("> " + line for line in c["content"].splitlines())
                 for i, c in enumerate(citations, 1)
             ]
@@ -440,10 +443,23 @@ async def validate_pending_workspace(
     previous = metadata["workspace"]
     options = WorkspaceOptions.model_validate(previous["options"])
     await resolve_turn(session, user_id, settings, options, previous)
-    ids = {
-        UUID(item["document_id"])
-        for item in metadata.get("citations", [])
-    }
+    ids, memories = set(), {}
+    for item in metadata.get("citations", []):
+        evidence = item.get("metadata") or {}
+        if evidence.get("memory_id"):
+            memories[UUID(evidence["memory_id"])] = (evidence.get("revision"), evidence.get("retired_at"))
+        else:
+            ids.add(UUID(item["document_id"]))
+    if memories:
+        stmt = memory_facts.visible(
+            select(MemoryFact).where(MemoryFact.id.in_(memories)), user_id, options.scope,
+        )
+        current = {
+            f.id: (f.revision, f.retired_at.isoformat() if f.retired_at else None)
+            for f in await session.scalars(stmt)
+        }
+        if current != memories or not await memory_facts.enabled(session, user_id):
+            raise HTTPException(409, "审批中的记忆已停用或更新，请取消原审批并重新提问")
     if ids:
         service = RagService(session, user_id, scope=options.scope)
         statement = service._scope_statement(
