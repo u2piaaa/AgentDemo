@@ -1,5 +1,9 @@
 # AgentDemo · 个人记忆工作区
 
+**2.0.0**　[交付与实测](docs/AgentDemo-2.0-交付报告.html) · [使用指南](docs/desktop/guide.md) · [配置自己的服务](docs/desktop/model-services.md) · [安装和升级验收](docs/desktop/verification.md)
+
+在检出目录中双击 `docs/AgentDemo-2.0-交付报告.html`，可离线回放分步执行、搜索核对和知识图谱三个场景。报告还可切换中文检索指标、查看各项服务的数据去向。公开版没有个人资料或截图，带图版本在本机生成。[复现交付检查](docs/testing-strategy.md#offline-delivery-report)
+
 把项目资料、聊天记录和模型回答放在一起。按空间或指定文件提问，回到引用原文核对，从选中的回答继续。没有模型密钥也能导入资料、查找原文、管理版本和接续旧对话。默认服务仅在本机开放。
 
 **Windows 用户**可双击 `AgentDemo-Setup.exe` 安装。双击桌面「AgentDemo」使用客户端，或双击「AgentDemo 网页版」使用本机浏览器。第一次打开就能使用本地工作区，不用注册。两个入口共用对话、资料和记忆。升级前的账号可在「工作区设置 → 账号与启动」验证一次后关联，也可按需设置启动密码。关窗后可在托盘恢复或退出。仓库仅跟踪源码与文档。使用带 `-CheckBrowser` 的 Windows 构建命令，可在 `.local/releases` 生成安装包、校验值和带图的离线使用指南。

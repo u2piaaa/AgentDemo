@@ -142,6 +142,37 @@ confirmation, exactly two distinct reads and a saved answer matching both facts.
 This case is an interoperability check. It does not measure general model quality.
 Stop the test model process when finished.
 
+## Offline delivery report
+
+Open the checked-in [2.0 report](AgentDemo-2.0-交付报告.html) locally to replay
+the anonymized examples. After `npm ci` in `frontend`, run the source check
+from the repository root with Chrome and Node 24.
+
+```powershell
+node frontend/qa/delivery-report.mjs
+```
+
+For local release evidence, set `AGENTDEMO_QA_REPORT_DIR` to an empty ignored
+directory before running both browser suites above, including the local Qwen
+case. Use the installer suite with `-CheckBrowser` for synthetic knowledge and
+settings images. Run the Windows settings test with a new empty evidence folder to render
+the WPF forms with synthetic values. The four arguments to the report builder are
+the verified release directory, browser evidence, installer evidence and native
+settings evidence. An optional fifth directory receives three layout previews.
+
+```powershell
+.\desktop\Checks\bin\Release\net48\win-x64\AgentDemo.Checks.exe --service-ui .local/native-evidence
+node frontend/qa/delivery-report.mjs .local/releases .local/browser-evidence .local/desktop-qa .local/native-evidence
+```
+
+The builder checks the installer digest against the release record and sidecar,
+embeds only named QA captures and includes the implementation and verification
+notes as offline appendices. Each release must have its own verified digest and
+evidence. A fresh build can have a different digest. Never substitute personal
+screenshots or commit the generated output. Both checks disable networking,
+replay all nine steps, inspect service disclosures and metrics, and run
+accessibility checks at 1366, 390 and 320 CSS pixels.
+
 ## Fake Model Strategy
 
 Most tests should not call external models.
@@ -168,6 +199,11 @@ machines whose `.env` contains credentials. Run it explicitly when needed:
 
 It skips when the primary chat service is incomplete. The public template enables no
 model API. Select this live test only when you intend to contact your configured service.
+To check a local model in an isolated environment, use the loopback endpoint and
+name of your running server, set `LLM_API_KEY_REQUIRED=false` without an API key
+and leave other providers unset. The test checks for a completed stream, a valid
+conversation identifier, and agreement between the emitted tokens and the
+assistant message submitted to the test session.
 
 ## Scenario-Based Agent Evaluations
 
