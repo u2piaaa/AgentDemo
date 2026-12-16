@@ -4,6 +4,8 @@
 
 **Windows 用户**可双击 `AgentDemo-Setup.exe` 安装。双击桌面「AgentDemo」使用客户端，或双击「AgentDemo 网页版」使用本机浏览器。第一次打开就能使用本地工作区，不用注册。两个入口共用对话、资料和记忆。升级前的账号可在「工作区设置 → 账号与启动」验证一次后关联，也可按需设置启动密码。关窗后可在托盘恢复或退出。仓库仅跟踪源码与文档。使用带 `-CheckBrowser` 的 Windows 构建命令，可在 `.local/releases` 生成安装包、校验值和带图的离线使用指南。
 
+**模型服务由使用者配置**。公开版本默认不接入外部模型。点击输入框旁的模型名称 →「打开模型设置」，可分别设置主对话、第二对话、本机模型、向量化和重排。使用本机网页时也能打开同一个 Windows 设置窗口。自行部署请按[配置说明](docs/desktop/model-services.md)填写后端私有配置。
+
 **知识图谱**从侧栏打开。第一次使用可点「试画图谱」，编辑示例后就能看到关系，退出即清空。点选项目、人物、金额或日期查看来源，切换到「主题词云」按话题浏览。可以从两条原始记录核对同一项目下的人物与预算。用「长期记忆」查看变更、纠错、暂停或忘记。安装版附带离线中文检索模型，未接入对话模型时仍能跨会话查找证据。
 
 [知识图谱实机分析](docs/memory-workspace/knowledge-map.md) · [自动记忆与检索实测](docs/memory-workspace/automatic-memory.md) · [Windows 使用指南](docs/desktop/guide.md) · [Windows 打包与恢复](docs/desktop/architecture.md) · [桌面开发记录](docs/desktop/progress.md) · [Windows 交付与验收](docs/desktop/verification.md) · [中文使用指南](docs/memory-workspace/guide.md) · [从源码安装](#local-setup) · [参考产品分析](docs/memory-workspace/research.md) · [实现与接口](docs/memory-workspace/architecture.md) · [实施记录](docs/memory-workspace/progress.md) · [验收](docs/memory-workspace/verification.md)
@@ -423,25 +425,38 @@ worktree. Bind the development service to loopback. Do not expose it publicly.
 
 ## Model Configuration
 
-`GET /api/workspace/models` lists configured choices without exposing API keys.
-`LLM_EXTRA_MODELS` is a JSON array of additional model names on the primary
-endpoint. For a separate OpenAI-compatible server already running on this
-machine, set e.g. `LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1` and
-`LOCAL_LLM_MODELS=["qwen-local"]` in `backend/.env`. Use the server's actual
-model alias. This independent loopback route uses no hosted credential.
-No inference binary or model weights are bundled. Restart after editing settings.
+No remote model, hosted endpoint or API key is enabled by default. The Windows
+installer includes a local Chinese retrieval encoder. Text import, source search,
+extractive replies and the knowledge map work without a generation service.
 
-The other OpenAI-compatible HTTP settings are
+On Windows, open **模型设置** from the chat model menu, the local browser or the
+tray. Each role can inherit the workspace settings, use its own encrypted override
+or be disabled. The optional connection check sends a fixed sample only to the
+chosen service. Changes take effect on the next start or an explicit reconnect.
 
-- Embeddings: `OPENAI_BASE_URL`, `OPENAI_API_KEY`,
-  `OPENAI_EMBEDDING_MODEL`
-- Agent chat: `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_CHAT_MODEL`.
-  The default DeepSeek provider also accepts the existing `DEEPSEEK_API_KEY`.
+For a source or server deployment, start with [backend/.env.example](backend/.env.example)
+and set just the services you need in the ignored `backend/.env`. Restart the
+backend. Keep all credentials on the backend, outside the frontend and Git.
+The service sections in the settings page provide blank, copyable templates.
 
-The gateway records the configured provider in trace metadata. For a compatible
-local model endpoint, explicitly set its provider label, URL/model, and
-`LLM_API_KEY_REQUIRED=false` if it does not use authentication. Other providers
-never inherit the DeepSeek key automatically.
+| Role | Address | Model | Key |
+| --- | --- | --- | --- |
+| Primary chat and summaries | `LLM_BASE_URL` | `LLM_CHAT_MODEL` and optionally `LLM_EXTRA_MODELS` | `LLM_API_KEY` |
+| Independent second chat service | `SECONDARY_LLM_BASE_URL` | `SECONDARY_LLM_CHAT_MODEL` | `SECONDARY_LLM_API_KEY` |
+| Local inference only | `LOCAL_LLM_BASE_URL` | `LOCAL_LLM_MODELS` | Never sent |
+| Optional 1536-dimensional vectors | `EMBEDDING_BASE_URL` | `EMBEDDING_MODEL` | `EMBEDDING_API_KEY` |
+| Optional reranking | `RAG_RERANK_URL` | `RAG_RERANK_MODEL` | `RAG_RERANK_API_KEY` |
+
+Use HTTPS for remote services. Keep any required version path in the base URL.
+The gateway appends `/chat/completions` or `/embeddings`. Reranking requires
+`RAG_RERANK_MODE=api` and the complete POST URL. Use JSON arrays of model IDs
+for the two plural fields. A keyless primary loopback service requires explicit
+`LLM_API_KEY_REQUIRED=false`. The dedicated local route is always keyless.
+
+`GET /api/workspace/models` shows available choices and incomplete roles. Older
+`OPENAI_*` settings continue to work when no dedicated fields are defined for
+the corresponding role. Any dedicated value, even a blank one, suppresses
+legacy inheritance for that role. See [配置说明与迁移](docs/desktop/model-services.md).
 
 `LLM_REQUEST_TIMEOUT_SECONDS` is the total request deadline, including retries
 and backoff. Connections have a separate `LLM_CONNECT_TIMEOUT_SECONDS` bound.

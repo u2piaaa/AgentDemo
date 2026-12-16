@@ -2,7 +2,7 @@
 
 把同一项目的资料与对话放在一起。隔几周再问，点开回答里的编号，就能回到当时提供给模型的原文。你可以用本机摘录核对事实，也可以选择已配置的模型进行对照。
 
-[词云和知识图谱](knowledge-map.md) · [自动记忆和检索](automatic-memory.md) · [产品机制分析](research.md) · [实现与接口](architecture.md) · [实施记录](progress.md) · [验收与限制](verification.md) · [发布及恢复](../release-operations.md)
+[配置自己的模型服务](../desktop/model-services.md) · [词云和知识图谱](knowledge-map.md) · [自动记忆和检索](automatic-memory.md) · [产品机制分析](research.md) · [实现与接口](architecture.md) · [实施记录](progress.md) · [验收与限制](verification.md) · [发布及恢复](../release-operations.md)
 
 ## 打开工作区
 
