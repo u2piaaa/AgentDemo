@@ -9,7 +9,7 @@
     "additionalProperties": false,
     "properties": {
       "path": { "type": "string", "format": "path" },
-      "max_entries": { "type": "integer" }
+      "max_entries": { "type": "integer", "minimum": 1, "maximum": 100 }
     }
   },
   "timeout_seconds": 10,

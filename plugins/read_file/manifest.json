@@ -14,8 +14,11 @@
       "path": {
         "type": "string",
         "format": "path",
-        "description": "Absolute or workspace-relative path to a text file."
-      }
+        "description": "Workspace-relative path to a UTF-8 text file.",
+        "maxLength": 1024
+      },
+      "start": { "type": "integer", "minimum": 0, "maximum": 2097152 },
+      "max_chars": { "type": "integer", "minimum": 1, "maximum": 6400 }
     }
   },
   "output_strategy": {
