@@ -21,7 +21,7 @@ async function view(desktop) {
   const context = await browser.newContext({
     locale: "zh-CN",
     viewport: { width: 1270, height: 810 },
-    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.2" } : {}),
+    ...(desktop ? { userAgent: "Mozilla/5.0 Chrome/138.0 AgentDemoDesktop/1.3" } : {}),
   });
   const page = await context.newPage();
   page.setDefaultTimeout(14000);

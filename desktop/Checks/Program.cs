@@ -39,7 +39,8 @@ namespace AgentDemo.Checks
         {
             string saved = Path.Combine(directory, "models.dat");
             string secret = "synthetic-" + Guid.NewGuid().ToString("N");
-            var local = ModelProfile.Create(true, "http://127.0.0.1:8080/v1", "Alpha, Beta\nAlpha", secret, null);
+            var local = ModelService.Create(ServiceRole.Local, "http://127.0.0.1:8080/v1",
+                                            "Alpha, Beta\nAlpha", secret);
             var env = new StringDictionary();
             local.ApplyTo(env);
             Expect(local.Key == "" && env["LLM_API_KEY"] == null, "never copy a key into the loopback model");
@@ -47,35 +48,87 @@ namespace AgentDemo.Checks
             foreach (var invalid in new[] { "https://other.invalid/v1", "http://localhost@bad.invalid",
                                             "file:///secret", "http://127.0.0.1:65537" })
             {
-                try { ModelProfile.ValidateEndpoint(true, invalid); throw new Exception("Invalid loopback address"); }
+                try { ModelService.ValidateEndpoint(ServiceRole.Local, invalid); throw new Exception("Invalid loopback address"); }
                 catch (ArgumentException) { checks++; }
             }
             foreach (var invalid in new[] { "http://example.org", "https://u:p@example.org/v1",
-                     "https://example.org/v1?key", "https://example.org/v1/chat/completions" })
+                     "https://example.org/v1?key", "https://example.org/v1/chat/completions",
+                     "https://example.org/embeddings/", "http://127.0.0.1.evil.example/v1" })
             {
-                try { ModelProfile.ValidateEndpoint(false, invalid); throw new Exception("Invalid service address"); }
+                try { ModelService.ValidateEndpoint(ServiceRole.Primary, invalid); throw new Exception("Invalid service address"); }
                 catch (ArgumentException) { checks++; }
             }
-            var service = ModelProfile.Create(false, "https://example.org/v1/", "One, Two", secret, null);
-            ModelProfile.Save(directory, service);
+
+            const string endpoint = "https://example.org/v1";
+            // Real pre-1.3 DPAPI format for both kinds of installations.
+            foreach (bool wasLocal in new[] { false, true })
+            {
+                var legacy = new { Local = wasLocal, Endpoint = wasLocal ? local.Endpoint : endpoint,
+                    Models = new[] { "Old", "Alternate" }, Key = wasLocal ? "" : secret };
+                var bytes = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(legacy));
+                var old = ProtectedData.Protect(bytes, Encoding.UTF8.GetBytes("AgentDemo.ModelProfile.1"),
+                                                 DataProtectionScope.CurrentUser);
+                File.WriteAllBytes(saved, old);
+                var migrated = ModelProfile.Read(directory);
+                var selected = migrated.Find(wasLocal ? ServiceRole.Local : ServiceRole.Primary);
+                Expect(selected.Key == legacy.Key && selected.Models.SequenceEqual(legacy.Models), "legacy models");
+                Expect(migrated.Find(ServiceRole.Embedding) == null &&
+                    migrated.Find(wasLocal ? ServiceRole.Primary : ServiceRole.Local) == null, "honor old scope");
+                Expect(old.SequenceEqual(File.ReadAllBytes(saved)), "reading never rewrites a profile");
+                ModelProfile.Save(directory, migrated);
+                Expect(ModelProfile.Read(directory).Find(selected.Role).Key == legacy.Key, "migrated DPAPI");
+            }
+
+            var service = ModelService.Create(ServiceRole.Primary, endpoint + "/", "One, Two", secret);
+            var second = ModelService.Create(ServiceRole.Secondary, endpoint, "Other", secret + "2");
+            var embedding = ModelService.Create(ServiceRole.Embedding, endpoint, "Vector", secret + "3");
+            var ranker = ModelService.Create(ServiceRole.Rerank, "http://[::1]:9889/rerank/", "Sort", "");
+            ModelProfile.Save(directory, new ModelProfile(service, second, local, embedding, ranker));
             var data = File.ReadAllBytes(saved);
             Expect(!Encoding.UTF8.GetString(data).Contains(secret), "no plaintext in the model profile");
             var last = ModelProfile.Read(directory);
-            Expect(last.Key == secret, "DPAPI roundtrip");
-            var other = ModelProfile.Create(false, "https://example.org/v1", "Two", "", last);
+            var primary = last.Find(ServiceRole.Primary);
+            Expect(primary.Key == secret, "DPAPI roundtrip");
+            env = new StringDictionary();
+            last.ApplyTo(env);
+            Expect(env["LLM_CHAT_MODEL"] == "One" && env["LLM_EXTRA_MODELS"] == "[\"Two\"]", "main selections");
+            Expect(env["SECONDARY_LLM_CHAT_MODEL"] == "Other" && env["SECONDARY_LLM_API_KEY"] == secret + "2",
+                "independent secondary key");
+            Expect(env["EMBEDDING_MODEL"] == "Vector" && env["EMBEDDING_API_KEY"] == secret + "3", "vector key");
+            Expect(env["RAG_RERANK_MODE"] == "api" && env["RAG_RERANK_API_KEY"] == "" &&
+                env["RAG_RERANK_URL"] == ranker.Endpoint && ranker.Endpoint.EndsWith("/rerank/"), "local rank URL");
+            Expect(env["OPENAI_API_KEY"] == null && env["LOCAL_LLM_MODELS"].Contains("Alpha"), "legacy isolation");
+            var other = ModelService.Create(ServiceRole.Primary, endpoint, "Two", "", primary);
             other.ApplyTo(env);
             Expect(env["LLM_CHAT_MODEL"] == "Two" && env["LLM_API_KEY"] == secret, "same service");
-            try
+
+            void Refuse(Func<ModelService> attempt)
             {
-                ModelProfile.Create(false, "https://other.invalid/v1", "One", "", last);
-                throw new Exception("Key would be sent to a different service");
+                try { attempt(); throw new Exception("Invalid credential transfer or model"); }
+                catch (ArgumentException) { checks++; }
             }
-            catch (ArgumentException) { checks++; }
+            Refuse(() => ModelService.Create(ServiceRole.Primary, "https://other.invalid/v1", "One", "", primary));
+            Refuse(() => ModelService.Create(ServiceRole.Primary, endpoint + "/different", "One", "", primary));
+            Refuse(() => ModelService.Create(ServiceRole.Secondary, endpoint, "One", "", primary));
+            Refuse(() => ModelService.Create(ServiceRole.Embedding, endpoint, "One,Two", secret));
+            Refuse(() => ModelService.Create(ServiceRole.Rerank, "https://example.org", "Sort", secret));
+            Refuse(() => ModelService.Create(ServiceRole.Primary, endpoint, "One", "", primary, true));
+            var withKey = ModelService.Create(ServiceRole.Embedding, local.Endpoint, "Vector", secret);
+            var withoutKey = ModelService.Create(ServiceRole.Embedding, local.Endpoint, "Vector", "", withKey, true);
+            Expect(withoutKey.Key == "", "remove a saved local key");
+            var off = new ModelProfile(ModelService.Off(ServiceRole.Secondary), ModelService.Off(ServiceRole.Rerank),
+                ModelService.Off(ServiceRole.Embedding), ModelService.Off(ServiceRole.Primary), ModelService.Off(ServiceRole.Local));
+            ModelProfile.Save(directory, off);
+            ModelProfile.Read(directory).ApplyTo(env);
+            Expect(env["LLM_API_KEY"] == "" && env["LLM_CHAT_MODEL"] == "" && env["LLM_EXTRA_MODELS"] == "[]",
+                "disable primary");
+            Expect(env["SECONDARY_LLM_BASE_URL"] == "" && env["EMBEDDING_BASE_URL"] == "" &&
+                env["RAG_RERANK_MODE"] == "local" && env["LOCAL_LLM_MODELS"] == "[]", "disable overrides");
             data[data.Length - 1] ^= 1;
             File.WriteAllBytes(saved, data);
             try { ModelProfile.Read(directory); throw new Exception("Accepted damaged credentials"); }
             catch (CryptographicException) { checks++; }
-            ModelProfile.Save(directory, null);
+            ModelProfile.Save(directory, new ModelProfile());
             Expect(ModelProfile.Read(directory) == null, "original settings restored");
         }
 
@@ -180,12 +233,26 @@ namespace AgentDemo.Checks
         [STAThread]
         static int Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == "--sandbox-services")
+            {
+                var config = Workspace.Load(Path.GetFullPath(args[1]));
+                if (!config.Portable || !config.Packaged) throw new ArgumentException("Test install required");
+                int port = int.Parse(args[2]);
+                string url = "http://127.0.0.1:" + port;
+                ModelService Fixture(ServiceRole role, string path) => ModelService.Create(role, url + path,
+                    role + "Fixture", "test-" + port + "-" + role);
+                ModelProfile.Save(config.Profile, new ModelProfile(
+                    Fixture(ServiceRole.Primary, "/main"), Fixture(ServiceRole.Secondary, "/second"),
+                    ModelService.Create(ServiceRole.Local, url + "/v1", "OfflineFixture", ""),
+                    Fixture(ServiceRole.Embedding, "/vector"), Fixture(ServiceRole.Rerank, "/rerank")));
+                return 0;
+            }
             if (args.Length == 3 && args[0] == "--sandbox-model")
             {
                 var config = Workspace.Load(Path.GetFullPath(args[1]));
                 if (!config.Portable || !config.Packaged) throw new ArgumentException("Test install required");
                 ModelProfile.Save(config.Profile, args[2] == "reset" ? null :
-                    ModelProfile.Create(true, args[2], "OfflineFixture", "", null));
+                    new ModelProfile(ModelService.Create(ServiceRole.Local, args[2], "OfflineFixture", "")));
                 return 0;
             }
             if (args.Length == 2 && args[0] == "--host")

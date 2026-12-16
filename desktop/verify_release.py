@@ -115,27 +115,69 @@ def test_model(app, port):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            calls.append((self.path, body["model"], "Authorization" in self.headers))
+            calls.append((self.path, body["model"], self.headers.get("Authorization")))
+            kind = "application/json"
+            if self.path == "/vector/embeddings":
+                content = json.dumps({"data": [
+                    {"index": i, "embedding": [1.0] + [0.0] * 1535} for i in range(len(body["input"]))
+                ]})
+            elif self.path == "/rerank":
+                content = json.dumps({"results": [
+                    {"index": i, "relevance_score": 1 / (1 + i)} for i in range(len(body["documents"]))
+                ]})
+            else:
+                kind = "text/event-stream"
+                event = {"choices": [{"delta": {"content": "Local-Cedar-291"}}]}
+                content = "data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", kind)
             self.end_headers()
-            event = {"choices": [{"delta": {"content": "Local-Cedar-291"}}]}
-            self.wfile.write(("data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n").encode())
+            self.wfile.write(content.encode())
 
     # Deliberately hold the preferred PostgreSQL port across an upgrade and restart.
     with ThreadingHTTPServer(("127.0.0.1", port), Model) as server:
-        command = [CHECKS, "--sandbox-model", app]
-        subprocess.run([*command, f"http://127.0.0.1:{server.server_port}/v1"], check=True)
+        subprocess.run([CHECKS, "--sandbox-services", app, str(port)], check=True)
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             yield
-            require(calls == [("/v1/chat/completions", "OfflineFixture", False)],
-                    "Loopback model received incorrect route, credentials or call count")
+            def expected(path, role):
+                return (path, role + "Fixture", f"Bearer test-{port}-{role}")
+            require(calls == [
+                ("/v1/chat/completions", "OfflineFixture", None),
+                expected("/second/chat/completions", "Secondary"),
+                *[expected("/vector/embeddings", "Embedding")] * 3,
+                expected("/rerank", "Rerank"),
+                expected("/main/chat/completions", "Primary"),
+            ], "Incorrect model service route, credential or call count")
+            print("PASS five independent service roles, explicit semantic index and reranking.")
         finally:
             server.shutdown()
             worker.join(timeout=5)
-            subprocess.run([*command, "reset"], check=True)
+            subprocess.run([CHECKS, "--sandbox-model", app, "reset"], check=True)
+
+
+def test_services(ui, token):
+    catalog = api(ui, "workspace/models", token)
+    require(catalog["embedding_host"] == catalog["rerank_host"] == "127.0.0.1",
+            "Missing vector services")
+    require("test-" not in str(catalog) and "/vector" not in str(catalog),
+            "Private model settings leaked")
+    second = api(ui, "conversations/chat/stream", token, {
+        "message": "你好", "workspace": {"model_ids": ["openai"], "tools_enabled": False},
+    }, stream=True)
+    require("Local-Cedar-291" in second and "event: done" in second, "Second service failed")
+    sources = [api(ui, "workspace/items", token, {
+        "title": "月光" + name, "content": "月光项目" + text, "embed": True,
+    }) for name, text in [("日期", "预计周三交付。"), ("地点", "交付地点在上海。")]]
+    require(all(s["retrieval_mode"] == "hybrid" for s in sources), "Vector index was not built")
+    answer = api(ui, "conversations/chat/stream", token, {
+        "message": "月光项目的交付地点和日期是什么？",
+        "workspace": {"scope": {"mode": "items", "item_ids": [s["id"] for s in sources]},
+                      "model_ids": ["default"], "semantic": True, "tools_enabled": False},
+    }, stream=True)
+    require("Local-Cedar-291" in answer and "event: done" in answer and "test-" not in answer,
+            "Semantic answer or model isolation failed")
 
 
 def test_install(setup, directory, browser=False):
@@ -208,6 +250,7 @@ def test_install(setup, directory, browser=False):
             "message": "请问候", "workspace": {"model_ids": [model["id"]], "tools_enabled": False},
         }, stream=True)
         require("Local-Cedar-291" in answer and "event: done" in answer, "Loopback answer missing")
+        test_services(ui, token)
     require(inactive(active), "Temporary database listener survived shutdown")
     require(digest(personal / "connection.json") == identity, "Temporary port changed saved credentials")
     install(setup, root, listening, "--uninstall")

@@ -1,7 +1,7 @@
 <Window x:Class="AgentDemo.ModelWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Title="AgentDemo · 模型设置" Width="562" Height="665" MinHeight="430" MinWidth="420"
+    Title="AgentDemo · 模型设置" Width="758" Height="704" MinHeight="440" MinWidth="594"
     WindowStartupLocation="CenterOwner" Background="White" FontFamily="Microsoft YaHei UI"
     FontSize="14" Foreground="#22243B" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
   <Window.Resources>
@@ -43,48 +43,55 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <Style TargetType="TabItem">
+      <Setter Property="MinWidth" Value="128"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="Tile" Background="Transparent" Margin="0,2,10,2" Padding="15,9"
+                    BorderThickness="1" BorderBrush="Transparent" CornerRadius="9">
+              <ContentPresenter ContentSource="Header"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Tile" Property="Background" Value="#F6F6FA"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Tile" Property="Background" Value="#F0EDFF"/>
+                <Setter Property="Foreground" Value="#4939B0"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Tile" Property="BorderBrush" Value="#604CD2"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
-  <DockPanel Margin="30,20,30,22">
+  <DockPanel Margin="26,19,26,18">
     <StackPanel DockPanel.Dock="Top">
       <TextBlock FontSize="23" FontWeight="SemiBold" LineHeight="34" Text="模型设置"/>
-      <TextBlock Margin="0,6,0,10" Foreground="#54576F" Text="此设置作用于这台电脑上的整个工作区。原始配置文件会保留。"/>
+      <TextBlock Margin="0,4,0,13" Foreground="#54576F"
+                 Text="各项服务可以单独设置。未接入服务时，仍可离线使用资料库、图谱和本地摘录。"/>
     </StackPanel>
     <StackPanel DockPanel.Dock="Bottom">
-      <TextBlock x:Name="Warning" Foreground="#A32742" Margin="0,6" AutomationProperties.LiveSetting="Assertive"/>
+      <TextBlock x:Name="Warning" Foreground="#A32742" Margin="0,5" AutomationProperties.LiveSetting="Assertive"/>
+      <Separator Background="#E6E5ED" Margin="0,0,0,12"/>
       <CheckBox x:Name="ApplyNow" Content="保存后立即重新连接，会中断正在进行的回答和任务" FontSize="13"
-                VerticalContentAlignment="Center" Margin="0,4,0,15"/>
+                VerticalContentAlignment="Center" Margin="0,0,0,13"/>
       <DockPanel>
         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
-          <Button Content="取消" IsCancel="True"/>
-          <Button Content="保存" Background="#604CD2" Foreground="White" BorderBrush="#604CD2"
+          <Button Content="取消" IsCancel="True" Click="Cancel"/>
+          <Button Content="保存设置" Background="#604CD2" Foreground="White" BorderBrush="#604CD2"
                   IsDefault="True" Margin="9,0,0,0" Click="Save"/>
         </StackPanel>
         <TextBlock x:Name="Timing" Text="下次启动工作区时生效" VerticalAlignment="Center" Foreground="#595C70" FontSize="12"/>
       </DockPanel>
     </StackPanel>
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-      <StackPanel Margin="1,0,10,5">
-        <Label Target="{Binding ElementName=Mode}" Content="模型来源"/>
-        <ComboBox x:Name="Mode" Padding="9,8" MinHeight="38" SelectionChanged="SelectionChanged">
-          <ComboBoxItem Content="沿用工作区原有配置"/>
-          <ComboBoxItem Content="接入本机模型"/>
-          <ComboBoxItem Content="自定义兼容服务"/>
-        </ComboBox>
-        <Border Background="#F4F3FC" CornerRadius="8" Padding="14,10" Margin="0,15,0,0">
-          <TextBlock x:Name="Hint" Foreground="#4A456D" FontSize="13"/>
-        </Border>
-        <StackPanel x:Name="Fields">
-          <Label Target="{Binding ElementName=Address}" Content="服务根地址"/>
-          <TextBox x:Name="Address" MaxLength="1024" SpellCheck.IsEnabled="False"/>
-          <Label Target="{Binding ElementName=Names}" Content="模型名称，每行一个"/>
-          <TextBox x:Name="Names" MinHeight="68" MaxHeight="90" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"/>
-          <StackPanel x:Name="Secret">
-            <Label Target="{Binding ElementName=ApiKey}" Content="API 密钥"/>
-            <PasswordBox x:Name="ApiKey" MaxLength="4096" Padding="9,7" MinHeight="38" BorderBrush="#CCCADC"/>
-            <TextBlock x:Name="SecretHint" Foreground="#5E6075" Margin="0,5,0,0" FontSize="12"/>
-          </StackPanel>
-        </StackPanel>
-      </StackPanel>
-    </ScrollViewer>
+    <TabControl x:Name="Services" TabStripPlacement="Left" BorderBrush="#E5E4EC" BorderThickness="1,0,0,0"
+                Background="White" Padding="18,0,0,0" HorizontalContentAlignment="Stretch"
+                VerticalContentAlignment="Stretch" AutomationProperties.Name="模型用途"/>
   </DockPanel>
 </Window>

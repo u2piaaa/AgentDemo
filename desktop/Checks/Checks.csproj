@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="../AgentDemo/AgentDemo.csproj" />
     <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Security" />
     <Reference Include="WindowsBase" />
   </ItemGroup>
 </Project>
