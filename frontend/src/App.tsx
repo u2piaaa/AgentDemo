@@ -1185,7 +1185,7 @@ export function App() {
       const awaitingConfirmation = hasPendingConfirmation(liveTrace);
       setActiveConversationId(conversationId);
       setCitations(event.data.citations);
-      if (event.data.workspace?.episode_id) desk.refresh();
+      if (event.data.workspace?.episode_id || event.data.workspace?.memory_saved?.length) desk.refresh();
       setMessages(current => current.map(m => m.id === assistantMessageId ? {
         ...m, metadata: { ...m.metadata, preview: false, workspace: event.data.workspace,
           answers: event.data.answers, citations: event.data.citations, tool_calls: event.data.tool_calls }
@@ -1747,9 +1747,9 @@ export function App() {
                   <h3>{desk.options.scope.mode === "none" ? "开始一次独立提问" :
                     desk.options.scope.mode === "items" ? "想从所选资料中了解什么？" :
                     desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" :
-                    desk.local ? "想从资料中查找什么？" : "今天想聊点什么？"}</h3>
+                    desk.local ? "想记住或找回什么？" : "今天想聊点什么？"}</h3>
                   {desk.local && desk.options.scope.mode === "universal" &&
-                    <p className="local-hint">导入一份资料，输入关键词，即可在本机查找原文。</p>}
+                    <p className="local-hint">{desk.preferences.memory_enabled === false ? "导入资料后，可在本机查找原文。" : "告诉我一项决定，或导入资料。下次换个说法也能找回。"}</p>}
                   <SelectedSources/>
                 </div>
               ) : (
@@ -1804,7 +1804,7 @@ export function App() {
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={handleComposerKeyDown}
-                  placeholder={desk.local ? "输入关键词，查找资料原文…" : "输入问题，或从资料中寻找答案…"}
+                  placeholder={desk.local ? (desk.preferences.memory_enabled !== false && ["spaces", "universal"].includes(desk.options.scope.mode) && desk.options.scope.space_ids.length <= 1 && desk.options.scope.edition === "current" ? "记录一项决定，或提问查找原文…" : "输入问题，查找资料原文…") : "输入问题，或从资料中寻找答案…"}
                   rows={2}
                 />
               </div>

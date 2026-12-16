@@ -75,6 +75,14 @@ export type Citation = {
   retrieval_method?: string;
   metadata?: {
     item_id?: string;
+    memory_id?: string;
+    recorded_at?: string;
+    retired_at?: string | null;
+    via_memory_id?: string;
+    source_message_id?: string;
+    conversation_id?: string;
+    revision?: number;
+    local_rank?: number;
     attachment?: boolean;
     version?: number;
     start_char?: number;

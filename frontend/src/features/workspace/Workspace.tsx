@@ -19,6 +19,8 @@ import {
 export const labels: Record<Page, string> = {
   chat: "对话",
   library: "资料库",
+  map: "知识图谱",
+  memories: "长期记忆",
   spaces: "我的空间",
   history: "对话历史",
   personas: "个人画像",
@@ -28,7 +30,7 @@ export const labels: Record<Page, string> = {
 function readLocation() {
   const [slug, id] = location.hash.slice(1).split("/");
   const page: Page = Object.hasOwn(labels, slug) ? (slug as Page) : "chat";
-  return { page, spaceId: page === "spaces" && /^[a-f0-9-]{36}$/.test(id) ? id : "" };
+  return { page, spaceId: ["spaces", "map", "memories"].includes(page) && /^[a-f0-9-]{36}$/.test(id) ? id : "" };
 }
 
 export function useWorkspaceState(userId?: string) {

@@ -13,6 +13,8 @@ import {
   UserRound,
 } from "lucide-react";
 import { SpaceEditor, Catalog, PresetEditor } from "./Catalog";
+import { KnowledgeMap } from "./KnowledgeMap";
+import { Memories } from "./Memories";
 import { GlobalSearch, History } from "./History";
 import { ImportHistory } from "./ImportHistory";
 import { AddSource, BookmarkSource, SourceDetail } from "./SourceDialogs";
@@ -177,6 +179,8 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
           {page === "library" && <Library />}
           {page === "history" && <History />}
           {page === "spaces" && <Spaces />}
+          {page === "map" && <KnowledgeMap space={spaceId} />}
+          {page === "memories" && <Memories focus={spaceId} />}
           {page === "personas" && <Catalog kind="persona" />}
           {page === "workflows" && <Catalog kind="workflow" />}
           {page === "settings" && <SettingsPage />}

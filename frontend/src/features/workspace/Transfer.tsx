@@ -114,7 +114,7 @@ export function Transfer() {
   function restore() {
     if (!file || !plan || !changed || restored) return;
     run(async () => {
-      setProgress("正在迁入资料并重建本地关键词索引，请稍候…");
+      setProgress("正在迁入资料并重建本机索引，请稍候…");
       const form = new FormData();
       form.append("file", file);
       form.append("stamp", plan.stamp);

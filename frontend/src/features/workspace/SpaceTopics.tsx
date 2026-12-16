@@ -1,45 +1,7 @@
-import { useMemo } from "react";
 import { Bookmark, ChevronRight, FileText } from "lucide-react";
-import { groupUpdates, sampleTopics } from "./topics";
+import { groupUpdates } from "./topics";
 import { useWorkspace } from "./Workspace";
-import type { Item, Space } from "./types";
-
-export function SpaceTopics({
-  space,
-  items,
-  filter,
-}: {
-  space: Space;
-  items: Item[];
-  filter: (query: string) => void;
-}) {
-  const topics = useMemo(() => sampleTopics(items, space.keywords), [items, space.keywords]);
-  if (!topics.length) return null;
-  return (
-    <section className="space-topics" aria-label="近期主题">
-      <div>
-        <h3>近期主题</h3>
-        <small>
-          取自最近 {items.length} 份资料的标题、标签和前 280
-          字。数字为提及该词的资料数，点击可在空间内查全文。
-        </small>
-      </div>
-      <div className="topic-cloud">
-        {topics.map((topic, i) => (
-          <button
-            key={topic.label}
-            data-weight={topic.emphasis}
-            onClick={() => filter(topic.label)}
-            data-hue={[space.color, "teal", "blue", "slate"][i % 4]}
-          >
-            {topic.label}
-            <span>{topic.count}</span>
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
+import type { Item } from "./types";
 
 export function Timeline({ items }: { items: Item[] }) {
   const { open } = useWorkspace();

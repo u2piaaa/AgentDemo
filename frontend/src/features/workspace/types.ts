@@ -29,11 +29,12 @@ export type Space = Appearance & {
   keywords: string[];
   documents: number;
   episodes: number;
+  facts?: number;
   updated_at: string;
   revision: number;
 };
 export type Trait = { label: string; enabled: boolean; source_message_id?: string | null };
-export type Preferences = { revision: number; traits: Trait[]; defaults: Options | null };
+export type Preferences = { revision: number; traits: Trait[]; defaults: Options | null; memory_enabled?: boolean };
 export type Preset = Appearance & {
   updated_at: string;
   id: string;
@@ -48,6 +49,7 @@ export type Catalog = {
   default_id: string;
   route_groups?: string[][];
   embedding_host: string | null;
+  local_encoder?: string | null;
   rerank_host: string | null;
 };
 export type SelectedItem = Pick<Item, "id" | "title" | "version">;
@@ -65,6 +67,9 @@ export type WorkspaceTrace = {
   global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;
+  auto_memory?: boolean;
+  memory_failed?: boolean;
+  memory_saved?: { id: string; label: string; action: "added" | "updated"; space_id: string | null }[];
 };
 export type Answer = Model & { content: string; primary?: boolean; error?: string; pending?: boolean };
 export type Comparison = {
@@ -73,7 +78,7 @@ export type Comparison = {
   result: Answer | null;
   delta?: { id: string; text: string };
 };
-export type Page = "chat" | "library" | "history" | "spaces" | "personas" | "workflows" | "settings";
+export type Page = "chat" | "memories" | "map" | "library" | "history" | "spaces" | "personas" | "workflows" | "settings";
 export type Kind = "document" | "episode";
 export type Item = {
   id: string;
@@ -87,6 +92,7 @@ export type Item = {
   source_type: string;
   source_uri: string | null;
   retrieval_mode: string;
+  local_index?: boolean;
   chunk_count: number;
   message_id: string | null;
   first_message_id?: string | null;

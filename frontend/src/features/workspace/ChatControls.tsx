@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   ArrowDownToLine,
   BookmarkPlus,
+  BrainCircuit,
   BookOpen,
   Box,
   CalendarClock,
@@ -508,7 +509,7 @@ export function ChatControls({
                     hint={
                       opts.semantic
                         ? "不加入资料库，提取的文本会发送至向量服务"
-                        : "不加入资料库，在本机建立关键词索引"
+                        : "不加入资料库，仅在本机建立索引"
                     }
                     click={() => {
                       close();
@@ -579,6 +580,9 @@ export function ChatControls({
         >
           {(close) => (
             <>
+              <Choice label="管理长期记忆" icon={BrainCircuit}
+                hint={preferences.memory_enabled === false ? "已暂停" : "查看来源、更正或暂停自动记忆"}
+                click={() => {close();navigate("memories");}}/>
               {!!preferences.traits.length && (
                 <label className="check-option">
                   <input
@@ -670,7 +674,7 @@ export function ChatControls({
                       checked={opts.semantic}
                       onChange={(e) => setOptions({ ...opts, semantic: e.target.checked })}
                     />
-                    启用语义检索
+                    启用外部语义检索
                   </label>
                   <p className="control-hint">
                     {catalog.embedding_host && `问题向量化由 ${catalog.embedding_host} 处理。`}
@@ -733,12 +737,17 @@ export function RoutingHint() {
     );
   if (unavailable) return <span className="inline-error">所选空间、画像或模型已不可用，请重新选择。</span>;
   const hosts = [...new Set(options.model_ids.map((id) => catalog.models.find((m) => m.id === id)?.host))];
+  const memory = options.scope.edition === "current" && ["universal","spaces"].includes(options.scope.mode)
+    ? preferences.memory_enabled === false ? " · 长期记忆暂停" :
+      options.scope.space_ids.length > 1 ? " · 仅读长期记忆" : " · 自动记忆开启"
+    : "";
   if (local)
     return (
       <span>
         {options.scope.mode === "none"
           ? "无记忆已关闭本地检索，生成回答需要对话模型"
-          : "仅在本机查找原文，不调用模型或工具"}
+          : catalog.local_encoder ? "本机语义检索 · 不调用对话模型或工具" : "本机关键词检索 · 不调用对话模型或工具"}
+        {memory}
       </span>
     );
   const prefix = options.scope.mode === "none" ? "只发送当前问题" : "问题与相关上下文";
@@ -750,7 +759,8 @@ export function RoutingHint() {
       {options.remember && " · 自动保存问答"}
       {options.scope.mode === "conversation" && options.recall_earlier && " · 回查早期原文"}
       {!toolsEnabled(options) && options.scope.mode !== "none" && " · 工具关闭"}
-      {options.semantic && " · 语义检索"}
+      {memory}
+      {options.semantic && " · 外部语义检索"}
     </span>
   );
 }
@@ -942,6 +952,17 @@ export function AnswerBody({
             </button>
           )}
           {trace.capture_failed && <span className="inline-error">片段未能自动保存</span>}
+          {trace.memory_failed && <span className="inline-error">本轮未能保存长期记忆</span>}
+          {trace.memory_saved && trace.memory_saved.length > 0 && (
+            <button type="button" className="text-link" onClick={() =>
+              navigate("memories", trace.memory_saved?.length === 1 ? trace.memory_saved[0].id : undefined)}
+              title={trace.memory_saved.map(s=>s.label).join("、")}>
+              <BrainCircuit size={15}/>
+              {trace.memory_saved.every(s=>s.action === "updated") ? "已更新" : "已记住"}
+              {trace.memory_saved.length === 1 ? trace.memory_saved[0].label : ` ${trace.memory_saved.length} 条记忆`}
+            </button>
+          )}
+          {trace.memory_saved?.length === 0 && <span>没有新增记忆</span>}
         </div>
       )}
       {conversation && !!trace?.earlier_ids?.length && (
@@ -980,7 +1001,9 @@ export function AnswerBody({
                   [{c.source_number ?? i + 1}] {c.title}
                 </span>
                 <small>
-                  {c.metadata?.version && `v${c.metadata.version} · `}第 {c.chunk_index + 1} 段
+                  {c.metadata?.memory_id ? "长期记忆" : <>
+                    {c.metadata?.version && `v${c.metadata.version} · `}第 {c.chunk_index + 1} 段
+                  </>}
                 </small>
                 <ChevronDown size={15} />
               </summary>
@@ -993,6 +1016,21 @@ export function AnswerBody({
               <pre tabIndex={0} aria-label="本轮资料原文" role="region">
                 {c.content}
               </pre>
+              {c.metadata?.memory_id && (
+                <div className="row-actions">
+                  {c.metadata.via_memory_id && <span className="muted">通过负责人记录关联到该项目</span>}
+                  {c.metadata.recorded_at && <span className="muted">{new Date(c.metadata.recorded_at).toLocaleDateString("zh-CN")}</span>}
+                  <button type="button" className="text-link" onClick={() => navigate("memories", c.metadata!.memory_id!)}>
+                    <BrainCircuit size={15}/>查看记忆与变更
+                  </button>
+                  {c.metadata.source_message_id && c.metadata.conversation_id && (
+                    <button type="button" disabled={busy} className="text-link" onClick={() => {
+                      focusHistory({id:c.metadata!.conversation_id!,query:"",first:c.metadata!.source_message_id,last:c.metadata!.source_message_id});
+                      navigate("history");
+                    }}><BookOpen size={15}/>在对话中定位</button>
+                  )}
+                </div>
+              )}
               {c.metadata?.attachment && conversation && (
                 <button
                   type="button"

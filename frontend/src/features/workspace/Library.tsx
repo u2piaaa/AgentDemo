@@ -11,7 +11,6 @@ import {
   FilePlus2,
   Files,
   FileText,
-  Folder,
   FolderOpen,
   FolderPlus,
   Globe2,
@@ -29,7 +28,8 @@ import {
 } from "lucide-react";
 import { workspaceApi } from "../../api";
 import { SearchPreview } from "./DocumentReader";
-import { SpaceTopics, Timeline } from "./SpaceTopics";
+import { Timeline } from "./SpaceTopics";
+import { KnowledgeMap } from "./KnowledgeMap";
 import { TrackingButton } from "./FolderUpdates";
 import { FolderPath, ManageSelection, type Facets } from "./LibraryTools";
 import { dateLabel, selectionOptions, toggle, type Item, type Kind, type Paged, type Space } from "./types";
@@ -144,7 +144,7 @@ export function SourceCard({
         <span className="source-tail">
           <span>
             <Check size={13} />
-            {item.retrieval_mode === "hybrid" ? "混合索引" : "可检索"}
+            {item.retrieval_mode === "hybrid" ? "混合索引" : item.local_index ? "本机语义" : "可检索"}
           </span>
           {item.chunk_count} 段 · v{item.version}
         </span>
@@ -412,7 +412,7 @@ export function Library({
 }
 
 function Overview({ space, filter }: { space: Space; filter: (query: string) => void }) {
-  const { revision, open } = useWorkspace();
+  const { revision } = useWorkspace();
   const [timeline, setTimeline] = useState(false);
   const { data, error, loading } = useResource<Paged<Item>>(`items?space_id=${space.id}&limit=60`, revision);
   const tags = new Map<string, number>();
@@ -427,8 +427,8 @@ function Overview({ space, filter }: { space: Space; filter: (query: string) => 
         </div>
         <div>
           <Bookmark size={19} />
-          <span>记忆片段</span>
-          <strong>{space.episodes}</strong>
+          <span>记忆与片段</span>
+          <strong>{(space.facts ?? 0) + space.episodes}</strong>
         </div>
         <div>
           <History size={19} />
@@ -459,7 +459,7 @@ function Overview({ space, filter }: { space: Space; filter: (query: string) => 
             ))}
         </div>
       )}
-      {data && <SpaceTopics items={data.items} space={space} filter={filter} />}
+      <KnowledgeMap key={space.id} embedded space={space.id} />
       <div className="section-heading">
         <h3>最近更新</h3>
         {!!data?.total && (
@@ -494,13 +494,7 @@ function Overview({ space, filter }: { space: Space; filter: (query: string) => 
         ) : (
           <Empty title="往这个空间添加第一份资料" icon={FolderOpen}>
             <p>也可以在资料库中选择已有内容，加入这个空间。</p>
-            <button
-              className="secondary-action"
-              onClick={() => open({ type: "add", mode: "upload", ids: [space.id] })}
-            >
-              <FilePlus2 size={17} />
-              导入文件
-            </button>
+
           </Empty>
         ))}
       {data && data.total > (timeline ? 60 : 12) && (
@@ -527,6 +521,8 @@ export function Spaces() {
           </button>
         </PageHeading>
         {spaceId && catalog && <p className="inline-error">原空间不可用，请选择其他空间。</p>}
+        {!spaceId && <KnowledgeMap embedded />}
+        <div className="section-heading"><h3>项目空间</h3></div>
         <div className="catalog-grid">
           {spaces.map((s) => (
             <article className="catalog-card" key={s.id}>
@@ -535,7 +531,7 @@ export function Spaces() {
                 <strong>{s.name}</strong>
                 <span>{s.description || "未填写描述"}</span>
                 <small>
-                  {s.documents} 份文档 · {s.episodes} 条片段
+                  {s.documents} 份文档 · {s.episodes} 条片段 · {s.facts ?? 0} 条记忆
                 </small>
               </button>
               <button
@@ -547,11 +543,7 @@ export function Spaces() {
               </button>
             </article>
           ))}
-          <button className="catalog-create" onClick={() => open({ type: "space" })}>
-            <Folder size={25} />
-            <strong>创建空间</strong>
-            <span>设置名称、图标和自动匹配规则</span>
-          </button>
+          {!spaces.length && <p className="muted">新建项目空间后，可按名称和关键词自动归类。</p>}
         </div>
       </>
     );

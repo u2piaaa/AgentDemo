@@ -1,8 +1,5 @@
 import type { Item } from "./types";
 
-type Sample = Pick<Item, "id" | "title" | "tags" | "preview">;
-export type Topic = { label: string; count: number; emphasis: number };
-
 const common = new Set(
   (
     "the this that and for from your are has with have only use our but was which text markdown docx json txt pdf " +
@@ -13,52 +10,31 @@ const common = new Set(
 const segmenter =
   typeof Intl.Segmenter === "function" ? new Intl.Segmenter("zh-CN", { granularity: "word" }) : null;
 
-function terms(text: string): string[] {
+export function terms(text: string): string[] {
+  const negative: string[] = [];
   const cleaned = text
     .replace(/(?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w.-]+|`{1,3}[^`]*`{1,3}/giu, " ")
     .replace(/\d+\s*[家个条份名项位](?=\p{Script=Han})/gu, " ")
-    .replace(/[a-zA-Z_-]*\d[\da-zA-Z_-]*/gu, " ");
+    .replace(/[a-zA-Z_-]*\d[\da-zA-Z_-]*/gu, " ")
+    // Keep short negated preferences intact. ICU splits "不加糖" into
+    // "不" and "加糖", reversing its meaning after the length filter.
+    .replace(
+      /(?:不再|不能|不要|不想|不爱|不喜欢|不|从不|讨厌|避免)(?:加|放|喝|吃|用|选|带|含|要)?(?:(?!不|的|和|或|也)\p{Script=Han}){1,7}(?=[的和或也不]|[^\p{Script=Han}]|$)/gu,
+      (phrase) => {
+        negative.push(phrase);
+        return " ";
+      },
+    );
   const words = segmenter
     ? [...segmenter.segment(cleaned)].filter((s) => s.isWordLike).map((s) => s.segment)
     : (cleaned.match(/[\p{L}]{2,18}/gu) ?? []);
-  return words.filter(
+  return [...negative, ...words].filter(
     (word) =>
       /^[\p{L}]{2,16}$/u.test(word) &&
       (word.length > 2 ||
         /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(word)) &&
       !common.has(word.toLowerCase()),
   );
-}
-
-/** Count each source only once. Only the visible preview data is used. */
-export function sampleTopics(items: Sample[], matched: string[]): Topic[] {
-  const counts = new Map<string, { label: string; count: number; inHeading: number }>();
-  const excluded = new Set(matched.map((x) => x.toLowerCase()));
-  for (const item of items) {
-    const seen = new Set<string>();
-    for (const [text, heading] of [
-      [item.title + " " + item.tags.join(" "), true],
-      [item.preview, false],
-    ] as const) {
-      for (const term of terms(text)) {
-        const key = term.toLowerCase();
-        if (excluded.has(key) || seen.has(key)) continue;
-        seen.add(key);
-        const entry = counts.get(key) ?? { label: term, count: 0, inHeading: 0 };
-        entry.count++;
-        if (heading) entry.inHeading++;
-        counts.set(key, entry);
-      }
-    }
-  }
-  const ranked = [...counts.values()]
-    .sort((a, b) => b.count - a.count || b.inHeading - a.inHeading)
-    .slice(0, Math.min(16, 6 + items.length * 2));
-  return ranked.map(({ label, count }) => ({
-    label,
-    count,
-    emphasis: count === 1 ? 0 : Math.max(1, Math.round((3 * count) / ranked[0].count)),
-  }));
 }
 
 export function groupUpdates(items: Item[]) {

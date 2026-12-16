@@ -1,6 +1,8 @@
 import { lazy, Suspense } from "react";
 import {
   Files,
+  Network,
+  BrainCircuit,
   FolderPlus,
   History as HistoryIcon,
   Layers3,
@@ -58,6 +60,8 @@ export function WorkspaceNav() {
       {(
         [
           ["library", Files],
+          ["memories", BrainCircuit],
+          ["map", Network],
           ["history", HistoryIcon],
           ["personas", UserRound],
           ["workflows", LayoutGrid],
@@ -101,7 +105,7 @@ export function WorkspaceNav() {
         >
           <Emblem item={space} size={16} />
           <span>{space.name}</span>
-          <small>{space.documents + space.episodes}</small>
+          <small>{space.documents + space.episodes + (space.facts ?? 0)}</small>
         </button>
       ))}
       {!spaces.length && (

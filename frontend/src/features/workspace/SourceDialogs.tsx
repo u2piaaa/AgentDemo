@@ -122,7 +122,7 @@ function FileQueue({
           update(
             file,
             "done",
-            `已入库 · v${saved.version} · ${saved.retrieval_mode === "hybrid" ? "混合索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
+            `已入库 · v${saved.version} · ${saved.retrieval_mode === "hybrid" ? "混合索引" : saved.local_index ? "本机语义索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
           );
           done++;
         } catch (e) {
@@ -674,7 +674,7 @@ function SourceEditor({
               {version === item.version
                 ? item.retrieval_mode === "hybrid"
                   ? "混合索引"
-                  : "关键词索引"
+                  : item.local_index ? "本机语义与关键词索引" : "关键词索引"
                 : "历史版本"}
             </span>
             {version === item.version && (
