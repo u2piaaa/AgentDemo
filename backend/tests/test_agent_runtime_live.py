@@ -1,4 +1,5 @@
-from uuid import uuid4
+import json
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -9,6 +10,9 @@ from app.schemas import ChatRequest
 
 
 class EmptyResult:
+    def scalar_one_or_none(self):
+        return None
+
     def all(self) -> list:
         return []
 
@@ -29,8 +33,12 @@ class FakeSession:
 
     async def flush(self) -> None:
         for item in self.items:
-            if isinstance(item, Conversation):
-                item.id = item.id
+            if isinstance(item, Conversation) and item.id is None:
+                item.id = uuid4()
+
+    async def rollback(self) -> None:
+        # The simulated summary lookup never acquires a lock on a conversation.
+        pass
 
     async def commit(self) -> None:
         self.commit_count += 1
@@ -46,7 +54,8 @@ async def test_agent_runtime_streams_live_reply() -> None:
     settings = get_settings()
     if not settings.primary.enabled:
         pytest.skip("No primary chat service is configured")
-    runtime = AgentRuntime(session=FakeSession(), plugin_registry=None)  # type: ignore[arg-type]
+    session = FakeSession()
+    runtime = AgentRuntime(session=session, plugin_registry=None)  # type: ignore[arg-type]
 
     events = []
     async for event in runtime.stream(ChatRequest(message="Reply with exactly: agent ok")):
@@ -54,8 +63,13 @@ async def test_agent_runtime_streams_live_reply() -> None:
         if event["event"] == "done":
             break
 
-    assert any(event["event"] == "token" for event in events)
     assert events[-1]["event"] == "done"
+    reply = "".join(json.loads(e["data"])["text"] for e in events if e["event"] == "token")
+    assert reply.strip()
+    conversation_id = UUID(json.loads(events[-1]["data"])["conversation_id"])
+    saved = [m for m in session.items if isinstance(m, Message) and m.role == "assistant"]
+    assert len(saved) == 1 and saved[0].conversation_id == conversation_id
+    assert saved[0].content.strip() == reply.strip()
 
 
 class ScalarResult:
