@@ -455,7 +455,8 @@ class RagService:
             signature = meta["embedding_service"].astext
             statement = statement.where(or_(
                 signature == service.signature,
-                signature.is_(None) & (meta["embedding_model"].astext == service.model),
+                (signature.is_(None) & (meta["embedding_model"].astext == service.model))
+                if service.dimensions == 1536 and not service.variant else False,
             ))
         statement = self._scope_statement(statement, conversation_id, include_global)
         result = await self.session.execute(statement)
@@ -697,10 +698,13 @@ class RagService:
             return []
         try:
             vectors = await self.model_gateway.embed_texts(texts)
-            # The persisted pgvector column is vector(1536), independent of provider settings.
-            if len(vectors) != len(texts) or any(len(vector) != 1536 for vector in vectors):
+            # Pad both queries and indexed vectors with zeros. This preserves their
+            # dot product and norms without modifying old 1536-dimensional indexes.
+            size = self.model_gateway.settings.embedding_dimensions
+            if (not 1 <= size <= 1536 or len(vectors) != len(texts)
+                    or any(len(vector) != size for vector in vectors)):
                 return []
-            return vectors
+            return [vector + [0.0] * (1536 - size) for vector in vectors]
         except Exception:
             return []
 

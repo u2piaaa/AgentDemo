@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.response_policy import AnswerStream
-from app.core.config import Settings
+from app.core.config import ModelService, Settings
 from app.models import (
     Conversation,
     KnowledgeDocument,
@@ -37,6 +37,7 @@ class ModelTarget:
     provider: str
     host: str
     settings: Settings
+    group: str = "primary"
 
     def describe(self):
         return {"id": self.key, "name": self.name, "provider": self.provider, "host": self.host}
@@ -62,25 +63,30 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
                 hostname(settings.llm_base_url),
                 settings.model_copy(update={"llm_chat_model": name}),
             )
+    def additional(group, service, names, options):
+        if not service.enabled:
+            return
+        for idx, name in enumerate(dict.fromkeys(n.strip() for n in names)):
+            if not name or len(name) > 120 or any(ord(c) < 32 for c in name):
+                continue
+            if group == "secondary":
+                key = "openai" if idx == 0 else "second-" + sha256(name.encode()).hexdigest()[:16]
+            else:
+                key = "api-" + sha256(f"{group}\0{name}".encode()).hexdigest()[:24]
+            cfg = settings.model_copy(update={
+                "llm_provider": "openai-compatible", "llm_options": options,
+                "llm_chat_model": name, "llm_api_key": service.key, "llm_base_url": service.url,
+                "deepseek_api_key": "", "llm_api_key_required": not service.loopback,
+                "llm_reasoning_effort": None, "llm_output_token_parameter": "max_tokens",
+            })
+            result[key] = ModelTarget(key, name, cfg.llm_provider, hostname(service.url), cfg, group)
+
     second = settings.secondary
-    if second.enabled and not any(
-        r.name == second.model and r.settings.llm_base_url.rstrip("/") == second.url.rstrip("/")
-        for r in result.values()
-    ):
-        cfg = settings.model_copy(
-            update={
-                "llm_provider": "openai-compatible",
-                "llm_chat_model": second.model,
-                "llm_api_key": second.key,
-                "llm_base_url": second.url,
-                "deepseek_api_key": "",
-                "llm_api_key_required": not second.loopback,
-                "llm_reasoning_effort": None,
-            }
-        )
-        result["openai"] = ModelTarget(
-            "openai", cfg.llm_chat_model, cfg.llm_provider, hostname(cfg.llm_base_url), cfg
-        )
+    additional("secondary", second, [second.model, *settings.secondary_llm_extra_models],
+               settings.secondary_llm_options)
+    for profile in settings.chat_services:
+        service = ModelService(profile.base_url, profile.models[0], profile.api_key)
+        additional(f"custom:{profile.id}", service, profile.models, profile.options)
     # A separate optional loopback provider can be compared with a remote
     # model. Never forward provider credentials or require a hosted account.
     endpoint = settings.local_llm_base_url
@@ -93,15 +99,16 @@ def targets(settings: Settings) -> dict[str, ModelTarget]:
             "llm_provider": "loopback", "llm_chat_model": name,
             "llm_base_url": endpoint, "llm_api_key": "", "deepseek_api_key": "",
             "llm_api_key_required": False, "llm_reasoning_effort": None,
-            "llm_output_token_parameter": "max_tokens",
+            "llm_output_token_parameter": "max_tokens", "llm_options": settings.local_llm_options,
         })
-        result[key] = ModelTarget(key, name, "loopback", urlsplit(endpoint).netloc, cfg)
+        result[key] = ModelTarget(key, name, "loopback", urlsplit(endpoint).netloc, cfg, "local")
     result["local"] = ModelTarget(
         "local",
         "本地摘录",
         "extractive",
         "本机",
         settings.model_copy(update={"llm_chat_model": "本地摘录", "llm_provider": "extractive"}),
+        "extractive",
     )
     return result
 
@@ -113,14 +120,18 @@ def endpoint_signature(route: ModelTarget) -> str:
     # A route can move to another port or path without its display name or
     # hostname changing. Exclude credentials, queries and fragments.
     parts = [url.scheme, url.hostname, url.port, url.path.rstrip("/")]
+    options = route.settings.llm_options
+    if options.protocol != "chat-completions" or options.endpoint_mode != "base" or options.auth != "auto":
+        parts.extend([options.protocol, options.auth, options.endpoint_mode, url.path])
     return sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def route_groups(routes: dict[str, ModelTarget]) -> list[list[str]]:
     """Candidates must share the same configured endpoint and credential source."""
-    primary = [k for k in routes if k == "default" or k.startswith("extra-")]
-    local = [k for k in routes if k.startswith("loop-")]
-    return [keys for keys in (primary, local) if len(keys) >= 2]
+    groups: dict[str, list[str]] = {}
+    for key, route in routes.items():
+        groups.setdefault(route.group, []).append(key)
+    return [keys for keys in groups.values() if len(keys) >= 2]
 
 
 _ANALYSIS = re.compile(
@@ -156,6 +167,9 @@ def model_catalog(settings: Settings) -> dict:
             continue
         if not service.enabled and (service.url or service.model or role == "rerank"):
             incomplete.append(role)
+    active_groups = {route.group for route in routes.values()}
+    if any(f"custom:{p.id}" not in active_groups for p in settings.chat_services):
+        incomplete.append("custom")
     search = get_search_provider(settings)
     if search.name != "disabled" and search.problem:
         incomplete.append("search")
@@ -166,7 +180,13 @@ def model_catalog(settings: Settings) -> dict:
             "rewrite": settings.web_search_rewrite_query, "fetch": settings.web_search_fetch_results,
         },
         "mcp_client": settings.mcp_client_active,
-        "models": [route.describe() for route in routes.values()],
+        "models": [
+            {**route.describe(), "group": route.group,
+             "protocol": route.settings.llm_options.protocol if route.key != "local" else "extractive"}
+            for route in routes.values()
+        ],
+        "embedding_dimensions": settings.embedding_dimensions if settings.embedding.enabled else None,
+        "rerank_protocol": settings.rag_rerank_protocol if settings.reranker.enabled else None,
         "incomplete_services": incomplete,
         "default_id": next(iter(routes)),
         "route_groups": route_groups(routes),

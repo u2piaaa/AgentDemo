@@ -6,10 +6,34 @@ import re
 from urllib.parse import urlsplit
 from typing import Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.core.outbound import AuthMode, loopback, valid_endpoint, valid_key
+from app.core.outbound import AuthMode, EndpointMode, loopback, valid_endpoint, valid_key
+
+
+class ChatOptions(BaseModel):
+    """Options for one service only. No editable arbitrary HTTP headers or message overrides."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    protocol: Literal["chat-completions", "responses", "messages"] = "chat-completions"
+    endpoint_mode: EndpointMode = "base"
+    auth: AuthMode = "auto"
+    max_output_tokens: int | None = Field(None, ge=1, le=131072)
+    token_parameter: Literal["max_tokens", "max_completion_tokens", "omit"] | None = None
+    temperature: float | None = Field(None, ge=0, le=2)
+    anthropic_version: Literal["2023-06-01", "2026-10-21"] = "2026-10-21"
+
+
+class ChatProfile(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")
+    base_url: str = Field(repr=False)
+    api_key: str = Field(default="", repr=False, exclude=True)
+    models: list[str] = Field(min_length=1, max_length=24)
+    options: ChatOptions = Field(default_factory=ChatOptions)
 
 
 @dataclass(frozen=True)
@@ -20,6 +44,8 @@ class ModelService:
     model: str
     key: str = field(repr=False)
     allow_keyless_local: bool = True
+    variant: str = ""
+    dimensions: int | None = None
 
     @property
     def loopback(self) -> bool:
@@ -30,11 +56,19 @@ class ModelService:
         """Bind indexes and queued work to a service, independently of key rotation."""
         if not self.enabled:
             return None
-        return sha256(f"{self.url.rstrip('/')}\0{self.model}".encode()).hexdigest()
+        address = self.url if self.variant else self.url.rstrip("/")
+        identity = f"{address}\0{self.model}"
+        if self.variant:
+            identity += f"\0{self.variant}"
+        if self.dimensions not in (None, 1536):
+            identity += f"\0dim={self.dimensions}"
+        return sha256(identity.encode()).hexdigest()
 
     @property
     def enabled(self) -> bool:
         if not self.model.strip() or len(self.model) > 120 or not self.url:
+            return False
+        if self.dimensions is not None and not 1 <= self.dimensions <= 1536:
             return False
         return valid_endpoint(self.url) and (
             valid_key(self.key) if self.key else self.allow_keyless_local and self.loopback
@@ -42,7 +76,9 @@ class ModelService:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True,
+    )
 
     app_name: str = "Personal Agent"
     environment: str = "local"
@@ -81,6 +117,13 @@ class Settings(BaseSettings):
     embedding_model: str | None = None
     embedding_api_key: str | None = Field(default=None, repr=False, exclude=True)
     llm_extra_models: list[str] = Field(default_factory=list, max_length=24)
+    secondary_llm_extra_models: list[str] = Field(default_factory=list, max_length=24)
+    llm_options: ChatOptions = Field(default_factory=ChatOptions)
+    secondary_llm_options: ChatOptions = Field(default_factory=ChatOptions)
+    local_llm_options: ChatOptions = Field(default_factory=ChatOptions)
+    chat_services: list[ChatProfile] = Field(
+        default_factory=list, max_length=24, repr=False, exclude=True,
+    )
     local_llm_base_url: str = "http://127.0.0.1:8080/v1"
     local_llm_models: list[str] = Field(default_factory=list, max_length=24)
     tool_timeout_seconds: int = 30
@@ -95,7 +138,12 @@ class Settings(BaseSettings):
     llm_reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
     embedding_dimensions: int = Field(default=1536, ge=1, le=65536)
     embedding_batch_size: int = Field(default=64, ge=1, le=2048)
+    embedding_auth: AuthMode = "auto"
+    embedding_endpoint_mode: EndpointMode = "base"
+    embedding_send_dimensions: bool = False
     rag_rerank_mode: Literal["local", "api"] = "local"
+    rag_rerank_auth: AuthMode = "auto"
+    rag_rerank_protocol: Literal["jina", "cohere"] = "jina"
     rag_rerank_url: str = ""
     rag_rerank_model: str = ""
     rag_rerank_api_key: str = Field(default="", repr=False, exclude=True)
@@ -137,6 +185,13 @@ class Settings(BaseSettings):
     mcp_access_policy: str = "local-only"
     mcp_server_bind_host: str = "127.0.0.1"
     mcp_max_concurrent_tool_calls: int = 4
+
+    @field_validator("chat_services")
+    @classmethod
+    def distinct_chat_profiles(cls, items: list[ChatProfile]) -> list[ChatProfile]:
+        if len({p.id.casefold() for p in items}) != len(items):
+            raise ValueError("Additional chat service IDs must be unique")
+        return items
 
     @property
     def mcp_client_active(self) -> bool:
@@ -192,9 +247,14 @@ class Settings(BaseSettings):
 
     @property
     def embedding(self) -> ModelService:
-        return self._independent_service(
+        service = self._independent_service(
             self.embedding_base_url, self.embedding_model,
             self.embedding_api_key, self.openai_embedding_model,
+        )
+        return ModelService(
+            service.url, service.model, service.key, service.allow_keyless_local,
+            variant="full" if self.embedding_endpoint_mode == "full" else "",
+            dimensions=self.embedding_dimensions,
         )
 
     @property
@@ -202,6 +262,7 @@ class Settings(BaseSettings):
         return ModelService(
             self.rag_rerank_url if self.rag_rerank_mode == "api" else "",
             self.rag_rerank_model, self.rag_rerank_api_key,
+            variant="cohere" if self.rag_rerank_protocol == "cohere" else "",
         )
 
     @field_validator("local_llm_base_url")

@@ -7,6 +7,7 @@ import math
 import httpx
 
 from app.core.config import Settings
+from app.core.outbound import credential_headers
 
 MAX_RESPONSE_BYTES = 262144
 
@@ -41,18 +42,15 @@ class RetrievalReranker:
     async def _request(
         self, client: httpx.AsyncClient, query: str, documents: list[str]
     ) -> list[tuple[int, float]]:
-        headers = (
-            {"Authorization": f"Bearer {self.settings.rag_rerank_api_key}"}
-            if self.settings.rag_rerank_api_key
-            else {}
-        )
+        headers = credential_headers(self.settings.rag_rerank_api_key, self.settings.rag_rerank_auth)
         payload = {
             "model": self.settings.rag_rerank_model,
             "query": query[:2000],
             "documents": [text[:2000] for text in documents],
             "top_n": len(documents),
-            "return_documents": False,
         }
+        if self.settings.rag_rerank_protocol == "jina":
+            payload["return_documents"] = False
         async with client.stream(
             "POST",
             self.settings.rag_rerank_url,

@@ -13,14 +13,12 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.outbound import credential_headers, request_url
+from app.services.chat_protocols import ModelResponseError, TextStream, chat_request, completion_delta
 
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 MAX_SSE_EVENT_CHARS = 1_000_000
-
-
-class ModelResponseError(RuntimeError):
-    """A provider response cannot safely be treated as a complete model result."""
 
 
 @dataclass(frozen=True)
@@ -102,22 +100,15 @@ class ModelGateway:
         history: list[dict[str, str]] | None = None,
     ) -> AsyncIterator[str]:
         messages = self._build_messages(prompt, context, history or [])
-        payload: dict[str, Any] = {
-            "model": model_name,
-            "messages": messages,
-            "stream": True,
-            self.settings.llm_output_token_parameter: self.settings.llm_max_output_tokens,
-        }
-        if self.settings.llm_reasoning_effort is not None:
-            payload["reasoning_effort"] = self.settings.llm_reasoning_effort
-        else:
-            payload["temperature"] = 0.3
+        async for part in self.stream_messages(model_name, messages):
+            yield part
+
+    async def stream_messages(
+        self, model_name: str, messages: list[dict[str, str]]
+    ) -> AsyncIterator[str]:
+        request = chat_request(self.settings, model_name, messages)
         service = self.settings.primary
-        headers = self._auth_headers(service.key, required=self.settings.llm_api_key_required)
-        if not service.enabled or not model_name.strip():
-            raise RuntimeError("Chat service is not configured")
-        headers["Accept"] = "text/event-stream"
-        url = self._join_url(service.url, "/chat/completions")
+        protocol = self.settings.llm_options.protocol
         emitted = False
         try:
             # HTTPX's read timeout bounds network inactivity, not total generation time.
@@ -126,15 +117,17 @@ class ModelGateway:
                 async with self._client(local=service.loopback) as client:
                     for attempt in range(self.settings.llm_max_retries + 1):
                         try:
+                            decoder = TextStream(protocol)
                             async with client.stream(
-                                "POST", url, json=payload, headers=headers, timeout=self._timeout()
+                                "POST", request.url, json=request.body, headers=request.headers,
+                                timeout=self._timeout(), follow_redirects=False,
                             ) as response:
                                 response.raise_for_status()
                                 async for data in self._sse_data(response):
-                                    if data == "[DONE]":
+                                    if protocol == "chat-completions" and data == "[DONE]":
                                         return
                                     chunk = self._parse_object(data)
-                                    token, finished = self._stream_delta(chunk)
+                                    token, finished = decoder.read(chunk)
                                     if token:
                                         emitted = True
                                         yield token
@@ -157,19 +150,18 @@ class ModelGateway:
         service = self.settings.embedding
         if not service.enabled:
             raise RuntimeError("Embedding service is not configured")
-        headers = self._auth_headers(service.key, required=not service.loopback)
-        url = self._join_url(service.url, "/embeddings")
+        headers = credential_headers(service.key, self.settings.embedding_auth)
+        url = request_url(service.url, self.settings.embedding_endpoint_mode, "embeddings")
         embeddings: list[list[float]] = []
         try:
             async with asyncio.timeout(self.settings.llm_request_timeout_seconds):
                 async with self._client(local=service.loopback) as client:
                     for start in range(0, len(texts), self.settings.embedding_batch_size):
                         batch = texts[start : start + self.settings.embedding_batch_size]
-                        data = await self._post_json(
-                            client, url,
-                            {"model": service.model, "input": batch},
-                            headers,
-                        )
+                        payload = {"model": service.model, "input": batch}
+                        if self.settings.embedding_send_dimensions:
+                            payload["dimensions"] = self.settings.embedding_dimensions
+                        data = await self._post_json(client, url, payload, headers)
                         embeddings.extend(self._validate_embeddings(data, len(batch)))
         except TimeoutError as exc:
             raise TimeoutError("Embedding request exceeded its total time budget") from exc
@@ -221,11 +213,17 @@ class ModelGateway:
     ) -> dict[str, Any]:
         for attempt in range(self.settings.llm_max_retries + 1):
             try:
-                response = await client.post(
-                    url, json=payload, headers=headers, timeout=self._timeout()
-                )
-                response.raise_for_status()
-                return self._parse_object(response.text)
+                async with client.stream(
+                    "POST", url, json=payload, headers=headers,
+                    timeout=self._timeout(), follow_redirects=False,
+                ) as response:
+                    response.raise_for_status()
+                    raw = bytearray()
+                    async for part in response.aiter_bytes():
+                        if len(raw) + len(part) > 32 * 1024 * 1024:
+                            raise ModelResponseError("Embedding response exceeds the size limit")
+                        raw.extend(part)
+                    return self._parse_object(raw)
             except (httpx.TransportError, httpx.HTTPStatusError) as exc:
                 if not self._should_retry(exc, attempt):
                     raise
@@ -249,10 +247,10 @@ class ModelGateway:
                 parts.append(value)
         # SSE requires a blank line to dispatch. Do not accept a truncated final event.
 
-    def _parse_object(self, data: str) -> dict[str, Any]:
+    def _parse_object(self, data: str | bytearray) -> dict[str, Any]:
         try:
             parsed = json.loads(data)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, RecursionError) as exc:
             raise ModelResponseError("Model provider returned invalid JSON") from exc
         if not isinstance(parsed, dict):
             raise ModelResponseError("Model provider returned an invalid response object")
@@ -260,27 +258,6 @@ class ModelGateway:
             # Never expose the provider's raw body: it can contain credentials or tool markup.
             raise ModelResponseError("Model provider returned an error response")
         return parsed
-
-    def _stream_delta(self, chunk: dict[str, Any]) -> tuple[str, bool]:
-        choices = chunk.get("choices")
-        if choices == []:  # Usage-only events do not contain text.
-            return "", False
-        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-            raise ModelResponseError("Model provider returned invalid stream choices")
-        choice = choices[0]
-        delta = choice.get("delta") or {}
-        if not isinstance(delta, dict):
-            raise ModelResponseError("Model provider returned an invalid stream delta")
-        content = delta.get("content")
-        if content is not None and not isinstance(content, str):
-            raise ModelResponseError("Model provider returned non-text response content")
-        finish_reason = choice.get("finish_reason")
-        if finish_reason is not None and finish_reason != "stop":
-            if finish_reason == "length":
-                raise ModelResponseError("Model output reached its token limit before completion")
-            raise ModelResponseError("Model provider did not complete the requested text response")
-        # Reasoning and structured tool protocol are not assistant answer text.
-        return content or "", finish_reason is not None
 
     def _validate_embeddings(self, data: dict[str, Any], count: int) -> list[list[float]]:
         rows = data.get("data")
@@ -406,16 +383,5 @@ class ModelGateway:
             {"role": "user", "content": user_content},
         ]
 
-    def _auth_headers(self, api_key: str, *, required: bool = True) -> dict[str, str]:
-        if not api_key and required:
-            raise RuntimeError("Missing API key for model provider")
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
-        return headers
-
-    def _join_url(self, base_url: str, path: str) -> str:
-        return f"{base_url.rstrip('/')}/{path.lstrip('/')}"
-
     def _extract_stream_token(self, data: str) -> str:
-        return self._stream_delta(self._parse_object(data))[0]
+        return completion_delta(self._parse_object(data))[0]

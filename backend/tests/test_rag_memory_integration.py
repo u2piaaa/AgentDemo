@@ -525,3 +525,27 @@ async def test_vector_search_binds_model_and_endpoint_without_binding_api_keys(d
         await session.commit()
         assert await find() == [str(doc.id)]
         assert await find(embedding_model="second") == []
+
+
+@pytest.mark.parametrize("dims", [384, 512, 768, 1024, 1536])
+async def test_shorter_vectors_round_trip_in_postgres_and_never_mix_dimensions(database, dims):
+    sessions, users, conversations = database
+    async with sessions() as session:
+        rag = RagService(session, users[0])
+        cfg = Settings(_env_file=None, embedding_base_url="https://service.example/v1",
+                       embedding_model="test", embedding_api_key="example", embedding_dimensions=dims)
+        rag.model_gateway.settings = cfg
+
+        async def fixture(texts):
+            length = rag.model_gateway.settings.embedding_dimensions
+            return [[1.0] + [0.2] * (length - 1) for _ in texts]
+
+        rag.model_gateway.embed_texts = fixture
+        doc = await rag.index_text(KnowledgeDocumentCreate(
+            title="Blue", content="Synthetic evidence", conversation_id=conversations[0],
+        ))
+        assert doc.metadata_["embedded_chunks"] == 1
+        hits = await rag._search_by_vector("q", conversations[0], 3)
+        assert [hit.document_id for hit in hits] == [str(doc.id)]
+        rag.model_gateway.settings = cfg.model_copy(update={"embedding_dimensions": 1023})
+        assert not await rag._search_by_vector("q", conversations[0], 3)
