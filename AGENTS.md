@@ -3,10 +3,16 @@
 - Use Git to manage this project.
 - Use `test` as the development branch for any requested code changes.
 - Use `run` as the running/stable branch.
-- For future change requests, implement work on `test` first, run the relevant checks, then merge the tested result into `run`.
-- Push the resulting branches to the user's GitHub repository.
+- Run the relevant local checks, commit and push `test` to the user's GitHub repository, then follow the [GitHub Actions checks](#github-actions-on-every-iteration) before merging into `run`. Push and verify `run` as well.
 - The GitHub repository for this project should be public.
 - Do not commit local runtime data, downloaded binaries, secrets, virtual environments, dependency folders, logs, or build outputs.
+
+# GitHub Actions On Every Iteration
+
+- At the start of every iteration, including documentation-only changes, check the latest GitHub Actions results on `test` and `run`. Investigate any unresolved failures.
+- After each push to `test` or `run`, track [Quality](.github/workflows/quality.yml) and any other required checks for the exact branch and commit SHA. Wait for `test` to pass before merging into `run`. After pushing `run`, verify its own checks before declaring delivery complete, even if both branches point to the same commit.
+- For a failure on either branch, inspect the failed job, step and logs. Reproduce the issue where feasible. Fix it on `test`, add a regression test when appropriate, rerun local checks and push the fix through the same workflow. Retry a job only after diagnosing a transient failure. Never weaken checks to get a pass.
+- Include commit SHAs, run links, results and any failure causes and fixes in the handoff. Missing, cancelled or pending checks do not count as passes. If an external blocker prevents verification, report it and identify the remaining check.
 
 # Disposable Files
 
@@ -23,7 +29,7 @@
 # Worktree And Release Rules
 
 - Confirm `git worktree list`, the current branch, and `git status --short --branch` before changing files. This repo commonly has separate worktrees for `test`, `run`, integration, and feature branches.
-- Normal fixes should be made in the `test` worktree first, verified there, committed, merged into `run`, and pushed for both branches.
+- Make normal fixes in the `test` worktree and follow the GitHub Actions checks above when promoting them to `run`.
 - For large refactors or handoff prompts, create or use an isolated feature branch from the latest verified baseline and do not merge into `run` until the user asks or acceptance checks pass.
 - Branch state and live serving state can diverge. When the user says a bug still exists, verify which worktree and process are actually serving ports `8000` and `5173` before assuming the code change failed.
 
