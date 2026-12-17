@@ -161,6 +161,20 @@ A、B、C 三次均独立建库。C 在 Windows 上使用 Python 3.14.11、与�
 - 使用官方 Python MCP SDK 在本机随机端口运行真实 Streamable HTTP 服务，分别测试 SSE 和 JSON。读取目录只返回元数据。批准后才调用工具，资源和提示词也分别批准。检查实际调用次序、工具记录及最终事件。参考 [MCP 传输约定](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)。
 - [第三次远端检查](https://github.com/u2piaaa/AgentDemo/actions/runs/49871102844)已经通过上述审批流程，在加载 MCP 首屏时超时。复查发现延迟响应的测试会在较慢机器上拦住第一次目录状态请求。改为先等待刷新按钮可操作，再核验真实的刷新 POST 和状态 GET，只延迟刷新后的状态返回。初始加载、手动刷新和资源读取都使用实际服务。保留原来的超时上限和目录断言。
 
+### 12 月 17 日 · 从失败通知追溯到回归检查
+
+| 失败的提交和运行 | 当时在 Chrome 里看到的现象 | 对应修复 |
+| --- | --- | --- |
+| [898a882](https://github.com/u2piaaa/AgentDemo/actions/runs/49866881262) | 资源目录中等不到已打开的引用 | [37d4db2](https://github.com/u2piaaa/AgentDemo/commit/37d4db2) 保留按服务区分的目录实例 |
+| [37d4db2](https://github.com/u2piaaa/AgentDemo/actions/runs/49868374194) | 第二步刷新后等不到「确认执行」 | [50299de](https://github.com/u2piaaa/AgentDemo/commit/50299de) 等审批提交后再显示按钮，断线后先等图任务退出 |
+| [50299de](https://github.com/u2piaaa/AgentDemo/actions/runs/49871102844) | 首次状态请求被测试拦住，等不到「刷新服务 fetch」 | [181c6ab](https://github.com/u2piaaa/AgentDemo/commit/181c6ab) 分开首屏和刷新流程 |
+
+三个通知均对应 Python 3.12 的真实 Chrome 检查。每次修复后暴露的问题不同。基线 7f115ce 的 [test](https://github.com/u2piaaa/AgentDemo/actions/runs/49874197721) 与 [run](https://github.com/u2piaaa/AgentDemo/actions/runs/49874732583) 已分别通过 5 个作业。旧记录保留，判断当前版本以目标提交对应的结果为准。
+
+复查时给首次展开和手动刷新分别设置一次请求等待。首次加载时核对加载文案和刷新按钮尚未出现，收到对应 GET 后确认按钮可操作。再触发刷新，确认 POST 成功，暂缓随后的 GET。在资源目录中看到引用后放行，核对返回完成后目录仍展开、引用仍可见。两次请求都按对象匹配响应，断言失败时也释放等待。保留审批编号、过期时间、参数、调用次数及最终答案检查。未增加等待上限或对失败测试自动重跑。
+
+在 Windows 上使用本地模型应答样例、真实 stdio MCP 和独立数据库。Python 3.12.8 与 3.14.11 分别连续运行两次，每轮九组 Chrome 流程均通过。复现命令见[浏览器验收](../testing-strategy.md#built-workspace-in-chrome)。
+
 ### 12 月 17 日 · Windows 运行环境复查
 
 早先独立复测没有警告，增加运行轮次后在独立的 3.12.16 环境再次遇到 WinError 10054。Chrome 已完成全部步骤，但浏览器断开时，Windows 套接字清理遇到连接重置，导致服务等待退出。检查 [3.12.16 的连接清理](https://github.com/python/cpython/blob/v3.12.16/Lib/asyncio/proactor_events.py)和 [3.14.11 的处理](https://github.com/python/cpython/blob/v3.14.11/Lib/asyncio/proactor_events.py#L145-L166)。3.14.11 处理对端已经重置的情况，后续可以关闭句柄并解除服务关联。

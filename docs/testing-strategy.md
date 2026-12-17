@@ -125,8 +125,13 @@ handle is closed. The same test reproduced the cleanup failure on 3.12.16.
 
 The reload check only proceeds when the second approval has a durable ID.
 After the reload it checks that same ID, tool arguments and call counts. For
-MCP, the browser waits for lazy service status to load before holding the next
-status response while it requests the resource list. Separately,
+MCP, the browser deliberately holds the first status GET while checking the
+loading indicator and absence of refresh controls. It releases that request,
+waits for an actionable button, then holds the status GET triggered by a
+successful refresh POST. It opens the resource directory before the response
+arrives and verifies the same entry and expanded state afterwards. Each gate
+is released even on assertion failure. The application uses the real server
+and the test keeps its original timeout. Separately,
 `tests/test_mcp_http_contract.py` runs the official SDK over a local TCP
 socket in JSON and SSE modes, with tools, resources and prompts. No provider
 account or network service is required.

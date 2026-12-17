@@ -262,6 +262,29 @@ async function desktop() {
   console.log("PASS split library transfer, explicit membership recovery, round-trip export");
 }
 
+// Hold exactly one real status GET. Triggering the action first would race the
+// request listener. Releasing the gate on failure also lets Chrome tear down.
+async function withDelayedMcpStatus(page, trigger, whilePending) {
+  const url = origin + "api/mcp/servers";
+  const gate = Promise.withResolvers();
+  await page.route(url, async route => {
+    await gate.promise;
+    await route.continue();
+  }, { times: 1 });
+  let response;
+  try {
+    const [request] = await Promise.all([page.waitForRequest(url), trigger()]);
+    assert.equal(request.method(), "GET");
+    await whilePending();
+    response = page.waitForResponse(res => res.request() === request);
+  } finally {
+    gate.resolve();
+  }
+  const status = await response;
+  assert.equal(status.status(), 200);
+  assert.equal(await status.finished(), null);
+}
+
 async function pairedViews() {
   const { page, ctx, q, b, send, scan, user, password } = await open(false, true);
   const second = await browser.newContext({ locale: "zh-CN", viewport: { width: 1260, height: 850 } });
@@ -337,59 +360,52 @@ async function pairedViews() {
   const rows = services.locator(".service-role");
   assert.equal(await rows.count(), 8);
   assert.match(await rows.first().innerText(), /Orchid/);
+  const connections = services.locator('[data-service="mcp"] .mcp-catalog');
+  const refresh = b("刷新服务 fetch", connections);
   await page.setViewportSize({ width: 320, height: 620 });
   for (const [i, variable] of [
     "LLM_API_KEY", "SECONDARY_LLM_API_KEY", "LOCAL_LLM_MODELS", "EMBEDDING_API_KEY", "RAG_RERANK_API_KEY",
     "CHAT_SERVICES", "WEB_SEARCH_API_KEY", "MCP_CLIENT_ENABLED",
   ].entries()) {
     const row = rows.nth(i);
-    await row.locator("summary").click();
+    const expand = () => row.locator("summary").click();
+    if (variable === "MCP_CLIENT_ENABLED") {
+      // This GET belongs to lazy mounting, before the refresh button exists.
+      await withDelayedMcpStatus(page, expand, async () => {
+        await connections.getByText("正在读取连接状态…", {exact: true}).waitFor();
+        assert.equal(await refresh.count(), 0);
+      });
+      await refresh.click({ trial: true });
+    } else {
+      await expand();
+    }
     const template = await row.locator("pre").innerText();
     assert(template.includes(variable + "="));
     assert.doesNotMatch(template, /Orchid|Cedar|secret|test-key/);
     assert(await row.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   }
-  const connections = rows.last().locator(".mcp-catalog");
-  const refresh = connections.getByRole("button", { name: "刷新服务 fetch", exact: true });
-  // Opening the MCP section mounts it lazily. Do not hold its initial servers GET.
-  await refresh.click({ trial: true });
-  // Reproduce the browser ordering that used to close a newly opened directory.
-  // Delay only the status GET. Both the refresh and catalog still use the real server.
-  const statusEndpoint = "**/api/mcp/servers";
-  let releaseStatus;
-  const statusGate = new Promise(resolve => { releaseStatus = resolve; });
-  await page.route(statusEndpoint, async route => {
-    await statusGate;
-    await route.continue();
-  }, {times: 1});
   const catalog = connections.getByText("@resource(fetch) <memo://project/handoff>");
-  try {
+  const resources = b("资源目录", connections);
+  await withDelayedMcpStatus(page, async () => {
     const [rescan] = await Promise.all([
       page.waitForResponse(origin + "api/mcp/refresh?server_name=fetch"),
-      page.waitForRequest(statusEndpoint),
       refresh.click(),
     ]);
     assert.equal(rescan.request().method(), "POST");
     assert.equal(rescan.status(), 200);
-    await b("资源目录").click();
+  }, async () => {
+    // Open the directory before metadata from the explicit refresh arrives.
+    await resources.click();
     await catalog.waitFor();
-  } catch (error) {
-    releaseStatus();
-    throw error;
-  }
-  const response = page.waitForResponse(statusEndpoint);
-  releaseStatus();
-  const status = await response;
-  assert.equal(status.status(), 200);
-  await status.finished();
+  });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await catalog.waitFor();
-  assert.equal(await b("资源目录").getAttribute("aria-pressed"), "true");
+  assert.equal(await resources.getAttribute("aria-pressed"), "true");
   assert.doesNotMatch(await connections.innerText(), /资料正文/);
   await connections.scrollIntoViewIfNeeded();
   await scan("MCP resource directory");
   await capture(page, "mcp-settings");
-  await b("提示词目录").click();
+  await b("提示词目录", connections).click();
   await connections.getByText("@prompt(fetch) <review>").waitFor();
   assert.doesNotMatch(await connections.innerText(), /只列出待确认/);
   const primary = rows.first();
