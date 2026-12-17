@@ -269,8 +269,13 @@ async def main():
     if not (WEB / "dist" / "index.html").is_file():
         raise SystemExit("Build the frontend with npm ci and npm run build first.")
     sys.path.insert(0, str(BACKEND))
+    sys.path.insert(1, str(BACKEND.parent))
+    from desktop.cache_paths import cache_dir
+
+    temporary = cache_dir("browser")
+    temporary.mkdir(parents=True, exist_ok=True)
     async with scratch_database() as db_url:
-        with tempfile.TemporaryDirectory(prefix="agentdemo-smoke-") as directory:
+        with tempfile.TemporaryDirectory(dir=temporary, prefix="agentdemo-smoke-") as directory:
             root = Path(directory).resolve()
             with chdir(root):
                 if args.model_port:

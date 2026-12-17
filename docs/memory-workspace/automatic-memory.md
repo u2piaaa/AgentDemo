@@ -37,7 +37,7 @@
 
 桌面构建阶段校验模型和分词器的 SHA-256，附带[许可说明](../../desktop/model-NOTICE.txt)。推理发生在本机，长片段切成重叠窗口并合并，各窗口只取首向量。文件缺失、损坏或运行库不可用时降级。模型和第三方运行库不进 Git。
 
-源码环境在 `backend` 内执行 `uv sync --locked --extra dev --extra local-memory`。在仓库根目录执行 `python desktop/prepare_runtime.py --model-only --cache .local/windows-model` 准备 BGE。对比时将两个固定版本的 `tokenizer.json` 和 `onnx/model_quantized.onnx` 分别放入独立目录，每个权重文件改名为 `model.onnx`。在激活后端环境后执行 `python -m scripts.compare_memory_models <BGE目录> <MiniLM目录> --verbose`。
+源码环境在 `backend` 内执行 `uv sync --locked --extra dev --extra local-memory`。在仓库根目录执行 `python -B desktop/prepare_runtime.py --model-only` 准备 BGE。下载副本存入[可清理的缓存区](../desktop/cache.md)，源码运行使用的模型仍在 `.local/memory-models/bge`。对比时将两个固定版本的 `tokenizer.json` 和 `onnx/model_quantized.onnx` 分别放入独立目录，每个权重文件改名为 `model.onnx`。在激活后端环境后执行 `python -m scripts.compare_memory_models <BGE目录> <MiniLM目录> --verbose`。
 
 ## 02 · 分开存储与升级
 

@@ -102,6 +102,13 @@ its URL must have no query overrides, and its login must be able to create
 a database and enable pgvector in it. Use a disposable development cluster,
 never the regular app login for this purpose. Install Chrome and Node 24.
 
+Browser fixtures and isolated installer profiles go under the primary
+checkout's ignored `.local/cleanup/`, segregated by worktree. From the
+repository root, run `python -B desktop/cache_paths.py` to locate the current
+worktree's directory. See [cache maintenance](desktop/cache.md) before clearing it.
+The test cluster, personal data, retained screenshots and release packages
+remain separate.
+
 ```powershell
 cd backend
 uv run --locked --extra dev python scripts/check_workspace.py

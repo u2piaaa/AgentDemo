@@ -8,9 +8,10 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($CheckBrowser -and $SkipInstallerSmoke) { throw 'Browser verification requires installer checks' }
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $Cache) { $Cache = Join-Path $root '.local\windows' }
+# Let both Python entry points resolve the same worktree- and input-specific default.
+$cacheArgs = @()
+if ($Cache) { $cacheArgs = @('--cache', [IO.Path]::GetFullPath($Cache)) }
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root '.local\releases' }
-$Cache = [IO.Path]::GetFullPath($Cache)
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 function Invoke-CheckedBuild {
     param([string]$Program, [string[]]$BuildArguments)
@@ -42,10 +43,8 @@ try {
         Invoke-CheckedBuild 'dotnet' @('build', $project, '-c', 'Release', '-p:RestoreLockedMode=true')
     }
     Invoke-CheckedBuild '.\desktop\Checks\bin\Release\net48\win-x64\AgentDemo.Checks.exe' @()
-    Invoke-CheckedBuild 'python' @('-B', 'desktop/prepare_runtime.py', '--cache', $Cache)
-    $bundledPython = Join-Path $Cache 'prepared/runtime/python/python.exe'
-    Invoke-CheckedBuild $bundledPython @('-I', '-B', 'desktop/check_shutdown.py')
-    Invoke-CheckedBuild 'python' @('-B', 'desktop/package.py', '--cache', $Cache, '--out', $OutputDirectory)
+    Invoke-CheckedBuild 'python' (@('-B', 'desktop/prepare_runtime.py') + $cacheArgs)
+    Invoke-CheckedBuild 'python' (@('-B', 'desktop/package.py', '--out', $OutputDirectory) + $cacheArgs)
     if (-not $SkipInstallerSmoke) {
         $setup = Join-Path $OutputDirectory 'AgentDemo-Setup.exe'
         $checks = @('-B', 'desktop/verify_release.py', '--setup', $setup)

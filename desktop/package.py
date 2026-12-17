@@ -11,7 +11,10 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from prepare_runtime import DEFAULT, ROOT, allowed, digest, files, verify
+if __package__:
+    from .prepare_runtime import ROOT, allowed, default_cache, digest, files, verify
+else:
+    from prepare_runtime import ROOT, allowed, default_cache, digest, files, verify
 
 DESKTOP = ROOT / "desktop"
 SHELL = DESKTOP / "AgentDemo/bin/Release/net48/win-x64"
@@ -135,11 +138,11 @@ def assemble(stub: Path, payload: Path, output: Path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cache", type=Path, default=DEFAULT)
+    parser.add_argument("--cache", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / ".local/releases")
     parser.add_argument("--payload-only", action="store_true")
     args = parser.parse_args()
-    cache = args.cache.resolve()
+    cache = args.cache.resolve() if args.cache else default_cache()
     payload = cache / "payload.zip"
     out = args.out.resolve()
     create_payload(verify(cache), payload)

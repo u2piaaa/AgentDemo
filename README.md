@@ -1,6 +1,6 @@
 # AgentDemo · 个人记忆工作区
 
-**2.0.0**　[交付与实测](docs/AgentDemo-2.0-交付报告.html) · [使用指南](docs/desktop/guide.md) · [配置自己的服务](docs/desktop/model-services.md) · [安装和升级验收](docs/desktop/verification.md)
+**2.0.0**　[交付与实测](docs/AgentDemo-2.0-交付报告.html) · [使用指南](docs/desktop/guide.md) · [配置自己的服务](docs/desktop/model-services.md) · [安装和升级验收](docs/desktop/verification.md) · [开发缓存清理](docs/desktop/cache.md)
 
 在检出目录中双击 `docs/AgentDemo-2.0-交付报告.html`，可离线回放分步执行、搜索核对和知识图谱三个场景。报告还可切换中文检索指标、查看各项服务的数据去向。公开版没有个人资料或截图，带图版本在本机生成。[复现交付检查](docs/testing-strategy.md#offline-delivery-report)
 

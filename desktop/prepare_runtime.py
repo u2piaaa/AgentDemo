@@ -1,6 +1,6 @@
-"""Build the offline runtime from checked inputs, outside the source tree.
+"""Build the offline runtime from checked inputs in an ignored build cache.
 
-python desktop/prepare_runtime.py --cache .local/windows
+python -B desktop/prepare_runtime.py
 Requires uv, Visual Studio C++ x64 tools with redistributable files, and Python 3.12.
 No copy of a development venv, PostgreSQL installation or data directory is used.
 """
@@ -13,12 +13,18 @@ import subprocess
 import sys
 import tempfile
 from hashlib import file_digest, sha256
+from http.client import IncompleteRead
 from pathlib import Path
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-ROOT = Path(__file__).resolve().parent.parent
-DEFAULT = ROOT / ".local" / "windows"
+if __package__:
+    from .cache_paths import ROOT, cache_dir
+else:
+    from cache_paths import ROOT, cache_dir
+
 PG_FILE = "postgresql-16.16-4-windows-x64-binaries.zip"
 PG_SHA = "0e826c1a89861d42ebd2cbbb39a98a6ee500e5a4777851b28649351813a9dd96"
 VECTOR = "f37c13f68b57d2c3472b2214fbcff699d6d34876"  # v0.8.7
@@ -47,13 +53,28 @@ def run(*args, **kwargs):
 
 
 def fetch(path, url, expected):
-    if not path.exists():
-        print(f"Downloading {path.name}", flush=True)
-        with urlopen(url, timeout=600) as source, path.with_suffix(".part").open("wb") as out:
-            shutil.copyfileobj(source, out)
-        path.with_suffix(".part").rename(path)
-    if digest(path) != expected:
-        raise ValueError(f"SHA-256 mismatch for {path.name}")
+    if path.exists():
+        if digest(path) != expected:
+            raise ValueError(f"SHA-256 mismatch for {path.name}")
+        return path
+    # Publish only complete, verified bytes. A broken connection cannot poison a later build.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix="download-") as tmp:
+        staged = Path(tmp) / path.name
+        for attempt in range(1, 4):
+            print(f"Downloading {path.name} ({attempt}/3)", flush=True)
+            try:
+                with urlopen(url, timeout=600) as source, staged.open("wb") as out:
+                    shutil.copyfileobj(source, out)
+                break
+            except (IncompleteRead, URLError, ConnectionError, TimeoutError) as error:
+                if isinstance(error, HTTPError) and error.code not in {408, 429, 500, 502, 503, 504}:
+                    raise
+                if attempt == 3:
+                    raise
+                sleep(attempt)
+        if digest(staged) != expected:
+            raise ValueError(f"SHA-256 mismatch for {path.name}")
+        staged.rename(path)
     return path
 
 
@@ -150,7 +171,7 @@ def prepare_encoder(cache: Path, target: Path):
 
 def install_wheels(py, project, target):
     # A disposable export keeps local paths out of the release. No source builds.
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix="wheels-") as tmp:
         requirements = Path(tmp) / "requirements.txt"
         extras = ["--extra", "local-memory"] if project == ROOT / "backend" else []
         run("uv", "export", "--project", project, "--locked", "--no-dev", "--no-emit-project", *extras,
@@ -213,6 +234,10 @@ def input_key():
     return key.hexdigest()
 
 
+def default_cache() -> Path:
+    return cache_dir("win-" + input_key()[:12])
+
+
 def inventory(runtime):
     entries = {}
     for item in files(runtime):
@@ -234,10 +259,10 @@ def verify(cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cache", type=Path, default=DEFAULT)
+    parser.add_argument("--cache", type=Path)
     parser.add_argument("--model-only", action="store_true", help="Prepare just the optional source checkout model")
     args = parser.parse_args()
-    cache = args.cache.resolve()
+    cache = args.cache.resolve() if args.cache else default_cache()
     if args.model_only:
         prepare_encoder(cache / "bge", ROOT / ".local/memory-models/bge")
         return
@@ -252,7 +277,9 @@ def main():
             build_python(cache, runtime)
             (stage / "manifest.json").write_text(json.dumps(inventory(runtime)), encoding="utf-8")
             stage.rename(location)
-    print("Verified", verify(cache))
+    runtime = verify(cache)
+    print("Verified", runtime, flush=True)
+    run(runtime / "python/python.exe", "-I", "-B", ROOT / "desktop/check_shutdown.py")
 
 
 if __name__ == "__main__":

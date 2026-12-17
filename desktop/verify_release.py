@@ -15,7 +15,11 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-ROOT = Path(__file__).resolve().parent.parent
+if __package__:
+    from .cache_paths import ROOT, cache_dir
+else:
+    from cache_paths import ROOT, cache_dir
+
 CHECKS = ROOT / "desktop/Checks/bin/Release/net48/win-x64/AgentDemo.Checks.exe"
 LOCAL = build_opener(ProxyHandler({}))
 
@@ -444,8 +448,8 @@ def main():
     args = parser.parse_args()
     setup = args.setup.resolve()
     require(digest(setup) == setup.with_suffix(".exe.sha256").read_text().split()[0], "SHA-256 mismatch")
-    local = (ROOT / ".local").resolve()
-    local.mkdir(exist_ok=True)
+    local = cache_dir("installer")
+    local.mkdir(parents=True, exist_ok=True)
     case = local / ("qa-release-" + secrets.token_hex(8))
     case.mkdir()
     test_install(setup, case, browser=args.browser,

@@ -8,6 +8,11 @@
 - The GitHub repository for this project should be public.
 - Do not commit local runtime data, downloaded binaries, secrets, virtual environments, dependency folders, logs, or build outputs.
 
+# Disposable Files
+
+- Keep disposable project downloads, intermediate Windows runtimes, temporary checks and development caches under the primary checkout's ignored `.local/cleanup/`. Run `python -B desktop/cache_paths.py` from the project root to find this worktree's directory. Use process-scoped cache and temporary-directory settings for ad hoc checks.
+- Keep real profiles, personal data, credentials, backups, installed models, working environments, retained evidence and release packages outside this folder. Do not move shared toolchains or system-wide caches. Do not clear caches during builds or tests. See [cache maintenance](docs/desktop/cache.md).
+
 # Process And Delivery Documentation
 
 - With each product change, update versioned project documentation in the same development branch. Record the starting behavior, user goal, evidence, major decisions and tradeoffs, implementation milestones, and any changes of direction.
