@@ -114,6 +114,21 @@ cd backend
 uv run --locked --extra dev python scripts/check_workspace.py
 ```
 
+For Windows, use the same CPython 3.14.11 as the installer. We also ran
+3.12.8 locally. Closing Chrome on that interpreter can interrupt socket cleanup
+after all page assertions have completed. The [3.12 event loop](https://github.com/python/cpython/blob/3.12/Lib/asyncio/proactor_events.py)
+does not handle connection loss at that point in the same way as the
+[3.14 event loop](https://github.com/python/cpython/blob/3.14/Lib/asyncio/proactor_events.py).
+The browser driver counts uncaught loop callbacks and Uvicorn server errors,
+including graceful shutdown timeouts. It preserves their diagnostics and
+fails even if every browser case printed PASS. Reproduce a reset independently
+on Windows with `python -IB desktop/check_shutdown.py` from the repository root.
+
+```powershell
+# From backend on Windows
+uv run --python 3.14.11 --locked --extra dev python scripts/check_workspace.py
+```
+
 The driver creates and migrates a fresh randomly named database, serves the
 built UI and API together, then drops only that database. A local model fixture
 and a stdio MCP fixture keep the input/output deterministic. Chrome verifies
@@ -122,6 +137,26 @@ branching, archives, JSONL review, explicitly reconnecting a shared document
 from two space exports, round-trip export, reload and mobile tool approval. See
 [workspace verification](memory-workspace/verification.md) for the additional
 restart, directory, transfer and local inference checks.
+
+The 2.0.1 cases delay the first history load, a conversation fork, a deletion
+and delivery of a real, completed chat stream while another window asks for
+approval. That last case releases the response once the second view has a
+durable pending tool and checks the approval ID in both views. Each case
+releases its request on failure. Keyboard dismissal
+must leave the task unscheduled. No message may be sent during draft recovery.
+The fixture also checks neighboring ticket IDs, a longer ticket crossing the 900-character
+boundary, a comparison with one missing
+ID, a memory correction across two spaces, a question about tool availability,
+a failed Fetch after search, and the same empty page fetched directly. Only the
+response with an actual snippet may create a searchable episode.
+
+To repeat the browser cases with a verified local encoder, add
+`--encoder-dir <path-to-bge-small-zh-v1.5-q8>` to the command above. Use
+the directory containing the installed `model.onnx` and `tokenizer.json`.
+The application checks both hashes and runs an embedding before Chrome starts.
+The browser receives only an enabled flag. This option requires no download
+or remote API. The ordinary CI job works without these assets. See the
+[2.0.1 verification record](desktop/reliability.md) for boundaries and results.
 
 On Windows the build includes CPython 3.14.11. The build host's interpreter can
 differ. CI reads the desktop pin from `desktop/prepare_runtime.py` and runs
@@ -172,7 +207,43 @@ confirmation, exactly two distinct reads and a saved answer matching both facts.
 This case is an interoperability check. It does not measure general model quality.
 Stop the test model process when finished.
 
+To check automatic local access and window reuse on a real desktop, use the
+[interactive Windows check](desktop/architecture.md#验证双击打开和退出) after
+the installer or upgrade test has ended. GitHub Actions checks the optional
+PowerShell and Node report scripts for syntax. The full Windows browser and
+package evidence requires the corresponding local release.
+
 ## Offline delivery report
+
+### Windows 2.0.1
+
+Use the verified installer and its SHA-256 sidecar in an ignored release directory.
+Keep dedicated captures for the workspace, the local model and the installer.
+Point `AGENTDEMO_QA_REPORT_DIR` to a separate empty directory for each browser run
+above. For `desktop/verify_release.py --browser`, set `AGENTDEMO_QA_PICTURES`
+instead. Use synthetic input only. The scripts read an explicit list of images.
+Generate the guide first from the release commit, after building the web client.
+
+```powershell
+node frontend/qa/desktop-guide.mjs .local/releases .local/evidence/installer
+node frontend/qa/reliability-report.mjs .local/releases .local/evidence/workspace .local/evidence/qwen
+```
+
+The second command accepts two further arguments, the numeric GitHub Actions
+run IDs for `test` and `run` in that order. Only include them after confirming
+that both runs passed on the release commit. The report reads the
+[versioned verification record](desktop/reliability.md) and checks the package
+against the installation record, sidecar and illustrated guide. It opens 13 images, follows the
+navigation and guide links and checks accessibility and overflow in offline
+Chrome at widths of 1366, 375 and 320 pixels. The guide contains ten images and
+has its own checks. Keep generated HTML, QA captures and installers out of Git.
+Use the [cleanup directory](desktop/cache.md) for throwaway runs.
+
+### Archived Windows 2.0.0
+
+The original report builder below requires the exact 2.0.0 installer referenced
+by that report. Use the corresponding release checkout when regenerating its
+illustrated copy.
 
 Open the checked-in [2.0 report](AgentDemo-2.0-交付报告.html) locally to replay
 the anonymized examples. After `npm ci` in `frontend`, run the source check

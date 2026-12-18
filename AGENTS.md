@@ -7,6 +7,11 @@
 - The GitHub repository for this project should be public.
 - Do not commit local runtime data, downloaded binaries, secrets, virtual environments, dependency folders, logs, or build outputs.
 
+# Coordinating Continuous Improvements
+
+- For continuous testing and improvement, use multiple subagents. Give each a distinct product area, regression cases, and clear file ownership. Keep isolated test data and logs for each workstream. Coordinate any edits to shared code.
+- The lead coordinates the work, reviews the changes together, verifies interactions in the built product, and owns Git, CI, release checks, and the delivery record. Record what each workstream found, what was fixed and which limitations remain.
+
 # GitHub Actions On Every Iteration
 
 - At the start of every iteration, including documentation-only changes, check the latest GitHub Actions results on `test` and `run`. Investigate any unresolved failures.

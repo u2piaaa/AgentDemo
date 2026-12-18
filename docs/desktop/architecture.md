@@ -85,11 +85,24 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 
 1. 前端运行 `npm ci`、测试与生产构建。桌面应用和安装器使用锁定的 NuGet 依赖构建。原生检查使用同一客户端工程中的工作区、协议和配置实现。
 2. `prepare_runtime.py` 检查 EDB Windows 压缩包和 pgvector 源码 SHA-256，构建扩展，单独准备内嵌的 CPython 3.14.11、后端和 Fetch。两个 Python 项目都按锁定哈希安装。打包前使用内嵌解释器执行 `desktop/check_shutdown.py`，确认浏览器在关闭阶段重置连接时仍会释放套接字。每次打包重新验证运行环境清单。默认使用主工作树的 [`.local/cleanup/`](cache.md)，各工作树独立存放。准备脚本、依赖锁或本机编码器等输入变化时自动选择新目录。显式指定 `-Cache` 时仍使用给定目录，需自行管理其版本。
-3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
+3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。若 `backend/app` 或 `backend/migrations` 中有未被忽略、符合发布清单但尚未纳入 Git 的源码，打包会停止。运行 `git status --short --untracked-files=all -- backend/app backend/migrations`，核对需要交付的源码是否已经加入版本管理。请把个人脚本和密钥留在发布范围外。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
 4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
-5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存九张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
+5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存十张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
 6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
+
+### 验证双击打开和退出
+
+先完成安装或升级验收。安装程序同一时间只允许一个实例执行。请在已登录的 64 位 Windows 桌面运行以下命令，验证可信的本地安装包。需要 PowerShell、Python、Git、.NET 和 WebView2。检查会短暂打开隔离的真实窗口。
+
+```powershell
+$setup = (Resolve-Path -LiteralPath '.local/releases/AgentDemo-Setup.exe').Path
+.\desktop\Check-Window.ps1 -Setup $setup
+```
+
+默认读取同目录的 `.exe.sha256`，也可通过 `-Sha256` 指定独立核对过的摘要。脚本在当前工作树的[清理目录](cache.md)中新建随机的 `windows-smoke-*`，不写入用户的快捷方式和当前安装目录。临时实例使用随机回环端口。脚本检查两个端口属于同一个服务、数据库与结构就绪、自动建立了本地账号。收起到最小化后再次启动同一个程序，检查第一进程与窗口句柄不变，退出后检查子进程和三个监听端口。测试目录会保留到手动清理。
+
+首启与再次打开分别报告 `first` 和 `restored`。`local-model-button` 表示通过 Windows UI 自动化读取到可见的「选择模型，本地摘录」。`chromium-hwnd-only` 仅表示可见的 WebView2 窗口与本地账号建立成功，需要另外核对界面内容。GitHub 上只检查脚本语法，实际桌面验收在交互式 Windows 上进行。
 
 ### 复现跨版本安装
 
@@ -108,6 +121,12 @@ python -B desktop/verify_release.py --setup .local/releases/AgentDemo-Setup.exe 
 ```powershell
 .\.local\releases\AgentDemo-Setup.exe --link (Get-Location).Path
 ```
+
+### 检查已有数据库的登录边界
+
+关联项目会沿用项目自己的 PostgreSQL 和访问规则，安装更新不会自动改动它们。请同时检查数据库的监听地址和 `pg_hba.conf` 的第一条匹配记录。只在回环地址提供服务仍允许本机其他进程尝试连接。若规则为 [trust](https://www.postgresql.org/docs/16/auth-trust.html)，数据库会信任符合规则的连接所声明的角色。桌面启动密码不能保护这条直接连接。
+
+新建的独立工作区使用随机口令与 SCRAM。维护已有工作区时，先完整备份，确认应用和其他数据库客户端都能用新配置连接，再由数据库维护者协调变更认证方式。请避免在缺少有效密码时单独更改登录规则。Windows 下做独立恢复验证时也可以使用 [SSPI](https://www.postgresql.org/docs/16/sspi-auth.html) 和[显式账号映射](https://www.postgresql.org/docs/16/auth-username-maps.html)。保留域名，只给当前用户和目标数据库授权。恢复工具能使用的登录方式与应用驱动支持的方式可能不同。
 
 ## 验证与恢复
 

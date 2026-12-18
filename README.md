@@ -1,8 +1,10 @@
 # AgentDemo · 个人记忆工作区
 
-**2.0.0**　[交付与实测](docs/AgentDemo-2.0-交付报告.html) · [使用指南](docs/desktop/guide.md) · [配置自己的服务](docs/desktop/model-services.md) · [安装和升级验收](docs/desktop/verification.md) · [开发缓存清理](docs/desktop/cache.md)
+**2.0.1**　[本次改进与复测](docs/desktop/reliability.md) · [2.0 功能回放](docs/AgentDemo-2.0-交付报告.html) · [使用指南](docs/desktop/guide.md) · [配置自己的服务](docs/desktop/model-services.md) · [安装和升级验收](docs/desktop/verification.md) · [开发缓存清理](docs/desktop/cache.md)
 
 在检出目录中双击 `docs/AgentDemo-2.0-交付报告.html`，可离线回放分步执行、搜索核对和知识图谱三个场景。报告还可切换中文检索指标、查看各项服务的数据去向。公开版没有个人资料或截图，带图版本在本机生成。[复现交付检查](docs/testing-strategy.md#offline-delivery-report)
+
+2.0.1 支持在当前窗口恢复多份未发送草稿。核对相近工单号时，「本地摘录」会标出本轮引文缺少的编号。更正项目负责人后，图谱和新对话使用更正后的归属。网页只拿到摘要时会标明，本机直接返回的失败提示只保留在聊天与执行记录里。
 
 把项目资料、聊天记录和模型回答放在一起。按空间或指定文件提问，回到引用原文核对，从选中的回答继续。没有模型密钥也能导入资料、查找原文、管理版本和接续旧对话。默认服务仅在本机开放。
 
