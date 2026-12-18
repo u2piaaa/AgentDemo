@@ -176,7 +176,7 @@ With backend and frontend running:
 - [ ] Edit a preference and a summary, remove an attachment, and exercise
       JSON export, preview, import and duplicate detection in another account.
 - [ ] Check the explicit limits and evidence in [the workspace acceptance
-      record](memory-workspace/verification.md) before releasing.
+      record](../memory-workspace/verification.md) before releasing.
 
 ## Interactive tools and service settings
 
@@ -187,7 +187,7 @@ With backend and frontend running:
       answer, the step limit and rejection of duplicate approvals.
 - [ ] Review original search terms, distinguish read pages from snippets,
       stop pending page reads and inspect persisted web and document citations.
-- [ ] Check [upgrades from the previous installer](desktop/architecture.md#复现跨版本安装)
+- [ ] Check [upgrades from the previous installer](../desktop/architecture.md#复现跨版本安装)
       before deploying. Verify the packaged version independently of Git.
 - [ ] Link the process and results from the project HTML. Check the
       [offline report](testing-strategy.md#offline-delivery-report) with synthetic data.

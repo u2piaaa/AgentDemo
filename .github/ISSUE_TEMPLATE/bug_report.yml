@@ -1,0 +1,51 @@
+name: 报告故障
+description: 描述可以复现的异常、错误结果或界面问题。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开问题。请用虚构数据复现，移除令牌、邀请地址、安全码、路径中的个人信息及服务密钥。
+        涉及越权、数据泄露或未授权执行时，请改用[安全报告说明](https://github.com/u2piaaa/AgentDemo/blob/run/SECURITY.md)。
+  - type: dropdown
+    id: entry
+    attributes:
+      label: 使用入口
+      options:
+        - Windows 客户端
+        - 安装版的本机网页
+        - 远程访问或访客页
+        - 源码启动的网页或 API
+        - 开发工具、构建或测试
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 版本与运行环境
+      description: 填写版本号或提交号、操作系统和浏览器。无法确认版本时可写未知。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤
+      description: 涉及对话时请说明资料范围、模型类型、是否开启工具及审批结果。
+      placeholder: |
+        1. 用本地摘录导入两份虚构的工单。
+        2. 选中两份资料，查询其中一个编号。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可粘贴已脱敏的简短报错。请勿附上完整日志、私人截图或聊天导出。
+    validations:
+      required: true

@@ -4,7 +4,7 @@
       "enabled": true,
       "transport": "stdio",
       "protocol_mode": "legacy",
-      "command": "mcp\\fetch\\.venv\\Scripts\\python.exe",
+      "command": "../mcp/fetch/.venv/Scripts/python.exe",
       "args": [
         "-m",
         "mcp_server_fetch"

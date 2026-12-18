@@ -27,7 +27,7 @@
 | 固定场景 | 12/12，100% | `python -m app.evals`，覆盖工具路由、审批、协议净化和归因 |
 | 前端 | 17 个文件 65 项通过，生产构建及未用变量检查通过 | `npm test`、`npm run build`、`node node_modules/typescript/bin/tsc --noUnusedLocals --noUnusedParameters` |
 | 依赖 | 两份 uv 锁文件有效，后端环境一致，两套 pip-audit 和前端 npm audit 未报告已知漏洞 | 后端审计排除本项目的可编辑安装，Fetch 用独立锁文件导出清单。此项反映检查时依赖公告库的结果 |
-| 生产构建浏览器 | 三组通过，未观察到跨站请求、页面脚本异常、5xx 或已检查页面的 axe 违规 | [后端启动脚本](../../backend/scripts/check_workspace.py)与[Chrome 流程](../../frontend/qa/workspace.mjs)。运行方法见[测试策略](../testing-strategy.md#built-workspace-in-chrome) |
+| 生产构建浏览器 | 三组通过，未观察到跨站请求、页面脚本异常、5xx 或已检查页面的 axe 违规 | [后端启动脚本](../../backend/scripts/check_workspace.py)与[Chrome 流程](../../frontend/qa/workspace.mjs)。运行方法见[测试策略](../development/testing-strategy.md#built-workspace-in-chrome) |
 | 变更前演练 | 备份校验通过，独立恢复后 `0010_auth_sessions`，升级后 `0014_episode_ranges`，原有 12 张业务表行数逐表一致，`alembic check` 无差异 | PostgreSQL 自定义格式备份、校验和、清单、前后计数与配置副本仅留本机。演练库已清理，未在恢复副本启动定时调度 |
 
 ## 可重复的端到端验收

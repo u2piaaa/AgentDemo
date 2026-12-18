@@ -191,15 +191,27 @@ async def logout(
             await session.commit()
             device = getattr(request.app.state, "local_access", None)
             if device is not None and token.startswith("local."):
-                device.forget(token)
+                async with device.mutex:
+                    device.forget(token)
     return Response(status_code=204)
 
 
 @router.post("/logout-all", status_code=204)
-async def logout_all(current_user: CurrentUser, session: AsyncSession = Depends(get_session)) -> Response:
+async def logout_all(
+    request: Request, current_user: CurrentUser, session: AsyncSession = Depends(get_session),
+) -> Response:
     await session.execute(select(User.id).where(User.id == current_user.id).with_for_update())
     await session.execute(update(UserSession).where(
         UserSession.user_id == current_user.id, UserSession.revoked_at.is_(None),
     ).values(revoked_at=datetime.now(UTC)))
     await session.commit()
+    device = getattr(request.app.state, "local_access", None)
+    if device is not None:
+        # Wait for any pending start after releasing DB locks. A queued request
+        # that already passed the SQL check must also fail the device recheck.
+        async with device.mutex:
+            device.forget_user(current_user.id)
+            remote = getattr(request.app.state, "remote", None)
+            if remote and remote.owner == current_user.id:
+                remote.revoke()
     return Response(status_code=204)

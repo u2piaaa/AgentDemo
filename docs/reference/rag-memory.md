@@ -6,8 +6,8 @@ library items. For workspace requests the owner, scope and edition restrict
 every retrieval channel before ranking. Explicit selections receive a per-item pass
 with a labelled opening excerpt when no term matches. Automatic fallbacks never
 widen the selection. Local retrieval skips external embedding and reranking. See the
-[local evaluation](memory-workspace/automatic-memory.md) and
-[graph data model](memory-workspace/knowledge-map.md). Read the [workspace contract](memory-workspace/architecture.md) for
+[local evaluation](../memory-workspace/automatic-memory.md) and
+[graph data model](../memory-workspace/knowledge-map.md). Read the [workspace contract](../memory-workspace/architecture.md) for
 details of each scope, the opt-in summary controls and excerpt lifetime.
 
 ## Workspace facts and graph

@@ -4,4 +4,5 @@
 - 使用 [CPython](https://www.python.org/) 和 [python-build-standalone](https://github.com/astral-sh/python-build-standalone) 的 Windows 发行版。Python 许可位于 workspace/runtime/python/LICENSE.txt。Python 包的作者、版本与许可记录见 python/Lib/site-packages 与 fetch 下的各个 dist-info 目录。
 - 数据库使用 [PostgreSQL](https://www.postgresql.org/) 16.16 的 EDB Windows 发行版和 [pgvector](https://github.com/pgvector/pgvector/tree/v0.8.7) 0.8.7。相关许可位于 workspace/runtime/postgres 目录。程序使用 Microsoft Visual C++ 运行时组件，参见 [Microsoft 可再分发文件说明](https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution)。
 - 前端使用 React、Lucide、react-markdown、remark-gfm 等开源组件，随包提供的许可见 frontend 目录。锁定版本和依赖树见 [AgentDemo 源代码](https://github.com/u2piaaa/AgentDemo)。
-- 独立安装包仅含运行所需的程序和公共依赖，不含预置模型权重或第三方账号。
+- 随附本机中文检索编码器 bge-small-zh-v1.5-q8，相关声明见运行目录中的模型说明。未预置生成式对话模型权重或第三方账号。
+- 可选的 [Cloudflare Tunnel 连接器](https://github.com/cloudflare/cloudflared) 需用户另行选择安装，未包含在安装包内。

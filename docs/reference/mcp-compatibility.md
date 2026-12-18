@@ -14,6 +14,40 @@ enabled with `mcp_remote_enabled=true`.
 
 ## Client Mode
 
+For a source checkout, the default is the [shared example](../../config/mcp.servers.example.json).
+It enables Fetch. If you do not need an MCP client, set `MCP_CLIENT_ENABLED=false`
+in `backend/.env` and restart the backend. This skips discovery and client config
+loading. Local text retrieval still works. Without the separate Fetch environment,
+leaving Fetch enabled can cause a missing executable error in the tool list.
+
+To use Fetch, install its environment from the repository root with
+`uv sync --project mcp/fetch --locked --python 3.12`, set `MCP_CLIENT_ENABLED=true`
+and check the command path for your operating system before restarting. To use
+other MCP servers without Fetch, disable just the `fetch` entry in the private
+configuration.
+
+Keep personal edits in `config/mcp.servers.json`. From the repository root,
+copy the example only if the private file does not exist.
+
+```powershell
+if (-not (Test-Path -LiteralPath 'config/mcp.servers.json')) {
+    Copy-Item -LiteralPath 'config/mcp.servers.example.json' -Destination 'config/mcp.servers.json'
+}
+```
+
+Set `MCP_CONFIG_PATH=../config/mcp.servers.json` in `backend/.env` and restart
+the backend from `backend/`. Copying alone leaves the example selected. An
+existing root-level file still works with `MCP_CONFIG_PATH=../mcp.servers.json`.
+
+A relative `command` containing a path separator resolves from the JSON file's
+directory. For a file under `config/`, Fetch uses
+`../mcp/fetch/.venv/Scripts/python.exe` on Windows or
+`../mcp/fetch/.venv/bin/python` on Linux and macOS. If the JSON remains at
+the checkout root, use `mcp/fetch/.venv/Scripts/python.exe` or
+`mcp/fetch/.venv/bin/python` there. Check these paths when moving
+a private file. The [Fetch environment](components.md#mcp-connections) has a
+separate dependency lock.
+
 `backend/app/mcp/client.py` loads configured MCP servers through
 `backend/app/mcp/config.py`. The implementation supports configured
 stdio/mock-style servers for local development and tests, plus remote HTTP,
@@ -56,8 +90,10 @@ routing. The client checks the advertised input schema of `hub_repo_details`,
 links resolve to repository metadata. Paper numbers become search queries.
 The route does not select job execution tools from description keywords. Map
 the generated server URL to this project's `url` field, the transport to
-`transport`, and any generated headers to `headers`. Keep tokens in `.env` or
-the process environment, for example:
+`transport`, and any generated headers to `headers`. Pass tokens through the backend
+process environment. The client resolves `${HUGGINGFACE_TOKEN}` at runtime.
+A custom name declared only in `backend/.env` is not exported to that process.
+Use a reference in the private JSON file.
 
 ```json
 {

@@ -2,7 +2,7 @@
 
 The current Chinese interface combines conversations, memory spaces, the
 document library, imported history, profile controls and reusable prompts.
-Read the [walkthrough](memory-workspace/guide.md) and [data flow](memory-workspace/architecture.md).
+Read the [walkthrough](../memory-workspace/guide.md) and [data flow](../memory-workspace/architecture.md).
 The earlier October interface is retained in Git history.
 
 ## Workspace behavior
@@ -69,7 +69,7 @@ retained partial answers, manual reading position, modal behavior, Markdown
 safety and clipboard failure recovery. Existing runtime trace and schedule tests
 continue to run. Browser acceptance uses a clearly labelled local model/MCP
 fixture for deterministic UI checks. Separate local-model results and residual limits
-are recorded in [verification](memory-workspace/verification.md).
+are recorded in [verification](../memory-workspace/verification.md).
 
 During acceptance, memory compaction exposed an expired SQLAlchemy approval
 object after a transaction rollback. Approval finalization now explicitly reloads

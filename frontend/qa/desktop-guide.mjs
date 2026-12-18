@@ -15,6 +15,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 const root = resolve(import.meta.dirname, "../..");
 const output = resolve(process.argv[2] ?? resolve(root, ".local/releases"));
 const pictures = resolve(process.argv[3] ?? resolve(root, ".local/desktop-qa"));
+const visitor = process.argv[4] ? resolve(process.argv[4]) : undefined;
 const read = (file) => readFileSync(resolve(root, file), "utf8");
 const version = read("desktop/AgentDemo/AgentDemo.csproj").match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)?.[1];
 assert(version && read("desktop/Setup/Setup.csproj").includes("<Version>" + version + "</Version>"));
@@ -29,8 +30,8 @@ const logo = "data:image/svg+xml;base64," + readFileSync(resolve(root, "frontend
 const sections = read("docs/desktop/guide.md").replaceAll("\r\n", "\n").split(/^## /m).slice(1)
   .map((part) => ({ title: part.split("\n")[0], body: part.slice(part.indexOf("\n")).trim() }));
 
-function figure(name, caption) {
-  const png = readFileSync(resolve(pictures, name + ".png"));
+function figure(name, caption, directory = pictures) {
+  const png = readFileSync(resolve(directory, name + ".png"));
   return h("figure", null, h("img", { alt: caption, src: "data:image/png;base64," + png.toString("base64") }),
     h("figcaption", null, caption));
 }
@@ -50,6 +51,9 @@ function examples(title) {
     figure("knowledge-cloud", "在主题词云中点选青岚，筛选同项目的记忆和文档。"),
     figure("knowledge-answer", "在新对话中沿人物和项目找回预算，逐条展开依据。"));
   if (title === "管理长期记忆") return figure("knowledge-list", "从长期记忆返回原始对话、查看变更、更正或忘记。");
+  if (title === "邀请其他网络的访客" && visitor) return h("div", { className: "demo" },
+    figure("remote-setup", "本机选择访问方式和时长。图中为自管隧道的合成地址。", visitor),
+    figure("remote-workspace", "访客只处理自己导入的资料，可从关系和引文核对信息。", visitor));
   if (title === "模型和数据去向") return figure("model-services", "初次使用可以直接离线检索。打开模型设置后，可分别接入对话、向量化、重排、搜索和 MCP 工具。");
   if (title === "找回原账号与设置启动密码") {
     return figure("account-settings", "点击左下角的本地工作区，在设置顶部关联已有账号或设置启动密码。图中网页端口为测试示例，请以本机为准。");
@@ -99,7 +103,7 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), 10);
+  assert.equal(await page.locator("figure img").count(), visitor ? 12 : 10);
   assert(await page.evaluate(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0)));
   assert.equal(await page.locator("footer code").innerText(), hash);
   for (const width of [1160, 375, 320]) {
@@ -110,6 +114,8 @@ try {
   }
   await page.getByRole("link", { name: "直接开始工作" }).click();
   assert.equal(new URL(page.url()).hash, "#s1");
+  await page.getByRole("link", { name: "邀请其他网络的访客", exact:true }).click();
+  assert.equal(await page.locator("section:target h2").count(), 1);
   assert.deepEqual(errors, []);
   console.log("Verified offline illustrated guide for AgentDemo", version, "at desktop and mobile widths");
 } finally {

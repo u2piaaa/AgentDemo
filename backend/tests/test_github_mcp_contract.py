@@ -24,7 +24,7 @@ from test_agent_graph import resume
 from test_agent_runtime import FakeSession, FakeRag, FakeGateway, collect_events, assistant_messages
 
 EXE = os.getenv("AGENTDEMO_GITHUB_MCP_TEST_EXE")
-EXAMPLE = Path(__file__).resolve().parents[2] / "mcp.servers.example.json"
+EXAMPLE = Path(__file__).resolve().parents[2] / "config/mcp.servers.example.json"
 SHA = "a" * 40
 BLOB = sha1(b"blob 11\0OfflineFile", usedforsecurity=False).hexdigest()
 ROWS = {

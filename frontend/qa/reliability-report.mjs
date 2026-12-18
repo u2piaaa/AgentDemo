@@ -12,8 +12,8 @@ import remarkGfm from "remark-gfm";
 import { chromium } from "playwright-core";
 import { AxeBuilder } from "@axe-core/playwright";
 
-const [out, workspace, planner, testRun, stableRun] = process.argv.slice(2);
-assert(out && workspace && planner, "Supply the release directory and two synthetic QA screenshot directories");
+const [out, visitor, testRun, stableRun] = process.argv.slice(2);
+assert(out && visitor, "Supply the release and synthetic visitor QA screenshot directories");
 assert((!testRun && !stableRun) ||
   (testRun !== stableRun && [testRun, stableRun].every(id => /^\d+$/.test(id ?? ""))));
 const root = resolve(import.meta.dirname, "../..");
@@ -23,7 +23,7 @@ assert.match(revision, /^[a-f0-9]{40}$/);
 const repo = "https://github.com/u2piaaa/AgentDemo";
 const version = JSON.parse(read("frontend/package.json")).version;
 assert.match(version, /^\d+\.\d+\.\d+$/);
-const record = read("docs/desktop/reliability.md");
+const record = read("docs/desktop/remote-verification.md");
 assert(record.startsWith("# AgentDemo " + version + " "));
 const setup = resolve(out, "AgentDemo-Setup.exe");
 const digest = createHash("sha256").update(readFileSync(setup)).digest("hex");
@@ -35,34 +35,26 @@ const guide = readFileSync(resolve(out, "AgentDemo-使用指南.html"), "utf8");
 assert(guide.includes("Windows x64 · " + version) && guide.includes(digest) && guide.includes(revision),
   "Generate the guide first from this checkout and the same installer");
 const title = "AgentDemo " + version + " 使用与验收";
-const headings = ["切换对话", "编号检索", "图谱更正", "搜索与保存", "实施过程", "测试结果", "检索基准", "更新与回退"];
+const headings = ["开启与关闭", "访客页面", "核对原文", "数据去向", "仓库调整", "改进过程", "测试结果", "升级回退"];
 const sections = record.split(/^## /m).slice(1);
 assert.equal(sections.length, headings.length);
 const evidence = [
   [
-    ["unsent-draft", "同一窗口中的草稿入口与已有对话的本地摘录选择"],
-    ["late-branch", "等待副本时继续输入，副本留在最近对话"],
-    ["overlap-approval", "从另一窗口发起的审批仍可核对，输入框中的文字保留"],
+    ["remote-setup", "本机设置中的自管 HTTPS 地址、独立端口、访问时长和模型选项"],
+    ["remote-open", "只把访客端口交给隧道，地址与安全码分开发送"],
   ],
   [
-    ["ticket-miss", "相近编号不会填补未找到的工单"],
-    ["ticket-partial", "两份资料中核对两个编号，标明本轮引文缺少的编号"],
+    ["remote-gate", "访客第一次进入时使用一次性安全码，无需本机账号"],
+    ["remote-gate-mobile", "在 320 像素窄屏阅读访问范围并输入安全码"],
+    ["remote-dark", "另一位访客在独立的深色页面中使用自己的资料"],
   ],
   [
-    ["correction-map", "在星海项目中查看更正后的关系和依据"],
-    ["correction-answer", "另开对话核对更正后的负责人和引用来源"],
+    ["remote-workspace", "从访客自己的资料核对工单 TK-7810 和原文"],
+    ["remote-source-mobile", "手机布局中的资料编辑区与知识图谱入口"],
+    ["remote-graph-mobile", "核对负责人和预算，点引用提问回到输入框"],
+    ["remote-chat-mobile", "窄屏中展开本地摘录引文"],
   ],
-  [
-    ["capability", "询问搜索能力，页面显示本机直接返回"],
-    ["empty-fetch", "有搜索摘要，正文未取得，仍可核对出处"],
-    ["no-result", "直接读取失败的提示仅保留在聊天和执行记录"],
-  ],
-  [],
-  [
-    ["local-agent-approval-1", "本机 Qwen 提出查询会议地点，等待第一次确认"],
-    ["local-agent-approval-2", "页面刷新后以青云厅为参数，等待第二次确认"],
-    ["local-agent-result", "本机 Qwen 给出地点和人数，两次操作均可核对"],
-  ],
+  [["remote-model-mobile", "访客问题里没有编号，回答可对照资料中的会议室预订编号核实"]],
 ];
 const link = (url, text) => h("a", {href: url, rel: "noreferrer noopener"}, text);
 const markdown = {
@@ -76,10 +68,9 @@ function gallery(index) {
   if (!rows.length) return null;
   return h("details", null, h("summary", null, "查看实测画面 · " + rows.length + " 张"),
     rows.map(([name, alt]) => {
-      const base = name.startsWith("local-agent-") ? planner : workspace;
-      const png = readFileSync(resolve(base, name + ".png"));
+      const png = readFileSync(resolve(visitor, name + ".png"));
       assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      return h("figure", {key: name}, h("figcaption", null, alt),
+      return h("figure", {key: name, className: name.endsWith("-mobile") ? "phone" : undefined}, h("figcaption", null, alt),
         h("img", {src: "data:image/png;base64," + png.toString("base64"), alt}));
     }));
 }
@@ -90,6 +81,7 @@ summary{padding:12px 0;color:#4931aa;cursor:pointer;font-weight:600}
 summary:focus-visible{outline:3px solid #6750ca}
 figcaption{margin:10px 0 8px}
 figure+figure{margin-top:28px}
+.phone img{max-width:380px;margin-inline:auto}
 article{overflow-wrap:anywhere}
 td:first-child,th:first-child{width:25%}
 section table{table-layout:fixed}
@@ -108,8 +100,8 @@ const body = h("body", {id: "top"},
   h("main", null, h("article", null,
     h("div", {className: "intro"},
       h("p", null, "2026 年 12 月 18 日　/　使用与验收"),
-      h("h1", null, "找回草稿，核对资料，追溯每一次调用"),
-      h("p", null, "双击 AgentDemo 或 AgentDemo 网页版进入工作区。展开各节的实测画面可查看合成示例，离线也能阅读。"),
+      h("h1", null, "邀请别人使用临时访客空间"),
+      h("p", null, "打开本机工作区的远程访问设置，按需要选择隧道和时长。展开实测画面可离线查看操作。示例画面来自本机 HTTPS 转发，使用虚构资料和示例域名。"),
       h("div", {className: "artifact"},
         link("AgentDemo-使用指南.html", "完整使用指南"),
         link(repo + "/commit/" + revision, "源码 " + revision.slice(0, 8)),
@@ -145,7 +137,7 @@ try {
     const result = await new AxeBuilder({page}).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
     assert.deepEqual(result.violations.map(v => v.id), []);
   }
-  await page.getByRole("link", {name: "图谱更正"}).click();
+  await page.getByRole("link", {name: "核对原文", exact:true}).click();
   assert.equal(new URL(page.url()).hash, "#s2");
   await page.getByRole("link", {name: "完整使用指南"}).click();
   await page.waitForURL(pathToFileURL(resolve(out, "AgentDemo-使用指南.html")).href);

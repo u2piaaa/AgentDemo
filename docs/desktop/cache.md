@@ -35,8 +35,26 @@ python -B desktop/cache_paths.py
 - 按[打包说明](architecture.md#生成-windows-x64-安装包)运行。准备脚本、依赖锁、本机编码器或模型声明变化时，会自动选择新的构建目录。打包仍逐文件校验，已有文件校验失败会报错。只需在任务停止后移开对应的 `win-摘要` 目录再重建。
 - 需要保留旧的构建方式时，可在 PowerShell 使用 `-Cache`，或在两个 Python 打包入口传入相同的 `--cache`。显式指定的路径由调用者管理。缓存位置变化无需迁移数据库，也不影响软件版本。
 - 下载到同一目录下的临时文件，校验 SHA-256 通过后才保存到可复用路径。连接中断或部分临时 HTTP 错误最多尝试三次。校验错误和永久 HTTP 错误直接报告。构建所需的公开资源来自 EDB、GitHub、Python 依赖源和 Hugging Face，不依赖个人模型服务。
-- [Chrome 验收](../testing-strategy.md#built-workspace-in-chrome)的临时文件和安装验收实例默认使用上述入口。浏览器检查仍在指定测试集群临时建库，完成后只移除该测试库。清理文件夹不能代替数据库管理。
+- [Chrome 验收](../development/testing-strategy.md#built-workspace-in-chrome)的临时文件和安装验收实例默认使用上述入口。浏览器检查仍在指定测试集群临时建库，完成后只移除该测试库。清理文件夹不能代替数据库管理。
 - 独立启动的开发工具仍会按各自的默认值写缓存。临时任务可以在子进程中指定 `TEMP`、`TMP`、`RUFF_CACHE_DIR`、`COVERAGE_FILE`、`NODE_COMPILE_CACHE` 和 pytest 的 `-o cache_dir=...`。这次没有修改全局设置或移动共享的 npm、uv、NuGet 缓存。
+
+## Windows 临时测试
+
+在 PowerShell 中直接把缓存目录作为单个参数交给 pytest。把未转义的 Windows 反斜杠写进 `PYTEST_ADDOPTS` 可能会丢失分隔符，在 `backend/` 下生成以工作区名开头的缓存目录。下面的命令从仓库根目录执行，参数只在该次调用生效。
+
+```powershell
+$checkoutCache = python -B desktop/cache_paths.py
+if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the checkout cache' }
+$testCache = Join-Path $checkoutCache 'pytest'
+Push-Location -LiteralPath backend
+try {
+    uv run --locked --extra dev python -B -m pytest -o "cache_dir=$testCache" -q tests/test_repository_layout.py
+} finally {
+    Pop-Location
+}
+```
+
+临时检查留下的旧 pytest 缓存，先核对 `CACHEDIR.TAG`、内容和来源。确认只有缓存后再归入同一清理目录。不要按文件夹名前缀批量移动。
 
 ## 验收依据
 

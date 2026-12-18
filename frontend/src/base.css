@@ -1,0 +1,40 @@
+/* Shared palette for the workspace, editor and runtime inspector. */
+:root {
+  --font: Inter, "Segoe UI Variable", "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: var(--font);
+  font-synthesis: none; color-scheme: light; color: var(--text); background: var(--page);
+  --page: #fefefe; --surface: #fff; --surface-soft: #f7f7fa; --surface-muted: #ececf2;
+  --surface-elevated: #fff; --sidebar: #f6f6f9; --line: #e6e6ed; --line-strong: #cecfdc;
+  --text: #20212b; --text-soft: #414353; --text-muted: #66697b;
+  --primary: #5846bd; --primary-strong: #4939a0; --primary-soft: #edeaff;
+  --primary-action: #6251ce; --primary-action-hover: #5241b8;
+  --success: #14745f; --success-soft: #e6f5f0; --danger: #b63546; --danger-soft: #ffedf0;
+  --shadow: 0 18px 65px rgb(46 44 87 / 12%), 0 2px 10px rgb(39 38 65 / 3%);
+  --shadow-sm: 0 2px 6px rgb(42 43 72 / 5%);
+  --motion: 160ms ease;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #1b1b1f; --surface: #25252b; --surface-soft: #212126; --surface-muted: #32323b;
+  --surface-elevated: #292930; --sidebar: #151519; --line: #33333c; --line-strong: #474752;
+  --text: #f1f1f4; --text-soft: #d3d3db; --text-muted: #aaaab8;
+  --primary: #b9afff; --primary-strong: #d1c8ff; --primary-soft: #34304d;
+  --primary-action: #6552d2; --primary-action-hover: #705dda;
+  --success: #7bd7be; --success-soft: #1d3933; --danger: #ff9aaa; --danger-soft: #45272d;
+  --shadow: 0 18px 56px rgb(0 0 0 / 26%); --shadow-sm: 0 2px 8px rgb(0 0 0 / 12%);
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-width: 320px; overflow: hidden; background: var(--page); color: var(--text); }
+button, textarea, input, select { font: inherit; }
+button, summary, .upload-button { cursor: pointer; touch-action: manipulation; }
+button { color: inherit; }
+button, input, select, textarea, a { -webkit-tap-highlight-color: transparent; }
+button, a, summary { transition: background var(--motion), color var(--motion), border-color var(--motion); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button:focus-visible, a:focus-visible, summary:focus-visible, [tabindex]:focus-visible,
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+button svg { flex: none; }
+p { margin: 0; }
+a { color: var(--primary); text-underline-offset: 3px; }
+[hidden] { display: none !important; }

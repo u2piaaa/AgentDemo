@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全问题请先查看私下报告方式
+    url: https://github.com/u2piaaa/AgentDemo/blob/run/SECURITY.md
+    about: 请勿公开披露安全问题细节、密钥或真实用户资料。
+  - name: 安装、使用与开发文档
+    url: https://github.com/u2piaaa/AgentDemo/blob/run/docs/README.md
+    about: 查找启动方式、模型配置、资料范围、常见情况和测试步骤。

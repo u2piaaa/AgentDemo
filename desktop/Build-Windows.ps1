@@ -19,7 +19,7 @@ function Invoke-CheckedBuild {
     if ($LASTEXITCODE -ne 0) { throw "Failed to run $Program ($LASTEXITCODE)" }
 }
 
-Push-Location $root
+Push-Location -LiteralPath $root
 try {
     Invoke-CheckedBuild 'python' @('-B', '-c', 'import sys; assert sys.version_info >= (3, 11)')
     $node = [version]((node --version).TrimStart('v'))

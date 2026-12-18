@@ -19,7 +19,7 @@ namespace AgentDemo
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(12) };
         private bool busy, exiting, disposed, ready, checking, hasPage, openWeb, webOnly, showSettings;
-        private bool creatingView, replaceView;
+        private bool creatingView, replaceView, browserDisposed;
         private int missedProbes;
         private ModelWindow models;
 
@@ -228,7 +228,7 @@ namespace AgentDemo
             core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
-                if (!e.IsUserInitiated || !ready) return;
+                if (!ready || !e.IsUserInitiated) return;
                 if (e.Uri == config.Address + "#setup-models")
                     Dispatcher.BeginInvoke(new Action(OpenModels));
                 else if (config.LocalPage(e.Uri)) LaunchBrowser(e.Uri);
@@ -391,22 +391,43 @@ namespace AgentDemo
             timer.Stop();
             lifetime.Cancel();
             Stage("STOP");
-            await host.StopAsync();
+            // Close WebView2 on its UI thread while the dispatcher is still pumping
+            // messages during the existing service shutdown.
+            ReleaseBrowser();
+            try { await host.StopAsync(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
             EndSession();
-            Application.Current.Shutdown();
+            Application.Current?.Shutdown();
+        }
+
+        private void ReleaseBrowser()
+        {
+            if (browserDisposed) return;
+            TryRelease(() => {
+                Browser.Dispose();
+                browserDisposed = true;
+            });
+        }
+
+        private static void TryRelease(Action release)
+        {
+            // One failing component must not prevent cleanup of the remaining resources.
+            try { release(); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
         }
 
         internal void EndSession()
         {
             if (disposed) return;
             exiting = disposed = true;
+            ready = false;
             timer.Stop();
             lifetime.Cancel();
+            ReleaseBrowser(); // Also covers Windows session end without a prior Quit.
             placement.Save(this, config.Profile);
-            tray.Dispose();
-            Browser.Dispose();
-            host.Dispose();
-            lifetime.Dispose();
+            TryRelease(tray.Dispose);
+            TryRelease(host.Dispose);
+            TryRelease(lifetime.Dispose);
         }
     }
 }

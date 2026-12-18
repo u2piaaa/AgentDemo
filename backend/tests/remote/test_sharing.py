@@ -1,0 +1,358 @@
+import asyncio
+import socket
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.core.loopback import listeners
+from app.remote import service
+from app.remote.service import RemoteService, Start
+from app.remote.tunnel import TunnelError
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"origin": "http://visitor.example.org"},
+        {"origin": "https://127.0.0.1"},
+        {"origin": "https://visitor.example.org?secret=1"},
+        {"origin": "https://u:p@visitor.example.org"},
+        {"origin": "https://guest.example.test/./"},
+        {"origin": "https://invalid.localhost"},
+        {"origin": "https://[::1]"},
+        {"origin": "https://localhost"},
+        {"origin": "https://guest.example.test:99999"},
+        {"origin": "https://guest.exa mple.test"},
+        {"port": 443},
+        {"port": 65536},
+        {"port": 8000},
+        {"port": 5173},
+        {"port": None},
+        {"confirmed": False},
+        {"confirmed": 1},
+        {"mode": "quick"},
+        {"minutes": 1},
+        {"minutes": 15.0},
+        {"command": "other"},
+        {"tunnel_url": "https://other.example.org"},
+    ],
+)
+def test_only_explicit_and_bounded_settings(custom, changes):
+    with pytest.raises(ValidationError):
+        Start.model_validate(custom.model_dump() | changes)
+
+
+def test_normalized_origin(custom):
+    assert (
+        Start(**(custom.model_dump() | {"origin": "https://EXAMPLE.org:443/"})).origin
+        == "https://example.org"
+    )
+    assert (
+        Start(**(custom.model_dump() | {"origin": "https://visit.example.org:8443"})).origin
+        == "https://visit.example.org:8443"
+    )
+
+
+@pytest.fixture
+async def remote(tmp_path, dist, monkeypatch):
+    monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="missing"))
+    host = RemoteService(tmp_path, dist, (15170, 18000))
+    try:
+        yield host
+    finally:
+        await host.shutdown()
+
+
+async def until(host, expected):
+    async with asyncio.timeout(4):
+        while True:
+            status = await host.status()
+            if status["state"] == expected:
+                return status
+            if status["state"] == "error" and expected != "error":
+                pytest.fail(status["message"])
+            await asyncio.sleep(0.02)
+
+
+def ephemeral(custom):
+    with listeners(0) as held:
+        return custom.model_copy(update={"port": held[0].getsockname()[1]})
+
+
+def released(port):
+    with socket.socket() as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+async def test_custom_listener_and_credential_lifetime(remote, custom):
+    assert (await remote.status())["state"] == "off"
+    config = ephemeral(custom)
+    first = await remote.start(config)
+    assert first["state"] == "starting" and first["code"]
+    opened = await until(remote, "active")
+    assert opened["url"] == config.origin and opened["port"] == config.port
+    assert "code" not in opened and not released(config.port)
+    with pytest.raises(HTTPException):
+        await remote.start(config)
+    fresh = await remote.invite(first["share_id"])
+    assert first["code"] != fresh["code"]
+    headers = {
+        "host": config.origin[8:],
+        "x-forwarded-proto": "https",
+        "origin": config.origin,
+        "x-agentdemo-visitor": "1",
+    }
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{config.port}", trust_env=False
+    ) as client:
+        assert (await client.get("/")).status_code == 403
+        response = await client.get("/", headers=headers)
+        assert response.status_code == 200 and "guest.js" in response.text
+        assert (await client.get("/api/auth/status", headers=headers)).status_code == 404
+
+        async def redeem(code):
+            return await client.post("/visit/join", headers=headers, json={"code": code})
+
+        assert (await redeem(first["code"])).status_code == 401
+        assert (await redeem(fresh["code"])).status_code == 200
+    assert (await remote.status())["guests"] == 1
+    previous = remote.visit
+    closed = await remote.stop(opened["share_id"])
+    assert not previous.visitors and previous.closed
+    assert closed["state"] == "off" and closed["url"] is None and closed["share_id"] is None
+    assert released(config.port)
+    second = await remote.start(config)
+    assert second["share_id"] != first["share_id"]
+    await until(remote, "active")
+    for old_action in (remote.stop, remote.invite):
+        with pytest.raises(HTTPException) as rejected:
+            await old_action(first["share_id"])
+        assert rejected.value.status_code == 409
+    assert (await remote.status())["state"] == "active"
+    remote.revoke()
+    assert not remote.visit.active
+    await remote.shutdown()
+    assert released(config.port)
+
+
+async def test_occupied_port_untouched_and_restart_after_error(remote, custom):
+    with listeners(0) as held:
+        port = held[0].getsockname()[1]
+        await remote.start(custom.model_copy(update={"port": port}))
+        err = await until(remote, "error")
+        assert "端口" in err["message"] and not err["url"] and not err["share_id"]
+        assert not released(port)
+    assert released(port)
+    await remote.start(ephemeral(custom))
+    await until(remote, "active")
+    remote.visit.expires = 0
+    await until(remote, "off")
+    await remote.shutdown()
+    assert remote.visit is None
+
+
+async def test_invalid_program_port_model_or_dist_does_not_listen(remote, custom):
+    for config in (
+        Start(mode="quick", confirmed=True),
+        custom.model_copy(update={"port": 15170}),
+        custom.model_copy(update={"model_id": "not-in-catalog"}),
+    ):
+        with pytest.raises(HTTPException):
+            await remote.start(config)
+    remote.dist = remote.home
+    with pytest.raises(HTTPException) as bad_build:
+        await remote.start(custom)
+    assert bad_build.value.status_code == 503
+    assert remote.visit is None
+
+
+class FakeTunnel:
+    running = False
+    port = None
+
+    def __init__(self, home):
+        self.starting = asyncio.Event()
+        self.go = asyncio.Event()
+        self.stopped = asyncio.Event()
+        self.url = "https://controlled-test.trycloudflare.com"
+
+    async def start(self, port):
+        self.starting.set()
+        self.port = port
+        assert not released(port)
+        await self.go.wait()
+        self.running = True
+        return self.url
+
+    async def stop(self):
+        self.stopped.set()
+        self.running = False
+        assert not released(self.port)
+
+
+@pytest.mark.parametrize("event", ["close", "cancel", "dropped", "wrong_host", "shutdown"])
+async def test_quick_tunnel_owns_only_visitor_port(remote, monkeypatch, event):
+    tunnel = FakeTunnel(remote.home)
+    monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
+    response = await remote.start(Start(mode="quick", confirmed=True))
+    await asyncio.wait_for(tunnel.starting.wait(), timeout=2)
+    assert tunnel.port not in (5173, 8000, *remote.reserved)
+    assert (await remote.status())["url"] is None
+    if event == "cancel":
+        await remote.stop(response["share_id"])
+    else:
+        if event == "wrong_host":
+            tunnel.url = "https://unapproved.example.test"
+        tunnel.go.set()
+        if event == "wrong_host":
+            await until(remote, "error")
+        else:
+            assert (await until(remote, "active"))["url"] == tunnel.url
+            if event == "dropped":
+                tunnel.running = False
+                assert "断开" in (await until(remote, "error"))["message"]
+            elif event == "shutdown":
+                await remote.shutdown()
+            else:
+                await remote.stop(response["share_id"])
+    assert released(tunnel.port) and tunnel.stopped.is_set() and remote.visit is None
+
+
+@pytest.mark.parametrize(
+    ("reason", "description"),
+    [
+        ("quick_rate_limit", "429"),
+        ("quick_rejected", "拒绝"),
+        ("quick_unavailable", "暂时无法"),
+        ("quick_setup", "建立隧道前退出"),
+    ],
+)
+async def test_quick_provisioning_failure_closes_before_notifying_owner(
+    remote, custom, monkeypatch, reason, description
+):
+    tunnel = FakeTunnel(remote.home)
+
+    async def reject(port):
+        tunnel.port = port
+        raise TunnelError(reason)
+
+    monkeypatch.setattr(tunnel, "start", reject)
+    monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
+    monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
+    response = await remote.start(Start(mode="quick", confirmed=True))
+    status = await until(remote, "error")
+    assert description in status["message"] and "自管隧道" in status["message"]
+    assert tunnel.stopped.is_set() and released(tunnel.port)
+    assert not status["share_id"] and not status["url"] and not status["invite_id"]
+    assert "code" not in status and response["code"] not in str(status)
+    # No automatic retries. A different route still works without restarting the app.
+    await remote.start(ephemeral(custom))
+    await until(remote, "active")
+    await remote.shutdown()
+
+
+@pytest.mark.parametrize("outcome", ["installed", "cancel", "checksum", "rate_limit", "unexpected"])
+async def test_installer_progress_and_no_automatic_start(remote, monkeypatch, outcome):
+    started = asyncio.Event()
+    go = asyncio.Event()
+
+    async def install(home, *, progress):
+        progress(100, 500)
+        started.set()
+        await go.wait()
+        if outcome == "installed":
+            service.connector_status.return_value = "ready"
+        elif outcome == "unexpected":
+            raise RuntimeError("never disclose")
+        else:
+            raise TunnelError(outcome)
+
+    monkeypatch.setattr(service, "install_connector", install)
+    info = await remote.install()
+    assert info["state"] == "installing" and remote.visit is None
+    await asyncio.wait_for(started.wait(), 2)
+    assert (await remote.status())["download"] == {"received": 100, "total": 500}
+    with pytest.raises(HTTPException):
+        await remote.install()
+    if outcome == "cancel":
+        assert "取消" in (await remote.cancel_install())["message"]
+    else:
+        go.set()
+    result = await until(remote, "off" if outcome in ("installed", "cancel") else "error")
+    assert not result["download"] and not result["url"] and "never disclose" not in str(result)
+    if outcome == "installed":
+        assert result["connector"] == "ready"
+        assert (await remote.cancel_install())["connector"] == "ready"
+        with pytest.raises(HTTPException):
+            await remote.install()
+
+
+async def test_concurrent_installer_cannot_replace_listener_task(remote, monkeypatch, custom):
+    paused = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def status(path):
+        if not paused.is_set():
+            paused.set()
+            await resume.wait()
+        return "missing"
+
+    monkeypatch.setattr(service, "connector_status", status)
+    job = asyncio.create_task(remote.install())
+    await asyncio.wait_for(paused.wait(), 2)
+    await remote.start(ephemeral(custom))
+    worker = remote._task
+    resume.set()
+    with pytest.raises(HTTPException):
+        await job
+    assert worker is remote._task and (await until(remote, "active"))["mode"] == "custom"
+
+
+async def test_shutdown_blocks_even_a_start_already_waiting_for_connector(
+    remote, custom, monkeypatch
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def inspect(home):
+        entered.set()
+        await release.wait()
+        return "missing"
+
+    monkeypatch.setattr(service, "connector_status", inspect)
+    job = asyncio.create_task(remote.start(ephemeral(custom)))
+    await asyncio.wait_for(entered.wait(), 4)
+    remote.begin_shutdown()
+    release.set()
+    with pytest.raises(HTTPException, match="客户端正在关闭"):
+        await job
+    with pytest.raises(HTTPException, match="客户端正在关闭"):
+        await remote.install()
+    assert remote.visit is None
+
+
+async def test_host_revokes_before_draining_other_requests(remote, custom, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.local_server import WorkspaceServer
+    import uvicorn
+
+    first = await remote.start(ephemeral(custom))
+    await until(remote, "active")
+    room = remote.visit
+    app = SimpleNamespace(state=SimpleNamespace(remote=remote))
+    server = WorkspaceServer(uvicorn.Config(app, log_config=None))
+
+    async def drain(server, sockets=None):
+        assert not room.active
+        with pytest.raises(HTTPException):
+            room.join(first["code"])
+        with pytest.raises(HTTPException):
+            await remote.start(custom)
+
+    monkeypatch.setattr(uvicorn.Server, "shutdown", drain)
+    await server.shutdown()

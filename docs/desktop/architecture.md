@@ -1,6 +1,6 @@
 # Windows 构建、运行与恢复
 
-[使用指南](guide.md) · [模型配置与迁移](model-services.md) · [实施记录](progress.md) · [验收记录](verification.md) · [数据与迁移](../release-operations.md)
+[使用指南](guide.md) · [模型配置与迁移](model-services.md) · [实施记录](progress.md) · [验收记录](verification.md) · [数据与迁移](../development/release-operations.md)
 
 ## 运行结构
 
@@ -18,6 +18,11 @@ flowchart LR
     Python --> Graph[LangGraph]
     Graph --> Tools[ToolExecutor]
     Tools --> Fetch[隔离的 Fetch MCP]
+    Python -. 明确开启 .-> Guest[临时独立回环端口]
+    Visitor[访客浏览器] --> HTTPS[专用 HTTPS 隧道]
+    HTTPS --> Guest
+    Guest --> Ephemeral[内存摘录和图谱]
+    Guest -. 主人选定 .-> Model[对话模型]
 ```
 
 - 同一工作区按规范化的个人数据根路径计算实例标识。桌面互斥量和命名事件只在当前 Windows 会话内使用。每次双击触发显示窗口或网页请求，重复启动不创建第二套调度器。没有开机启动注册表项、计划任务、服务或入站规则。
@@ -26,6 +31,12 @@ flowchart LR
 - WebView2 不接受来自页面的宿主脚本调用。只在已验证的本机页面中导航，外部 HTTP(S) 链接交给默认浏览器。页面的「打开模型设置」通过用户主动点击的同源固定片段唤起原生窗口。对话交接仅允许 `#chat/<UUID>`，过滤查询参数。浏览器在进入工作区后校验对话归属。参见 [WebView2 安全建议](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。
 - 进入同一个工作区后，客户端和浏览器通过 `GET /api/workspace/changes` 检查当前账号的变化。每个页面使用随机标记忽略自身写入。服务最多保留 256 个账号的各 64 条变更提示，不存储消息或密钥。每 6 秒和窗口重新聚焦时检查，可见且非编辑、流式处理状态下重新读取。被淘汰的游标触发重新读取。该提示适用于当前单进程部署，直接数据库修改不会触发提示。
 - 对话和确认继续提供原有两个流式接口。执行图按结构复用，状态留在请求中，确认记录与待续执行的材料写入本地数据库。选择「分步」后，模型从候选工具里提出一个动作，每次都等用户核对，执行仍经过 ToolExecutor 的校验、授权与审计。[运行时记录](../agent/modernization.md)列出搜索、读取、工具发现和中断恢复的具体行为。
+
+## 2.1 临时访客入口
+
+- Windows 独立窗口与本机浏览器通过同一个已验证的本地账号管理分享。管理路由位于 `/api/auth/local/remote/`，共用本机来源、当前 Windows 连接归属、页面令牌与账号互斥检查。普通密码账号无管理权限。刷新释放单页凭据，工作区锁定或退出全部会话会撤销整次分享。
+- [访客进程与路由](../../backend/app/remote/)在独立回环套接字上运行，仅读取编译后的 `guest.html` 及其引用的静态文件。分享有最长时限，访客身份、兑换码、资料、对话和限流计数仅在内存保存。入口只接受已登记 HTTPS 来源。访客流量不转交主应用、数据库、执行器或 MCP。主进程开始退出就关闭来访权限，不等待主聊天流收尾。
+- Cloudflare 临时模式将已校验的连接器放入当前进程管理的 Windows Job，检查连接器和回环端口归属。自管 HTTPS 客户端由部署者维护。源码版可用[独立命令](remote-access.md#从源码单独运行访客入口)。参阅[运行说明](remote-access.md)和[验收记录](remote-verification.md)。
 
 ## 2.0 服务配置边界
 
@@ -68,11 +79,11 @@ flowchart LR
 
 独立数据库为当前用户选择可绑定的回环端口。首次分配时从 20000 至 44999 中随机尝试，启动时检查是否能独占绑定并避开应用的两个端口。遇到冲突时通过 [pg_ctl 的 -o 选项](https://www.postgresql.org/docs/16/app-pg-ctl.html) 仅为本次启动改用其他本机端口。若数据库报告刚刚发生的 IPv4 绑定失败，确认集群已停止后最多再尝试一次。其他数据库错误直接提示。临时端口不写回连接配置，退出只停止本次启动的数据库。与 [Windows 套接字的独占绑定](https://learn.microsoft.com/en-us/windows/win32/winsock/using-so-reuseaddr-and-so-exclusiveaddruse) 相关的冲突也可能发生在没有监听服务的端口上。
 
-关联模式保留原工作区的 `backend\.env`、`mcp.servers.json` 及原来数据库的配置和连接方式。如果原来使用项目下的 `.local\postgres`，客户端仅在已有集群停止且端口可用时启动它。外置数据库仍需原服务可用。GitHub CLI、Docker 或独立 MCP 等额外工具沿用本机已有配置和运行条件。默认独立安装不读取外部账号，内置 Fetch 使用独立的依赖环境。
+关联模式保留原工作区的 `backend\.env`、私有 MCP 配置及原来数据库的连接方式。新配置可在 `backend\.env` 中指定 `MCP_CONFIG_PATH=../config/mcp.servers.json`。已使用仓库根目录私有文件时，保留 `MCP_CONFIG_PATH=../mcp.servers.json` 即可。详见[源码部署配置](model-services.md#搜索和-mcp)。如果原来使用项目下的 `.local\postgres`，客户端仅在已有集群停止且端口可用时启动它。外置数据库仍需原服务可用。GitHub CLI、Docker 或独立 MCP 等额外工具沿用本机已有配置和运行条件。默认独立安装不读取外部账号，内置 Fetch 使用独立的依赖环境。
 
 ## 生成 Windows x64 安装包
 
-在干净的已验收工作树中执行。构建机使用 Python 3.12、Node.js 24、npm、uv 0.13.16、.NET SDK、.NET Framework 4.8 Targeting Pack、Visual Studio 2022 的 C++ x64 工具和可分发运行库。打包前需有相应的[运行库分发权限](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。构建机首次准备依赖需要网络。普通用户安装时使用系统 .NET Framework 4.8 与 [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，无需安装构建工具。
+在干净的已验收工作树中执行。构建机使用 Python 3.12、Node.js 24 LTS（24.15.0 或更新的 24.x）、npm、uv 0.13.16、.NET SDK、.NET Framework 4.8 Targeting Pack、Visual Studio 2022 的 C++ x64 工具和可分发运行库。打包前需有相应的[运行库分发权限](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files?view=msvc-170)。构建机首次准备依赖需要网络。普通用户安装时使用系统 .NET Framework 4.8 与 [WebView2 Evergreen](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，无需安装构建工具。
 
 ```powershell
 git worktree list
@@ -88,7 +99,7 @@ Get-Content .\.local\releases\AgentDemo-Setup.exe.sha256
 3. `package.py` 只收录受 Git 管理的后端、迁移与工具源码白名单、允许的构建文件、验证后的运行环境和许可声明。若 `backend/app` 或 `backend/migrations` 中有未被忽略、符合发布清单但尚未纳入 Git 的源码，打包会停止。运行 `git status --short --untracked-files=all -- backend/app backend/migrations`，核对需要交付的源码是否已经加入版本管理。请把个人脚本和密钥留在发布范围外。安装包尾部包含负载长度与 SHA-256。校验用于发现损坏，不证明发布者身份。本地构建没有代码签名。
 4. `verify_release.py` 把生成的安装程序运行在随机隔离目录，使用一次性数据库和合成账号。全程不写正式快捷方式和卸载注册表项。为构建命令加上 `-CheckBrowser` 可用 Chrome 验证自动进入、多次刷新、模型入口、离线摘录和引用定位、锁定、升级后解锁、关联切换，以及卸载重装后的两套资料恢复。默认使用系统 Chrome，也可用 `CHROME_PATH` 指定浏览器文件。失败目录仅供本地检查，含测试口令，不要提交。
 5. 使用 `-CheckBrowser` 时，安装验证会在 `.local/desktop-qa` 中保存十张合成场景截图，包含试画、词云、图谱、依据、问答、记忆和账号界面。`frontend/qa/desktop-guide.mjs` 读取本指南所链接的 `guide.md`、截图、实际版本号与安装包摘要，在输出目录生成 `AgentDemo-使用指南.html`。它会离线打开文件，核对校验值、目录跳转、三种宽度的布局和可访问性。指南不依赖在线图片或脚本。需要用相同的默认目录重新生成时，从仓库根目录执行 `node frontend/qa/desktop-guide.mjs`。请勿替换成含私人内容的截图。
-6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
+6. 本次没有新增表结构迁移。后续如需更新已有数据库，请先执行[数据库备份、独立恢复及迁移检查](../development/release-operations.md)，再交付安装包。`run` 上单独更新 Git 文件不会自动替换安装目录内的程序。
 
 
 ### 验证双击打开和退出

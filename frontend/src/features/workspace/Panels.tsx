@@ -25,6 +25,8 @@ import { Transfer } from "./Transfer";
 import { FolderUpdates } from "./FolderUpdates";
 import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { LocalIdentitySettings } from "./LocalIdentity";
+import { RemoteAccess } from "../remote/RemoteAccess";
+import { RemoteShortcut } from "../remote/RemoteShortcut";
 import { LocalAccess } from "./LocalAccess";
 import { ModelServices } from "./ModelServices";
 import { labels, useWorkspace } from "./Workspace";
@@ -42,6 +44,7 @@ function SettingsPage() {
       </PageHeading>
       <div className="settings-stack">
         <LocalIdentitySettings />
+        <RemoteAccess />
         <section>
           <h3>
             <CircleHelp size={18} />
@@ -110,6 +113,7 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
           <ArrowLeft size={16} />
           返回对话
         </button>
+        <RemoteShortcut/>
         <button
           className="icon-button"
           title="工作区设置"

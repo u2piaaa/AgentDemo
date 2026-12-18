@@ -29,6 +29,20 @@ WEB = BACKEND.parent / "frontend"
 CODES = ("Rain-291", "Cloud-882", "Amber-871", "Fixture-057")
 
 
+def browser_config(app, **options):
+    # Config's default dictConfig removes our uvicorn.error handler, including
+    # when a second test server is constructed while the first one is running.
+    return uvicorn.Config(
+        app,
+        log_config=None,
+        log_level="warning",
+        access_log=False,
+        proxy_headers=False,
+        timeout_graceful_shutdown=5,
+        **options,
+    )
+
+
 @contextmanager
 def check_background_errors():
     """Fail the browser run if the service or an event-loop callback fails."""
@@ -44,14 +58,19 @@ def check_background_errors():
         else:
             previous(current, context)
 
-    class ServerErrors(logging.Handler):
+    logger = logging.getLogger("uvicorn.error")
+    report_to_stderr = not logger.hasHandlers()
+
+    class ServerErrors(logging.StreamHandler):
         count = 0
 
         def emit(self, record):
             self.count += 1
+            if report_to_stderr:
+                super().emit(record)
 
-    logger = logging.getLogger("uvicorn.error")
-    errors = ServerErrors(logging.ERROR)
+    errors = ServerErrors()
+    errors.setLevel(logging.ERROR)
     logger.addHandler(errors)
     loop.set_exception_handler(report)
     try:
@@ -263,16 +282,7 @@ async def smoke(root: Path, browser_env: dict[str, str], encoder: Path | None = 
     config = Config()
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     await asyncio.to_thread(command.upgrade, config, "head")
-    server = uvicorn.Server(
-        uvicorn.Config(
-            create_local_app(),
-            access_log=False,
-            proxy_headers=False,
-            log_level="warning",
-            # A closed Chrome tab can leave a reset transport in the Windows event loop.
-            timeout_graceful_shutdown=5,
-        )
-    )
+    server = uvicorn.Server(browser_config(create_local_app()))
     with check_background_errors(), listeners(0) as sockets:
         origin = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/"
         task = asyncio.create_task(server.serve(sockets=sockets))

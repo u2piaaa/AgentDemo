@@ -244,7 +244,7 @@ lexical retrieval, semantic + lexical RRF with equal-score ties, local MMR evide
 selection, and an opt-in Jina-compatible listwise adapter targeting current
 `jina-reranker-v3.5`. This incorporates the user's request for newer RAG techniques.
 The default pipeline adds no service dependency; neural transport is optional and
-bounded, with local fallback. Details and primary references: [RAG and memory](rag-memory.md).
+bounded, with local fallback. Details and primary references: [RAG and memory](../reference/rag-memory.md).
 
 All retrieval paths now enforce ownership. Citation bodies remain verbatim, with
 normalized positions and retrieval provenance persisted across reloads. A real
@@ -294,7 +294,7 @@ Scheduling now coalesces to the latest eligible occurrence, enforces a catch-up
 window, skips overlap, serializes manual/timed dispatch, handles DST gaps/folds,
 and records decisions visible in the inspector. Invalid schedules are isolated.
 Primary-source design notes and delivery limits are in
-[Task execution](task-execution.md).
+[Task execution](../reference/task-execution.md).
 
 Local acceptance on 2026-10-15:
 
@@ -335,7 +335,7 @@ failures produce a generic retryable 503. Missing bearer credentials are rejecte
 before database acquisition. The browser preserves login during temporary outages,
 waits for server-side logout, aborts old session requests and handles expiration.
 Full design, configuration and migration notes are in
-[Authentication and API operations](authentication.md).
+[Authentication and API operations](../reference/authentication.md).
 
 Local acceptance on 2026-10-15:
 
@@ -370,7 +370,7 @@ scroll within the workspace. Reduced motion, IME input and safe areas are handle
 Upgraded to React 19.3.1, Vite 8.3.4 and TypeScript 7.0.2 with a Node 24 CI runtime.
 Added request cancellation, stale-stream guards, readable stop/EOF states and
 reading-position preservation. The full behavior and limits are documented in
-[Conversation workspace](frontend-workspace.md).
+[Conversation workspace](../reference/frontend-workspace.md).
 
 Local acceptance on 2026-10-15:
 
@@ -401,7 +401,7 @@ from `0008_task_schedules` through `0010_auth_sessions` with old workers stopped
 Existing row counts were preserved before adding synthetic acceptance data.
 Backup archives, configuration, credentials, test data and screenshots remain
 ignored local artifacts. The reproducible startup and recovery sequence is in
-[Release operations](release-operations.md).
+[Release operations](../development/release-operations.md).
 
 Final live acceptance on 2026-10-15:
 

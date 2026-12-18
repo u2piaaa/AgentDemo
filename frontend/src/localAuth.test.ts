@@ -69,3 +69,21 @@ it("opens the native settings dialog with an empty same-origin request", async (
     headers: expect.objectContaining({ Authorization: "Bearer local.test", "x-agentdemo-local": "1" }),
   }));
 });
+
+it("reads only the allowed remote states from successful local session checks", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  setAuthToken("local.synthetic");
+  for (const value of ["off", "starting", "active", "https://ignored.example.org", null]) {
+    request.mockResolvedValueOnce(new Response(null, {status: 204,
+      headers: value ? {"X-AgentDemo-Remote": value} : {}}));
+    const state = await checkLocalSession(new AbortController().signal);
+    expect(state).toEqual(value && !value.includes("://") ? value : undefined);
+  }
+  request.mockResolvedValueOnce(new Response(null, {status: 503, headers: {"X-AgentDemo-Remote": "off"}}));
+  await expect(checkLocalSession(new AbortController().signal)).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(6);
+  expect(request).toHaveBeenLastCalledWith("/api/auth/local/current", expect.objectContaining({
+    mode: "same-origin", cache: "no-store", headers: {Authorization: "Bearer local.synthetic"},
+  }));
+});

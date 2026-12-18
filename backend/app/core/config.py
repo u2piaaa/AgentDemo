@@ -196,7 +196,7 @@ class Settings(BaseSettings):
     mcp_enabled: bool = True
     mcp_server_enabled: bool = True
     mcp_client_enabled: bool = True
-    mcp_config_path: Path = Path("../mcp.servers.example.json")
+    mcp_config_path: Path = Path("../config/mcp.servers.example.json")
     mcp_server_names: list[str] | None = None
     mcp_allowed_transports: list[str] = Field(
         default_factory=lambda: ["stdio", "http", "streamable-http"]

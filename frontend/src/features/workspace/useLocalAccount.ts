@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   checkLocalSession,
   clearAuthToken,
@@ -11,11 +11,18 @@ import {
   type LocalReady,
 } from "../../api";
 import type { User } from "../../types";
+import type { RemoteActivity } from "../remote/remoteAccessApi";
 
 type Gate = "locked" | "expired";
 type Account = Pick<LocalReady, "protected" | "linked"> & { username: string };
 export type LocalIdentity = Account & {
   busy: boolean;
+  remote: {
+    activity: RemoteActivity;
+    report: (state: RemoteActivity) => void;
+    focus: boolean;
+    setFocus: (focus: boolean) => void;
+  };
   change: (change: LocalChange) => Promise<void>;
   lock: () => Promise<void>;
 };
@@ -31,13 +38,25 @@ export function useLocalAccount(
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const invalidated = useRef<"reopen" | "expired" | null>(null);
+  const [activity, setActivity] = useState<RemoteActivity>("off");
+  const [focusRemote, setFocusRemote] = useState(false);
+  const revision = useRef(0);
+  // Management responses supersede an older session check still in flight.
+  const report = useCallback((next: RemoteActivity) => {
+    revision.current++;
+    setActivity(next);
+  }, []);
 
   function reset() {
+    report("off");
+    setFocusRemote(false);
     setAccount(undefined);
     setGate(undefined);
   }
 
   function accept(result: LocalReady, sameUser = false) {
+    report("off");
+    setFocusRemote(false);
     setAuthToken(result.token);
     setGate(undefined);
     setAccount({ username: result.user.username, protected: result.protected, linked: result.linked });
@@ -98,8 +117,10 @@ export function useLocalAccount(
     async function observe() {
       if (checking || pending.current || controller.signal.aborted) return;
       checking = true;
+      const before = revision.current;
       try {
-        await checkLocalSession(controller.signal);
+        const state = await checkLocalSession(controller.signal);
+        if (state && before === revision.current && !controller.signal.aborted) setActivity(state);
       } catch {
         // API events handle revocation. The workspace connection banner handles outages.
       } finally {
@@ -109,6 +130,7 @@ export function useLocalAccount(
     const reopen = () => invalidate("reopen");
     const expired = () => invalidate("expired");
     // Watching the lock must continue during edits, streams and pending tool approvals.
+    void observe();
     const timer = window.setInterval(observe, 2500);
     function hide(event: PageTransitionEvent) {
       if (event.persisted) document.documentElement.hidden = true;
@@ -167,6 +189,7 @@ export function useLocalAccount(
 
   const identity: LocalIdentity | undefined = account && {
     ...account, busy, change, lock: () => change({ action: "lock" }),
+    remote: {activity, report, focus: focusRemote, setFocus: setFocusRemote},
   };
   return { identity, gate, reset, restore, unlock: async (password: string) => restore(await openLocalWorkspace(password)) };
 }

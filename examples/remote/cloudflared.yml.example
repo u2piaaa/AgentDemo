@@ -1,0 +1,10 @@
+# Existing locally managed Cloudflare Tunnel only. Copy outside the repository first.
+# Replace the example tunnel ID, absolute credentials path and dedicated hostname.
+# Do not put credentials or tokens in this file. Use the visitor port from Settings.
+tunnel: 00000000-0000-4000-8000-000000000000
+credentials-file: 'C:\Users\YOUR_USER\.cloudflared\00000000-0000-4000-8000-000000000000.json'
+ingress:
+  - hostname: guest.example.org
+    path: '^/(mark\.svg|assets/[-A-Za-z0-9_.]+\.(js|css)|visit/(join|state|ask|stop|text|map|clear|leave))?$'
+    service: http://127.0.0.1:17837
+  - service: http_status:404

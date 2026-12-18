@@ -14,6 +14,7 @@ vi.mock("./api", async (importOriginal) => ({
     ]}
     : path === "preferences" ? {revision:0,traits:[],defaults:null} : []),
   getAuthStatus: vi.fn().mockResolvedValue({ required: false }),
+  openLocalWorkspace: vi.fn(), checkLocalSession: vi.fn(), manageRemoteAccess: vi.fn(),
   getCurrentUser: vi.fn().mockResolvedValue({ id: "u1", username: "fixture" }),
   getConversations: vi.fn().mockResolvedValue([
     { id: "c1", title: "First chat" }, { id: "c2", title: "Second chat" },
@@ -42,6 +43,44 @@ async function openWorkspace() {
   render(<App />);
   await screen.findByText("First saved answer");
 }
+
+it("shows a local sharing shortcut across pages and focuses the remote controls without losing a draft", async () => {
+  const off = {
+    state: "off", connector: "ready", share_id: null, mode: null, url: null, port: null, expires_at: null,
+    model_id: null, guests: 0, invite_expires_at: null, message: null,
+  } as const;
+  vi.mocked(api.getAuthStatus).mockResolvedValueOnce({required: false, local: true});
+  vi.mocked(api.openLocalWorkspace).mockResolvedValueOnce({
+    locked: false, linked: false, protected: true, lost_link: false, token: "local.test",
+    user: {id: "u1", username: "fixture"}, expires_at: "2031-01-01T10:00:00Z",
+  });
+  vi.mocked(api.checkLocalSession).mockResolvedValueOnce("starting").mockResolvedValue("active");
+  vi.mocked(api.manageRemoteAccess).mockResolvedValueOnce({
+    ...off, state: "active", share_id: "demo", mode: "quick", url: "https://demo.example.org",
+    model_id: "local", expires_at: new Date(Date.now() + 180000).toISOString(),
+  }).mockResolvedValue(off);
+  await openWorkspace();
+  const button = (name: string) => screen.getByRole("button", {name});
+  const composer = () => screen.getByRole("textbox", {name: "输入消息"}) as HTMLTextAreaElement;
+  fireEvent.change(composer(), {target: {value: "未发的草稿"}});
+  expect(button("远程连接中")).toBeTruthy();
+  await act(async () => {fireEvent.focus(window);});
+  expect(button("远程访问中")).toBeTruthy();
+  expect(api.manageRemoteAccess).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain("demo.example.org");
+  fireEvent.click(button("打开常用应用"));
+  await screen.findByRole("button", {name: "返回对话"});
+  fireEvent.click(button("远程访问中"));
+  await screen.findByRole("button", {name: "关闭远程访问"});
+  expect(document.activeElement).toBe(screen.getByRole("heading", {name: "远程访问"}));
+  fireEvent.click(button("远程访问中"));
+  expect(document.activeElement).toBe(screen.getByRole("heading", {name: "远程访问"}));
+  await act(async () => {fireEvent.click(button("关闭远程访问"));});
+  expect(api.manageRemoteAccess).toHaveBeenLastCalledWith({action: "stop", share_id: "demo"}, expect.anything());
+  expect(screen.queryByRole("button", {name: "远程访问中"})).toBeNull();
+  fireEvent.click(button("返回对话"));
+  expect(composer().value).toBe("未发的草稿");
+});
 
 describe("workspace streaming lifecycle", () => {
   it.each([

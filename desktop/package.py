@@ -30,7 +30,7 @@ SOURCE = re.compile(
     r"|backend/app/evals/scenarios\.json"
     r"|plugins/[\w-]+/(?:manifest\.json|tool\.py)"
 )
-DIST = re.compile(r"index\.html|mark\.svg|assets/[\w.-]+\.(?:js|css|woff2|svg|png)")
+DIST = re.compile(r"(?:index|guest)\.html|mark\.svg|assets/[\w.-]+\.(?:js|css|woff2|svg|png)")
 
 
 def webview_notices():
@@ -126,7 +126,8 @@ def create_payload(runtime, output):
             entries[key] = True
             archive.write(item, name)
         for required in ("backend/app/desktop_runtime.py", "backend/app/desktop_profile.py",
-                         "backend/migrations/env.py", "frontend/dist/index.html", "runtime/python/python.exe",
+                         "backend/migrations/env.py", "frontend/dist/index.html", "frontend/dist/guest.html",
+                         "runtime/python/python.exe",
                          "runtime/postgres/lib/vector.dll", "runtime/fetch/mcp_server_fetch/__main__.py"):
             if "workspace/" + required not in entries:
                 raise ValueError("Missing release input: " + required)

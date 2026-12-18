@@ -2,10 +2,8 @@
 
 import argparse
 import asyncio
-from contextlib import ExitStack, contextmanager
 from pathlib import Path
 import re
-import socket
 import sys
 
 from fastapi import FastAPI
@@ -15,9 +13,22 @@ import uvicorn
 
 from app.api.routes.health import readiness
 from app.api.routes.local_access import router as local_router
+from app.api.routes.remote_access import router as remote_router
+from app.core.loopback import listeners
+from app.remote.service import RemoteService
 from app.desktop_protocol import ROOT, identity, publish_instance, watch_parent
 from app.db.database import SessionLocal, engine
 from app.main import create_app
+
+
+class WorkspaceServer(uvicorn.Server):
+    async def shutdown(self, sockets=None):
+        # The main server can wait up to 30 seconds for active chats. Stop
+        # admitting visitors before this grace period, including pending starts.
+        remote = getattr(self.config.app.state, "remote", None)
+        if remote is not None:
+            remote.begin_shutdown()
+        await super().shutdown(sockets=sockets)
 
 
 class WorkspaceFiles(StaticFiles):
@@ -52,31 +63,9 @@ def create_local_app(dist: Path | None = None) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.get("/api/health/desktop", include_in_schema=False)(identity)
     app.include_router(local_router, prefix="/api", include_in_schema=False)
+    app.include_router(remote_router, prefix="/api", include_in_schema=False)
     app.mount("/", WorkspaceFiles(directory=root, html=True), name="workspace")
     return app
-
-
-@contextmanager
-def listeners(*ports: int):
-    """Reserve both ports before the task scheduler starts. Never stop an existing process."""
-    with ExitStack() as stack:
-        sockets = []
-        for port in dict.fromkeys(ports):
-            if not 0 <= port <= 65535:
-                raise ValueError("端口超出有效范围")
-            sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            else:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                sock.bind(("127.0.0.1", port))
-                sock.listen()
-                sock.setblocking(False)
-            except OSError as exc:
-                raise OSError(f"无法监听本机端口 {port}。请检查已运行的服务。") from exc
-            sockets.append(sock)
-        yield sockets
 
 
 async def run(
@@ -97,7 +86,7 @@ async def run(
             config = uvicorn.Config(
                 app, access_log=False, proxy_headers=False, timeout_graceful_shutdown=30
             )
-            server = uvicorn.Server(config)
+            server = WorkspaceServer(config)
             print(f"AgentDemo  http://127.0.0.1:{sockets[0].getsockname()[1]}/", flush=True)
             with publish_instance(home or ROOT, ui_port, api_port) as key:
                 app.state.desktop_key = key
@@ -108,11 +97,16 @@ async def run(
                         from app.services.local_access import LocalAccess
 
                         store = WindowsAccount((home or ROOT) / ".local" / "desktop")
-                        app.state.local_access = LocalAccess(store, ui_port)
+                        remote = RemoteService(home or ROOT, ROOT / "frontend/dist", (ui_port, api_port))
+                        app.state.remote = remote
+                        app.state.local_access = LocalAccess(store, ui_port, on_lock=remote.revoke)
                         app.state.show_model_settings = lambda: report("OPEN_MODELS")
                     watch_parent(server)
                 await server.serve(sockets=sockets)
         finally:
+            remote = getattr(app.state, "remote", None)
+            if remote is not None:
+                await remote.shutdown()
             await engine.dispose()
 
 

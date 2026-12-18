@@ -2,7 +2,7 @@
 
 把同一项目的资料与对话放在一起。隔几周再问，点开回答里的编号，就能回到当时提供给模型的原文。你可以用本机摘录核对事实，也可以选择已配置的模型进行对照。
 
-[配置自己的模型服务](../desktop/model-services.md) · [词云和知识图谱](knowledge-map.md) · [自动记忆和检索](automatic-memory.md) · [产品机制分析](research.md) · [实现与接口](architecture.md) · [实施记录](progress.md) · [验收与限制](verification.md) · [发布及恢复](../release-operations.md)
+[配置自己的模型服务](../desktop/model-services.md) · [词云和知识图谱](knowledge-map.md) · [自动记忆和检索](automatic-memory.md) · [产品机制分析](research.md) · [实现与接口](architecture.md) · [实施记录](progress.md) · [验收与限制](verification.md) · [发布及恢复](../development/release-operations.md)
 
 ## 打开工作区
 
@@ -20,7 +20,7 @@
 
 - 项目自带的本机数据库未启动时，可用 `.\Start-AgentDemo.ps1 -StartDatabase`。它只启动本工作树 `.local\postgres` 下已经初始化的数据库。系统服务、容器或其他目录的数据库请按原有方式运行。
 - 只想检查构建、端口和数据库，执行 `.\Start-AgentDemo.ps1 -Check`。两个端口需要空闲。正在运行时直接查看 [就绪状态](http://127.0.0.1:8000/api/health/ready)。
-- 停止应用按 Ctrl+C。数据库独立运行。正常使用只启动一个工作区进程。首次安装、更新代码和迁移数据库见 [README](../../README.md#local-setup)。
+- 停止应用按 Ctrl+C。数据库独立运行。正常使用只启动一个工作区进程。首次安装、更新代码和迁移数据库见 [README](../development/getting-started.md#local-setup)。
 
 ## 用一份虚构纪要走一遍
 
@@ -132,7 +132,7 @@ ZIP 和普通 JSON 的预览由本机后端解析完整文件。只导入可识�
 
 如果一份资料同时在两个空间，分两次迁入时，第二次预览会列出「可补齐的空间归属」。点开核对资料名和目标空间，再决定是否勾选。默认不勾选。只有之前迁入且来源、标签、各版标题和正文相同的资料可以这样处理。补齐后该空间也能检索到这份资料，不会创建第二份正文。已修改的资料及手动排除会保留原状。
 
-外部导入的全局特征默认关闭。原消息片段在新库中独立存在，不恢复到原对话的引用链。迁移文件不包括账户、密钥、原始文件、对话全文、任务、工具审批和向量。要做整机恢复请按[发布手册](../release-operations.md)备份数据库与本机配置。
+外部导入的全局特征默认关闭。原消息片段在新库中独立存在，不恢复到原对话的引用链。迁移文件不包括账户、密钥、原始文件、对话全文、任务、工具审批和向量。要做整机恢复请按[发布手册](../development/release-operations.md)备份数据库与本机配置。
 
 ## 常见问题
 

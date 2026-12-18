@@ -72,6 +72,10 @@ jobs:
         if: matrix.python-version == '3.12'
         timeout-minutes: 5
         run: uv run --locked --extra dev python scripts/check_workspace.py
+      - name: Exercise owner and visitor isolation with Chrome and a loopback HTTPS relay
+        if: matrix.python-version == '3.12'
+        timeout-minutes: 5
+        run: uv run --locked --extra dev python scripts/check_remote.py
       - name: Audit backend dependencies
         run: uv run --locked --extra dev pip-audit --local --skip-editable
       - name: Check isolated Fetch MCP lock
@@ -104,6 +108,9 @@ jobs:
         run: |
           node --check qa/desktop-guide.mjs
           node --check qa/reliability-report.mjs
+          node --check qa/offline.mjs
+          node --check qa/installed-remote.mjs
+          node --check qa/remote.mjs
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
 
@@ -128,6 +135,12 @@ jobs:
           $pin = Select-String -LiteralPath desktop/prepare_runtime.py -Pattern '^PYTHON = "(\d+\.\d+\.\d+)"$'
           $version = $pin.Matches[0].Groups[1].Value
           uv run --no-project --python $version python -IB desktop/check_shutdown.py
+      - name: Test the desktop visitor gateway, connector lifecycle and repository entry points
+        working-directory: backend
+        run: |
+          $pin = Select-String -LiteralPath ../desktop/prepare_runtime.py -Pattern '^PYTHON = "(\d+\.\d+\.\d+)"$'
+          $version = $pin.Matches[0].Groups[1].Value
+          uv run --locked --extra dev --python $version pytest -q tests/remote tests/test_remote_tunnel.py tests/test_remote_tunnel_download.py tests/test_repository_layout.py
       - name: Build Windows x64 client with the locked WebView2 SDK
         run: dotnet build desktop/Checks -c Release -p:RestoreLockedMode=true
       - name: Verify native startup, navigation and process ownership

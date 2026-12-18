@@ -1,0 +1,66 @@
+/* The invitation is separate from the local workspace address. */
+.remote-access { scroll-margin-top: 12px; }
+.remote-header, .remote-until, .remote-actions, .remote-invite, .remote-modes {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+}
+.settings-stack .remote-header h3 { margin: 0; }
+.remote-header .text-link { min-height: 44px; }
+.remote-state {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600;
+  margin-right: auto; padding: 3px 10px; border-radius: 8px;
+  color: var(--text-soft); background: var(--surface-muted);
+}
+.remote-state[data-active=true] { color: var(--success); background: var(--success-soft); }
+.remote-access [aria-expanded=true] svg { transform: rotate(180deg); }
+.remote-setup {
+  border: 0; padding: 12px 0 0; min-width: 0; margin: 0;
+  display: grid; grid-template-columns: minmax(0, 1fr);
+}
+.remote-modes { gap: 4px 18px; }
+.remote-modes label, .remote-consent {
+  display: inline-flex; gap: 8px; align-items: center; font-weight: 550;
+  min-height: 44px; cursor: pointer; width: fit-content;
+}
+.settings-stack .remote-access .remote-modes input[type=radio] {
+  margin: 0; padding: 0; width: 16px; height: 16px; min-height: auto; flex: none;
+}
+.remote-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 9px 0 4px; }
+.remote-fields label { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); font-weight: 550; }
+.remote-setup > .primary-action { justify-self: start; margin-top: 8px; }
+.remote-setup > small { display: block; margin: 4px 0 0; }
+.settings-stack .remote-warning, .settings-stack .remote-invalid { color: var(--danger); }
+.remote-connector, .remote-target, .remote-item {
+  padding: 12px 16px; border-radius: 10px; background: var(--surface-soft);
+  border: 1px solid var(--line); margin: 6px 0;
+}
+.remote-connector details { margin-top: 10px; }
+.remote-connector summary { color: var(--primary); min-height: 32px; line-height: 32px; }
+.remote-connector p:first-child, .remote-target p:first-child { margin-top: 0; }
+.remote-connector p:last-child, .remote-target p:last-child { margin-bottom: 0; }
+.remote-access code { font-size: 14px; overflow-wrap: anywhere; user-select: all; }
+.remote-item {
+  display: grid; align-items: center; gap: 8px 16px;
+  grid-template-columns: 5em minmax(0, 1fr) auto;
+}
+.remote-item .secondary-action { border-color: var(--line-strong); }
+.remote-until { justify-content: space-between; }
+.remote-copy-feedback { color: var(--text-soft); font-size: 13px; }
+.remote-invite { margin-top: 14px; }
+.remote-download {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px;
+  margin-top: 12px; font-variant-numeric: tabular-nums;
+}
+.remote-download > div { flex: 1 1 320px; min-width: 0; }
+.remote-download progress { display: block; width: 100%; height: 12px; margin: 5px 0 8px; }
+@media (max-width: 800px) {
+  .remote-item, .remote-fields { grid-template-columns: minmax(0, 1fr); }
+  .remote-item .secondary-action { justify-self: start; }
+  .remote-actions, .remote-invite { gap: 8px; }
+  .remote-connector summary { min-height: 44px; line-height: 44px; }
+}
+@media (max-width: 480px) {
+  .remote-header { gap: 4px 10px; }
+  .remote-target, .remote-connector, .remote-item { padding: 12px; }
+  .remote-setup > .primary-action { justify-self: stretch; }
+  .remote-actions .secondary-action { padding-inline: 9px; }
+}

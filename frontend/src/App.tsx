@@ -74,6 +74,7 @@ import { WorkspaceNav, WorkspacePage, Sheets, QuickStart } from "./features/work
 import { Mark } from "./features/workspace/Shared";
 import { LocalGate } from "./features/workspace/LocalIdentity";
 import { useLocalAccount } from "./features/workspace/useLocalAccount";
+import { RemoteShortcut } from "./features/remote/RemoteShortcut";
 import { displayLabel } from "./features/runtime/display";
 import { useModalLayer } from "./lib/useModalLayer";
 import { useMediaQuery } from "./lib/useMediaQuery";
@@ -1634,6 +1635,7 @@ export function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <RemoteShortcut/>
             <WebEntry compact chat={activeConversationId} />
             <button className="icon-button app-shortcut" title="常用应用" aria-label="打开常用应用" onClick={() => navigate("workflows")}>
               <Sparkles size={17}/>应用

@@ -22,6 +22,7 @@
 # Disposable Files
 
 - Keep disposable project downloads, intermediate Windows runtimes, temporary checks and development caches under the primary checkout's ignored `.local/cleanup/`. Run `python -B desktop/cache_paths.py` from the project root to find this worktree's directory. Use process-scoped cache and temporary-directory settings for ad hoc checks.
+- On Windows, pass `-o "cache_dir=$testCache"` directly to pytest. A path in `PYTEST_ADDOPTS` must preserve spaces and path separators. See the [PowerShell example](docs/desktop/cache.md#windows-临时测试).
 - Keep real profiles, personal data, credentials, backups, installed models, working environments, retained evidence and release packages outside this folder. Do not move shared toolchains or system-wide caches. Do not clear caches during builds or tests. See [cache maintenance](docs/desktop/cache.md).
 
 # Process And Delivery Documentation
@@ -37,6 +38,12 @@
 - Make normal fixes in the `test` worktree and follow the GitHub Actions checks above when promoting them to `run`.
 - For large refactors or handoff prompts, create or use an isolated feature branch from the latest verified baseline and do not merge into `run` until the user asks or acceptance checks pass.
 - Branch state and live serving state can diverge. When the user says a bug still exists, verify which worktree and process are actually serving ports `8000` and `5173` before assuming the code change failed.
+
+# Remote Access Checks
+
+- Keep personal API, development and database ports on loopback. Sharing is disabled on startup. Publish only the dedicated visitor listener through a confirmed tunnel, never the personal workspace.
+- Test remote changes with `backend/scripts/check_remote.py` and the [isolated installer](docs/desktop/architecture.md#验证与恢复). Exercise the visitor and owner separately, including stale tabs, rotation, expiry, locking and shutdown. Use synthetic data and loopback relays for routine tests. Obtain explicit approval for any live Internet tunnel and close it after testing.
+- For repository moves, check `python -B scripts/check_docs.py`, the example configuration and compatibility entry points. A clean source checkout should not need personal service credentials.
 
 # Architecture Notes
 

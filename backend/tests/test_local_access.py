@@ -12,11 +12,14 @@ from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api.routes.local_access import router
+from app.api.routes.remote_access import router as remote_router
 from app.core.config import get_settings
+from app.core.loopback import listeners
 from app.core.security import hash_password
 from app.db.database import get_session
 from app.main import create_app
 from app.models.user import AuthRateLimit, User
+from app.remote.service import RemoteService
 from app.services.local_access import LocalAccess, PersonalProfile
 
 ORIGIN = "http://127.0.0.1:5173"
@@ -55,6 +58,7 @@ async def desktop(monkeypatch):
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     app = create_app()
     app.include_router(router, prefix="/api")
+    app.include_router(remote_router, prefix="/api")
     store = Store()
     app.state.local_access = LocalAccess(store, 5173)
     settings = get_settings()
@@ -278,3 +282,114 @@ async def test_only_local_owner_can_signal_native_settings_without_any_configura
     response = await client.post(path, json={}, headers=local)
     assert response.status_code == 204 and not response.content
     assert calls == [True] and store.payload == old
+
+
+async def test_remote_controls_follow_workspace_lock_not_page_lifetime(desktop, tmp_path):
+    client, app, store, account, _ = desktop
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "guest.js").write_text("export default 1")
+    (tmp_path / "guest.html").write_text('<script src="/assets/guest.js"></script>')
+    service = app.state.remote = RemoteService(tmp_path, tmp_path, (5173, 8000))
+    app.state.local_access.on_lock = service.revoke
+    regular = await client.post("/api/auth/register", json=account)
+    a = await client.post(LOCAL + "open", json={})
+    b = await client.post(LOCAL + "open", json={})
+
+    async def activity(user):
+        response = await client.get(LOCAL + "current", headers=authorization(user))
+        assert response.status_code == 204
+        return response.headers["X-AgentDemo-Remote"]
+
+    async def command(action, user=a, **data):
+        return await client.post(LOCAL + "remote/" + action, json=data, headers=authorization(user))
+
+    async def start(user):
+        with listeners(0) as sockets:
+            port = sockets[0].getsockname()[1]
+        result = await command("start", user, mode="custom", origin="https://visit.example.test",
+                               port=port, confirmed=True)
+        assert result.status_code == 200 and result.json()["code"]
+        async with asyncio.timeout(4):
+            while service.state == "starting":
+                await asyncio.sleep(0.02)
+        assert await activity(user) == "active"
+        return service.visit
+
+    try:
+        assert await activity(a) == "off"
+        assert (await command("status", regular)).status_code == 403
+        store.same_user = False
+        assert (await command("status")).status_code in {401, 403}
+        store.same_user = True
+        assert (await command("start", mode="quick", confirmed=1)).status_code == 422
+        assert (await command("install", confirmed=False)).status_code == 422
+        assert (await command("status", cookie="ignored")).status_code == 422
+        assert (await command("status?origin=unused")).status_code == 400
+        visit = await start(a)
+        assert "code" not in (await command("status", b)).json()
+        # Every local tab posts /logout on pagehide, including a simple refresh.
+        assert (await client.post("/api/auth/logout", headers=authorization(a))).status_code == 204
+        assert visit.active and await activity(b) == "active"
+        changed = await client.post(LOCAL + "password", headers=authorization(b),
+                                    json={"new_password": SECRET})
+        assert changed.status_code == 200 and not visit.active
+        async with asyncio.timeout(5):
+            while service.visit:
+                await asyncio.sleep(0.02)
+        assert await activity(changed) == "off"
+        visit = await start(changed)
+        assert (await client.post("/api/auth/logout-all", headers=authorization(regular))).status_code == 204
+        assert visit.active
+        assert (await client.post("/api/auth/logout-all", headers=authorization(changed))).status_code == 204
+        assert not visit.active
+        assert (await client.get(LOCAL + "current", headers=authorization(changed))).status_code == 401
+    finally:
+        await service.shutdown()
+
+
+async def test_revoke_all_during_start_cannot_leave_an_unattended_visitor_port(
+    desktop, tmp_path, monkeypatch,
+):
+    client, app, _, _, _ = desktop
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "guest.js").write_text("export default 1")
+    (tmp_path / "guest.html").write_text('<script src="/assets/guest.js"></script>')
+    service = app.state.remote = RemoteService(tmp_path, tmp_path, (5173, 8000))
+    app.state.local_access.on_lock = service.revoke
+    host = await client.post(LOCAL + "open", json={})
+    other = await client.post(LOCAL + "open", json={})
+    started, release, queued = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    class ObservedLock(asyncio.Lock):
+        async def acquire(self):
+            if self.locked():
+                queued.set()
+            return await super().acquire()
+
+    app.state.local_access.mutex = ObservedLock()
+
+    async def verify(*args):
+        started.set()
+        await release.wait()
+        return "missing"
+
+    monkeypatch.setattr("app.remote.service.connector_status", verify)
+    with listeners(0) as sockets:
+        port = sockets[0].getsockname()[1]
+    job = asyncio.create_task(client.post(LOCAL + "remote/start", headers=authorization(host), json={
+        "mode": "custom", "confirmed": True, "port": port, "origin": "https://visit.example.test",
+    }))
+    try:
+        await asyncio.wait_for(started.wait(), 4)
+        revoked = asyncio.create_task(client.post("/api/auth/logout-all", headers=authorization(other)))
+        # Stop the connector until the real logout request is queued for the local mutex.
+        await asyncio.wait_for(queued.wait(), 4)
+        release.set()
+        assert (await revoked).status_code == 204
+        assert (await job).status_code == 200
+        assert not service.visit or not service.visit.active
+        assert not app.state.local_access.accepts(host.json()["token"])
+    finally:
+        release.set()
+        await asyncio.gather(job, return_exceptions=True)
+        await service.shutdown()

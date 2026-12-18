@@ -126,7 +126,7 @@ A、B、C 三次均独立建库。C 在 Windows 上使用 Python 3.14.11、与�
 
 在单独的回环端口运行 [llama.cpp b13304](https://github.com/ggml-org/llama.cpp/releases/tag/b13304) CPU 版和 [Qwen3-1.7B Q8_0](https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/tree/90862c4b9d2787eaed51d12237eafdfe7c5f6077)。归档 SHA-256 为 `8faafd3b3c02daf102bfcfba21714a6299b1d71511fea34f28cf6c262e90dead`，权重为 `061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a`。两个文件都不进入 Git 和安装包。未使用个人模型密钥。
 
-运行[浏览器实测脚本](../testing-strategy.md#optional-local-model-in-the-real-browser)，临时数据库配合独立 stdio MCP 测试服务。Chrome 输入“请使用会议查询工具先查会议地点，再用查到的厅名查询参会人数。两项都查到后，用中文简短告诉我地点和人数。”真实模型选择函数，首次在 5.628 秒提出查厅名，确认后返回青云厅。第 9.200 秒刷新恢复第二步，参数使用了青云厅。再次批准后读取人数，最终回答同时包含青云厅和 16 人。首次全程 16.255 秒，包含浏览器操作、两次自动点击确认、刷新和界面检查。事件中无额外工具调用，刷新后保留两次成功记录和同一句答案。
+运行[浏览器实测脚本](../development/testing-strategy.md#optional-local-model-in-the-real-browser)，临时数据库配合独立 stdio MCP 测试服务。Chrome 输入“请使用会议查询工具先查会议地点，再用查到的厅名查询参会人数。两项都查到后，用中文简短告诉我地点和人数。”真实模型选择函数，首次在 5.628 秒提出查厅名，确认后返回青云厅。第 9.200 秒刷新恢复第二步，参数使用了青云厅。再次批准后读取人数，最终回答同时包含青云厅和 16 人。首次全程 16.255 秒，包含浏览器操作、两次自动点击确认、刷新和界面检查。事件中无额外工具调用，刷新后保留两次成功记录和同一句答案。
 
 这只证明了所测模型与这项任务的互操作性。会议数据为固定虚构值，测试工具不随安装包提供。云服务的响应质量、速度和个人账户可用性没有由这项测试覆盖。
 
@@ -142,7 +142,7 @@ A、B、C 三次均独立建库。C 在 Windows 上使用 Python 3.14.11、与�
 2. 单独启用默认排除的实时模型测试时，模型已返回文本，但旧模拟会话没有实现摘要阶段的单行读取和回滚，最终事件变为错误。把这两项操作和真实标识分配补齐，同时要求流式内容与提交保存的回答一致。使用回环 Qwen 测试后通过。生产会话不依赖这个模拟实现。
 3. Windows 首次打包复核发现内嵌浏览器沿用了旧版标识，改为读取程序集版本，浏览器测试读取前端版本。重新构建并验证安装包。使用 1.3.0 的宿主、新旧两套浏览器检查和原版加密设置写入器，验证升级后的对话、账号与服务路由。
 4. 在开发环境同时跑安装与浏览器流程时，出现过 Windows 连接重置和测试服务关闭等待超时。九组断言均完成，关闭时没有尚在运行的任务。改用打包的 CPython 3.12.16 和依赖单独重复两轮，两轮退出均无警告。保留有界停机等待。没有改写 Python 标准库或隐藏异常。Windows 的 stdio 子进程需要[支持子进程的事件循环](https://docs.python.org/3.12/library/asyncio-subprocess.html#subprocess-and-threads)。
-5. 记录 [Windows 实际安装结果](../desktop/verification.md)、[配置与恢复步骤](../desktop/architecture.md)、[后续回归方法](../testing-strategy.md#offline-delivery-report)。当前范围为本机单进程工作区。没有对公网部署、多机协同、任意中断点重放或第三方服务质量做出保证。
+5. 记录 [Windows 实际安装结果](../desktop/verification.md)、[配置与恢复步骤](../desktop/architecture.md)、[后续回归方法](../development/testing-strategy.md#offline-delivery-report)。当前范围为本机单进程工作区。没有对公网部署、多机协同、任意中断点重放或第三方服务质量做出保证。
 
 ### 12 月 17 日 · Linux Chrome 发现的 MCP 刷新时序问题
 
@@ -173,7 +173,7 @@ A、B、C 三次均独立建库。C 在 Windows 上使用 Python 3.14.11、与�
 
 复查时给首次展开和手动刷新分别设置一次请求等待。首次加载时核对加载文案和刷新按钮尚未出现，收到对应 GET 后确认按钮可操作。再触发刷新，确认 POST 成功，暂缓随后的 GET。在资源目录中看到引用后放行，核对返回完成后目录仍展开、引用仍可见。两次请求都按对象匹配响应，断言失败时也释放等待。保留审批编号、过期时间、参数、调用次数及最终答案检查。未增加等待上限或对失败测试自动重跑。
 
-在 Windows 上使用本地模型应答样例、真实 stdio MCP 和独立数据库。Python 3.12.8 与 3.14.11 分别连续运行两次，每轮九组 Chrome 流程均通过。复现命令见[浏览器验收](../testing-strategy.md#built-workspace-in-chrome)。
+在 Windows 上使用本地模型应答样例、真实 stdio MCP 和独立数据库。Python 3.12.8 与 3.14.11 分别连续运行两次，每轮九组 Chrome 流程均通过。复现命令见[浏览器验收](../development/testing-strategy.md#built-workspace-in-chrome)。
 
 ### 12 月 17 日 · Windows 运行环境复查
 

@@ -81,7 +81,7 @@ async def enter(
     await session.commit()
     if changed:
         device.save(profile)
-    device.remember(token)
+    device.remember(token, user.id)
     return Ready(
         user=UserRead.model_validate(user), token=token, expires_at=expires,
         protected=bool(profile.lock_hash), linked=bool(profile.linked), lost_link=lost_link,
@@ -97,7 +97,11 @@ async def current(request: Request, token: Annotated[str, Depends(require_sessio
         raise HTTPException(404)
     if not device.accepts(token):
         raise HTTPException(401, "Authentication required", headers={"X-AgentDemo-Reopen": "1"})
-    return Response(status_code=204)
+    remote = getattr(request.app.state, "remote", None)
+    sharing = "off"
+    if remote and remote.visit and remote.visit.active and remote.state in {"starting", "active"}:
+        sharing = remote.state
+    return Response(status_code=204, headers={"X-AgentDemo-Remote": sharing})
 
 
 @router.post("/open")

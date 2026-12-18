@@ -6,6 +6,12 @@ model checks for explicitly skipped opt-in tests.
 
 ## Backend Tests
 
+Default pytest runs ignore the contributor's `backend/.env` and inherited app
+settings. Use a dedicated `TEST_DATABASE_URL` for integration. Without it,
+the default app connection points to an unused loopback port. Tests with
+explicit template files and the separately selected `-m live` suite keep their
+own configuration. No live model or tunnel is part of CI.
+
 Run all backend tests from the backend directory:
 
 ```powershell
@@ -105,7 +111,7 @@ never the regular app login for this purpose. Install Chrome and Node 24.
 Browser fixtures and isolated installer profiles go under the primary
 checkout's ignored `.local/cleanup/`, segregated by worktree. From the
 repository root, run `python -B desktop/cache_paths.py` to locate the current
-worktree's directory. See [cache maintenance](desktop/cache.md) before clearing it.
+worktree's directory. See [cache maintenance](../desktop/cache.md) before clearing it.
 The test cluster, personal data, retained screenshots and release packages
 remain separate.
 
@@ -135,7 +141,7 @@ and a stdio MCP fixture keep the input/output deterministic. Chrome verifies
 the actual request sequence, cross-space exclusion, citations, comparison and
 branching, archives, JSONL review, explicitly reconnecting a shared document
 from two space exports, round-trip export, reload and mobile tool approval. See
-[workspace verification](memory-workspace/verification.md) for the additional
+[workspace verification](../memory-workspace/verification.md) for the additional
 restart, directory, transfer and local inference checks.
 
 The 2.0.1 cases delay the first history load, a conversation fork, a deletion
@@ -156,7 +162,7 @@ the directory containing the installed `model.onnx` and `tokenizer.json`.
 The application checks both hashes and runs an embedding before Chrome starts.
 The browser receives only an enabled flag. This option requires no download
 or remote API. The ordinary CI job works without these assets. See the
-[2.0.1 verification record](desktop/reliability.md) for boundaries and results.
+[2.0.1 verification record](../desktop/reliability.md) for boundaries and results.
 
 On Windows the build includes CPython 3.14.11. The build host's interpreter can
 differ. CI reads the desktop pin from `desktop/prepare_runtime.py` and runs
@@ -208,14 +214,94 @@ This case is an interoperability check. It does not measure general model qualit
 Stop the test model process when finished.
 
 To check automatic local access and window reuse on a real desktop, use the
-[interactive Windows check](desktop/architecture.md#验证双击打开和退出) after
+[interactive Windows check](../desktop/architecture.md#验证双击打开和退出) after
 the installer or upgrade test has ended. GitHub Actions checks the optional
 PowerShell and Node report scripts for syntax. The full Windows browser and
 package evidence requires the corresponding local release.
 
+## Visitor checks
+
+First run `python -B scripts/check_docs.py` at the repository root. Build
+the frontend with the locked dependencies as above. Run the following from
+`backend/` with a disposable, migrated PostgreSQL test database and the same
+Chrome setup as for the workspace check. The database account must be able to
+create a scratch database. OpenSSL is required to issue a one-day test certificate.
+
+```powershell
+uv run --locked --extra dev pytest -q tests/test_repository_layout.py tests/remote tests/test_local_access.py tests/test_remote_tunnel.py tests/test_remote_tunnel_download.py
+uv run --locked --extra dev python scripts/check_remote.py
+```
+
+On Windows, use the installer interpreter for the Chrome check. The
+3.12.8 Proactor reset described above also occurred on the HTTPS visitor
+flow. Page assertions passed, then the background-error guard correctly
+failed the run. The same scenarios completed with no loop failures on 3.14.11.
+
+```powershell
+uv run --python 3.14.11 --locked --extra dev python scripts/check_remote.py
+```
+
+Both the owner and relay preserve the active Uvicorn error handler. Constructing
+a second server with Uvicorn's default logging configuration used to remove
+the handler, leaving a possible error visible on stderr but missing from the
+test count. The regression creates both configurations and injects a failure
+at each stage. An event-loop or server error still fails the run.
+
+The default run starts a temporary HTTPS proxy, verifies the pinned local
+certificate in Chrome, uses synthetic model responses and never starts
+a public tunnel. It checks owner-only controls, refresh and closure of a second
+owner window, two separate visitors, one-use grants, custom ports, text import,
+citations, relationship follow-ups, revocation, locking and mobile layouts.
+It also holds a sign-out request in flight, checks that the document and chat
+are already hidden, returns an HTML 502 response and exercises both a successful
+retry and a separate visitor reloading the same tab after a failed sign-out.
+The browser targets `visit.example.test` on loopback. The owner identity store
+is a fixture here. The Windows installer test checks the real Windows identity,
+a dedicated visitor socket, cookie issuance and rejection of private routes
+from the installed UI on the upgrade pass.
+
+Two optional switches run the same browser flow against a trusted local Caddy
+executable and a loopback Chat Completions model. They work independently.
+The Caddy check validates the [example](../../examples/remote/Caddyfile.example),
+substitutes a local name and ports, binds only to 127.0.0.1 and disables automatic
+certificate management and the admin port. It does not change DNS or install a root
+certificate. Use a separate trusted model process as shown in the preceding section.
+
+```powershell
+uv run --locked --extra dev python scripts/check_remote.py --caddy D:\tools\caddy.exe --model-port 8091 --model-id Qwen3-1.7B
+```
+
+For the source console, build the frontend and follow the [operator instructions](../desktop/remote-access.md#从源码单独运行访客入口).
+For a manual off-machine check, first obtain approval and use only synthetic
+data on a dedicated profile. Confirm the welcome screen, spend a new code,
+check the original on another browser, close access and confirm the old URL
+no longer serves guest data. Never share a personal workspace port.
+
 ## Offline delivery report
 
-### Windows 2.0.1
+### Windows 2.1.0
+
+Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
+`AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
+Use directories with synthetic data under the [cleanup root](../desktop/cache.md).
+Keep final packages and reports in a separate ignored release directory.
+From the checked-out release commit, provide the corresponding directories
+as positional arguments. The examples below use PowerShell variables.
+
+```powershell
+node frontend/qa/desktop-guide.mjs $release $installerPictures $visitorPictures
+node frontend/qa/reliability-report.mjs $release $visitorPictures $testRun $stableRun
+```
+
+For a local preview omit both run IDs. For delivery supply both verified
+GitHub Actions run IDs in branch order. The generators check the installer
+digest and release commit, embedded images, guide navigation and the
+[release record](../desktop/remote-verification.md) in offline Chrome.
+They verify accessibility and overflow down to a width of 320 pixels.
+
+### Archived Windows 2.0.1
+
+The commands below use the [2.0.1 checkout](https://github.com/u2piaaa/AgentDemo/tree/5d4b8db8a2ae992aa961a2047cd819e7f4b14bf2).
 
 Use the verified installer and its SHA-256 sidecar in an ignored release directory.
 Keep dedicated captures for the workspace, the local model and the installer.
@@ -232,12 +318,12 @@ node frontend/qa/reliability-report.mjs .local/releases .local/evidence/workspac
 The second command accepts two further arguments, the numeric GitHub Actions
 run IDs for `test` and `run` in that order. Only include them after confirming
 that both runs passed on the release commit. The report reads the
-[versioned verification record](desktop/reliability.md) and checks the package
+[versioned verification record](../desktop/reliability.md) and checks the package
 against the installation record, sidecar and illustrated guide. It opens 13 images, follows the
 navigation and guide links and checks accessibility and overflow in offline
 Chrome at widths of 1366, 375 and 320 pixels. The guide contains ten images and
 has its own checks. Keep generated HTML, QA captures and installers out of Git.
-Use the [cleanup directory](desktop/cache.md) for throwaway runs.
+Use the [cleanup directory](../desktop/cache.md) for throwaway runs.
 
 ### Archived Windows 2.0.0
 
@@ -245,7 +331,7 @@ The original report builder below requires the exact 2.0.0 installer referenced
 by that report. Use the corresponding release checkout when regenerating its
 illustrated copy.
 
-Open the checked-in [2.0 report](AgentDemo-2.0-交付报告.html) locally to replay
+Open the checked-in [2.0 report](../AgentDemo-2.0-交付报告.html) locally to replay
 the anonymized examples. After `npm ci` in `frontend`, run the source check
 from the repository root with Chrome and Node 24.
 

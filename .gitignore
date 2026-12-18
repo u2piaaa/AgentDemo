@@ -24,3 +24,14 @@ desktop/**/obj/
 desktop/**/.vs/
 desktop/**/*.user
 desktop/**/*.suo
+
+# Private relay configuration, local certificates and optional connector binaries
+.cloudflared/
+cloudflared*.exe
+examples/remote/*.yml
+examples/remote/*.yaml
+*.pem
+*.pfx
+*.p12
+*.key
+Caddyfile

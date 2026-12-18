@@ -4,7 +4,7 @@ Use `test` for development, then merge checked commits into `run` and push both
 branches. The normal checkout serves 8000/5173; acceptance worktrees use other
 ports and a separate database. Git state and a live process are separate facts.
 
-For the Windows client, follow the [desktop release and recovery guide](desktop/architecture.md).
+For the Windows client, follow the [desktop release and recovery guide](../desktop/architecture.md).
 An installed application serves its bundled frontend and backend. Updating a Git branch alone
 does not update that copy. Exit via the tray, rebuild the setup program after verification,
 install the checked update, and verify the live executable and assets.
@@ -26,7 +26,7 @@ install the checked update, and verify the live executable and assets.
 
 ## Install and migrate
 
-Use Python 3.12 and Node 24 LTS. Run the full gate first in the test checkout
+Use Python 3.12 and Node 24 LTS (24.15.0 or later in that line). Run the full gate first in the test checkout
 with an isolated database. Do not set test database variables in the stable
 terminal. Verify the target and ensure the backup restores into a separate
 database before modifying stable data. Keep the baseline counts locally.
@@ -57,7 +57,7 @@ migrate with Alembic before opening the updated client. A client-managed
 private database can advance from `0014_episode_ranges` at startup.
 Check every prior table's count before starting the scheduler. Keep
 the dump, checksum, restore listing, original settings and verification counts
-off Git. See the [schema notes](memory-workspace/architecture.md) for revision
+off Git. See the [schema notes](../memory-workspace/architecture.md) for revision
 semantics. Existing sessions still expire under the previous policy.
 
 Keep existing model, embedding and search credentials in the ignored local
@@ -66,6 +66,9 @@ its own configuration. Do not copy a test fixture URL or mock search provider
 into the stable environment. Remote origins must be explicitly configured;
 the standard loopback CORS expression is in `backend/.env.example`.
 
+Check the [private MCP configuration](../reference/mcp-compatibility.md#client-mode)
+and the path to each local command before restarting. Existing files can stay in
+the repository root when `MCP_CONFIG_PATH=../mcp.servers.json` is set explicitly.
 Fetch MCP has its own locked environment under `mcp/fetch`. GitHub MCP uses the
 configured official binary and read-only tool selection. Its environment
 reference must resolve when the backend starts. If intentionally reusing the
@@ -91,7 +94,7 @@ the occupied port. Ctrl+C stops the app. Close active tasks first when possible.
 The local server waits up to 30 seconds for connections and in-flight requests
 before cancelling outstanding request tasks during shutdown. The database runs
 independently.
-For development only, use the [two-terminal setup](../README.md#development).
+For development only, use the [two-terminal setup](getting-started.md#development).
 
 After startup verify all of the following.
 

@@ -6,6 +6,7 @@ import { chromium } from "playwright-core";
 import app from "../package.json" with { type: "json" };
 import { AxeBuilder } from "@axe-core/playwright";
 import { draftGraph, knowledge } from "./knowledge.mjs";
+import { installedRemote } from "./installed-remote.mjs";
 
 const [origin, phase = "first"] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -176,7 +177,11 @@ async function upgrade(page) {
   await checkSession(page);
   await unlock(page, launch);
   await localAnswer(page);
+  // verify_release.py uses the new installation here even when the first phase used a previous release.
+  await installedRemote(page);
+  await localAnswer(page);
   await page.locator(".user-chip").click();
+  await page.getByRole("region", {name: "远程访问"}).getByText("已关闭", {exact: true}).waitFor();
   const locked = await view(false);
   await locked.locator("#launch").waitFor();
   const updated = launch + " changed";

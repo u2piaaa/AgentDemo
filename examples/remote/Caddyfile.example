@@ -1,0 +1,9 @@
+# Existing HTTPS reverse proxy on the same machine as AgentDemo.
+# Use a dedicated public hostname and the custom VISITOR port from Settings.
+# Never forward to 5173, 8000 or PostgreSQL. Do not cache visitor requests.
+guest.example.org {
+    reverse_proxy 127.0.0.1:17837 {
+        header_up Host guest.example.org
+        header_up X-Forwarded-Proto https
+    }
+}

@@ -23,6 +23,7 @@ import { parseComparison } from "./features/workspace/comparison";
 import type { Options, WorkspaceTrace, Answer } from "./features/workspace/types";
 
 import { displayLabel } from "./features/runtime/display";
+import { parseRemoteAccess, type RemoteActivity, type RemoteCommand } from "./features/remote/remoteAccessApi";
 
 const jsonHeaders = { "Content-Type": "application/json" };
 let authToken = readBrowserStorage("agent_auth_token");
@@ -128,10 +129,13 @@ export type LocalChange =
   | { action: "link"; username: string; password: string }
   | { action: "unlink" };
 
-async function localRequest(action: string, body: object) {
+async function localRequest(action: string, body: object, signal?: AbortSignal) {
   const response = await request("/api/auth/local/" + action, {
     method: "POST",
     mode: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+    signal,
     headers: {
       ...jsonHeaders,
       ...(action === "open" ? accessHeaders() : authHeaders()),
@@ -155,6 +159,12 @@ export async function openModelSettings(): Promise<void> {
   await localRequest("model-settings", {});
 }
 
+export async function manageRemoteAccess({action, ...body}: RemoteCommand, signal?: AbortSignal) {
+  if (!authToken.startsWith("local.")) throw new ApiError(403, "请在本机工作区中管理远程访问。");
+  const response = await localRequest("remote/" + action, body, signal);
+  return parseRemoteAccess(await response.json(), action);
+}
+
 export async function lockLocalWorkspace(): Promise<void> {
   await localRequest("lock", {});
 }
@@ -168,8 +178,13 @@ export function releaseLocalSession() {
   }).catch(() => undefined);
 }
 
-export async function checkLocalSession(signal: AbortSignal): Promise<void> {
-  await request("/api/auth/local/current", { signal, headers: authHeaders(), mode: "same-origin" });
+export async function checkLocalSession(signal: AbortSignal): Promise<RemoteActivity | undefined> {
+  const response = await request("/api/auth/local/current", {
+    signal, headers: authHeaders(), mode: "same-origin", cache: "no-store",
+  });
+  if (response.status !== 204) return;
+  const state = response.headers.get("X-AgentDemo-Remote");
+  if (state === "off" || state === "starting" || state === "active") return state;
 }
 
 export async function checkAccessToken(token = accessToken): Promise<boolean> {

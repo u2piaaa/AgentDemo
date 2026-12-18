@@ -36,6 +36,28 @@ async def test_browser_check_fails_on_a_late_loop_error_and_preserves_diagnostic
         loop.set_exception_handler(prior)
 
 
+async def test_building_owner_and_relay_preserves_server_error_detection(
+    check_background_errors, capsys, monkeypatch
+):
+    from check_workspace import browser_config
+
+    logger = logging.getLogger("uvicorn.error")
+    monkeypatch.setattr(logger, "propagate", False)
+    monkeypatch.setattr(logger, "handlers", [])
+    previous = logger.handlers.copy()
+    with pytest.raises(RuntimeError, match="2 server error"):
+        with check_background_errors():
+            browser_config(object())
+            logger.error("Synthetic owner startup error")
+            browser_config(object(), lifespan="off", ws="none")
+            logger.error("Synthetic relay shutdown error")
+    assert logger.handlers == previous
+    assert capsys.readouterr().err.splitlines() == [
+        "Synthetic owner startup error",
+        "Synthetic relay shutdown error",
+    ]
+
+
 async def test_browser_check_detects_server_shutdown_timeout_without_masking_primary_failure(check_background_errors):
     logger = logging.getLogger("uvicorn.error")
     previous = logger.handlers.copy()

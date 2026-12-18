@@ -2,6 +2,7 @@
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 from hashlib import sha256
 import secrets
 from typing import Literal, Protocol
@@ -56,11 +57,12 @@ def local_origin(request: Request, port: int) -> bool:
 
 
 class LocalAccess:
-    def __init__(self, store: AccountStore, port: int):
+    def __init__(self, store: AccountStore, port: int, *, on_lock: Callable | None = None):
+        self.on_lock = on_lock
         self.store = store
         self.port = port
         self.mutex = asyncio.Lock()
-        self._sessions: OrderedDict[str, None] = OrderedDict()
+        self._sessions: OrderedDict[str, UUID] = OrderedDict()
         self._loaded = False
 
     def check_origin(self, request: Request) -> None:
@@ -75,18 +77,26 @@ class LocalAccess:
         if not self.store.owns_connection(request.client.port, self.port):
             raise HTTPException(403, "请使用启动工作区的 Windows 用户打开客户端或网页版。")
 
-    def remember(self, token: str) -> None:
+    def remember(self, token: str, owner: UUID) -> None:
         if len(self._sessions) >= 100:  # same upper bound as auth_max_sessions
             self._sessions.popitem(last=False)
-        self._sessions[hash_session_token(token)] = None
+        self._sessions[hash_session_token(token)] = owner
 
     def accepts(self, token: str) -> bool:
         return hash_session_token(token) in self._sessions
 
     def forget(self, token: str) -> None:
+        # Each browser tab releases only its own credential on pagehide.
         self._sessions.pop(hash_session_token(token), None)
 
+    def forget_user(self, owner: UUID) -> None:
+        for key, user in tuple(self._sessions.items()):
+            if user == owner:
+                del self._sessions[key]
+
     def invalidate(self) -> tuple[str, ...]:
+        if self.on_lock:
+            self.on_lock()
         previous = tuple(self._sessions)
         self._sessions.clear()
         return previous

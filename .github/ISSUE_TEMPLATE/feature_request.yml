@@ -1,0 +1,27 @@
+name: 建议改进
+description: 说明你希望完成的操作、当前困难和可验证的改进结果。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请用虚构例子说明需求，不要附带真实资料、邀请地址、安全码或密钥。
+        如需报告安全问题，请先阅读[安全报告说明](https://github.com/u2piaaa/AgentDemo/blob/run/SECURITY.md)。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 你想完成什么
+      description: 说明使用入口、场景和当前遇到的困难。
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: 怎样确认问题已解决
+      description: 举一个能直接观察结果的操作示例。
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 现有做法或使用限制
+      description: 可选。说明目前如何处理，是否有离线、隐私、网络或设备方面的限制。
