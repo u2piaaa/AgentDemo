@@ -31,6 +31,15 @@ const file = (name, content, mimeType = "text/plain") => ({
   buffer: Buffer.from(content),
 });
 
+function watchResponse(res) {
+  if (res.status() >= 500 || res.status() === 429) {
+    // Report the failed request even if a later UI timeout prevents the final assertion.
+    const problem = "HTTP " + res.status() + " " + new URL(res.url()).pathname;
+    console.error(problem);
+    errors.push(problem);
+  }
+}
+
 async function open(mobile = false, desktopShell = false) {
   const ctx = await browser.newContext({
     locale: "zh-CN",
@@ -46,9 +55,7 @@ async function open(mobile = false, desktopShell = false) {
       errors.push("Unexpected request to " + new URL(req.url()).origin);
     }
   });
-  page.on("response", (res) => {
-    if (res.status() >= 500) errors.push("Server error " + new URL(res.url()).pathname);
-  });
+  page.on("response", watchResponse);
   const q = (sel) => page.locator(sel);
   const b = (name, root = page) => root.getByRole("button", { name, exact: typeof name === "string" });
   const scan = async (name) => {
@@ -262,10 +269,8 @@ async function desktop() {
   console.log("PASS split library transfer, explicit membership recovery, round-trip export");
 }
 
-// Hold exactly one real status GET. Triggering the action first would race the
-// request listener. Releasing the gate on failure also lets Chrome tear down.
-async function withDelayedMcpStatus(page, trigger, whilePending) {
-  const url = origin + "api/mcp/servers";
+// Hold exactly one real request, releasing the gate even if an assertion fails.
+async function withDelayedRequest(page, url, trigger, whilePending, method = "GET", statusCode = 200) {
   const gate = Promise.withResolvers();
   await page.route(url, async route => {
     await gate.promise;
@@ -274,15 +279,19 @@ async function withDelayedMcpStatus(page, trigger, whilePending) {
   let response;
   try {
     const [request] = await Promise.all([page.waitForRequest(url), trigger()]);
-    assert.equal(request.method(), "GET");
+    assert.equal(request.method(), method);
     await whilePending();
     response = page.waitForResponse(res => res.request() === request);
   } finally {
     gate.resolve();
   }
   const status = await response;
-  assert.equal(status.status(), 200);
+  assert.equal(status.status(), statusCode);
   assert.equal(await status.finished(), null);
+}
+
+function withDelayedMcpStatus(page, trigger, whilePending) {
+  return withDelayedRequest(page, origin + "api/mcp/servers", trigger, whilePending);
 }
 
 async function pairedViews() {
@@ -291,6 +300,7 @@ async function pairedViews() {
   const web = await second.newPage();
   web.setDefaultTimeout(14000);
   web.on("pageerror", (error) => errors.push(error.message));
+  web.on("response", watchResponse);
   web.on("request", (request) => {
     if (/^https?:/.test(request.url()) && !request.url().startsWith(origin)) errors.push("Off-origin request");
   });
@@ -325,17 +335,47 @@ async function pairedViews() {
   await web.locator("#chat-input").fill("网页草稿不要覆盖");
   await q(".conversation-select").nth(1).click();
   await q(".message.user").filter({ hasText: "Gate-118" }).waitFor();
-  await send("新增核对 Station-775");
+  // Deliver the real SSE response only after the other view adds an approval.
+  // Holding a single history GET would race two refreshes and background sync.
+  const stored = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const chat = origin + "api/conversations/chat/stream";
+  await page.route(chat, async route => {
+    try {
+      const response = await route.fetch({timeout: 12000, maxRedirects: 0});
+      assert.equal(response.status(), 200);
+      assert.match(await response.text(), /event: done/);
+      stored.resolve();
+      await release.promise;
+      await route.fulfill({response});
+    } catch (err) {
+      stored.reject(err);
+      errors.push("Could not deliver the held chat response");
+      await route.abort().catch(() => {});
+    }
+  }, {times: 1});
+  let approval;
+  try {
+    await Promise.all([page.waitForRequest(chat), send("新增核对 Station-775"), stored.promise]);
+    await web.bringToFront();
+    await web.locator(".message.user").filter({ hasText: "Station-775" }).waitFor();
+    assert.equal(await web.locator("#chat-input").inputValue(), "网页草稿不要覆盖");
+    await web.locator("#chat-input").fill("请读取这个链接 https://example.com/fixture");
+    await button("发送消息").click();
+    await web.locator(".confirmation-actions").first().waitFor();
+    approval = await web.locator(".tool-step.blocked").getAttribute("data-approval");
+    assert(approval, "the other window must have a durable approval");
+  } finally {
+    release.resolve();
+  }
   await q(".message.assistant > .message-actions").nth(1).waitFor();
-  await web.bringToFront();
-  await web.locator(".message.user").filter({ hasText: "Station-775" }).waitFor();
-  assert.equal(await web.locator("#chat-input").inputValue(), "网页草稿不要覆盖");
-  await web.locator("#chat-input").fill("请读取这个链接 https://example.com/fixture");
-  await button("发送消息").click();
-  await web.locator(".confirmation-actions").first().waitFor();
   await page.bringToFront();
   await b(/确认执行/).waitFor();
+  assert.equal(await b("确认执行").count(), 1);
+  assert.equal(await q(".tool-step.blocked").getAttribute("data-approval"), approval);
+  assert.match(await q(".tool-step.blocked").innerText(), /example\.com\/fixture/);
   await q("#chat-input").fill("客户端草稿");
+  await capture(page, "overlap-approval");
   await b("取消", q(".confirmation-actions")).click();
   await b(/确认执行/).waitFor({ state: "hidden" });
   await web.bringToFront();
@@ -498,6 +538,366 @@ async function webRun() {
   assert.deepEqual(readLines("web-reads.txt"), ["read"]);
   await ctx.close();
   console.log("PASS HTTP search, source grouping, approval before requests, exact URL, skip remaining and inspect citations");
+}
+
+async function unsentDrafts() {
+  const {page, ctx, q, b, send, scan} = await open();
+  await send("周会计划 A23");
+  await q(".message.assistant > .message-actions").waitFor();
+  const input = q("#chat-input");
+  const history = q(".conversation-select[title]").filter({hasText:"A23"});
+  const draft = "  新问题还没有决定\n下一行保留空格。  ";
+  const local = "这行只在本机查找";
+  const sent = [];
+  page.on("request", req => {
+    if (req.method() === "POST" && req.url().includes("/conversations/chat/")) sent.push(req.url());
+  });
+  const before = calls().length;
+  await b("新对话").click();
+  await b(/记忆范围/).click();
+  await b(/无记忆/, q("[role=dialog]")).click();
+  await b("应用范围").click();
+  await input.fill(draft);
+  await history.click();
+  await q(".message.user").waitFor();
+  assert.equal(await input.inputValue(), "");
+  const resume = b("继续草稿 1");
+  await resume.waitFor();
+  assert.doesNotMatch(await q(".unsent-drafts").innerText(), /新问题|下一行/);
+  await b(/选择模型，/).click();
+  await b(/本地摘录/, q(".floating-menu")).click();
+  await page.keyboard.press("Escape");
+  await input.fill(local);
+  await scan("Unsent draft");
+  await capture(page, "unsent-draft");
+  await resume.click();
+  await b("记忆范围，无记忆").waitFor();
+  await b("选择模型，Orchid").waitFor();
+  assert.equal(await input.inputValue(), draft);
+  await history.click();
+  await b("记忆范围，通用").waitFor();
+  await b("选择模型，本地摘录").waitFor();
+  assert.equal(await input.inputValue(), local);
+  await page.setViewportSize({width: 320, height: 640});
+  await b("打开导航").click();
+  await b("丢弃草稿 1").click();
+  await b("保留草稿 1").waitFor();
+  await scan("Draft actions at 320px");
+  await page.keyboard.press("Escape");
+  await resume.waitFor();
+  await b("丢弃草稿 1").click();
+  await b("确认丢弃草稿 1").click();
+  await q(".unsent-drafts").waitFor({state: "detached"});
+  assert(await b("新对话").evaluate(node => node === document.activeElement));
+  assert.equal(await input.inputValue(), local);
+  assert.deepEqual(sent, []);
+  assert.equal(calls().length, before);
+  await ctx.close();
+  console.log("PASS drafts kept in this window, exact text, original model and memory scope, no send on restore");
+}
+
+async function lateResponses() {
+  const {page, ctx, q, b, send} = await open();
+  await send("前期计划 B72");
+  await b("从这里续聊").waitFor();
+  const history = q(".conversation-select[title]").filter({hasText: /^前期计划 B72/});
+  await history.waitFor();
+  const before = calls().length;
+  const input = q("#chat-input");
+  const posts = [];
+  page.on("request", req => {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && /^\/api\/(?:task-schedules|conversations(?:\/chat\/stream)?)$/.test(path)) {
+      posts.push(path);
+    }
+  });
+  const first = "历史记录还没加载好时写下的草稿";
+  await withDelayedRequest(page, origin + "api/conversations", () => page.reload(), async () => {
+    await b("选择模型，Orchid").click();
+    await b(/本地摘录/, q(".floating-menu")).click();
+    await page.keyboard.press("Escape");
+    await input.fill(first);
+  });
+  await history.waitFor();
+  assert.equal(await input.inputValue(), first);
+  assert.equal(await q(".message-list .message").count(), 0);
+  await b("选择模型，本地摘录").waitFor();
+  await history.click();
+  await b("继续草稿 1").waitFor();
+  await b("从这里续聊").waitFor();
+  assert.equal(await input.inputValue(), "");
+  const second = "等副本创建时输入的内容";
+  await Promise.all([
+    page.getByText("已创建独立副本，可在最近对话中打开", {exact: true}).waitFor(),
+    withDelayedRequest(page, "**/api/workspace/history/*/continue",
+      () => b("从这里续聊").click(), () => input.fill(second), "POST", 201),
+  ]);
+  const fork = q(".conversation-select[title]").filter({hasText: /^分支 · /});
+  await fork.waitFor();
+  assert.equal(await input.inputValue(), second);
+  await capture(page, "late-branch");
+  await fork.click();
+  await b("从这里续聊").waitFor();
+  assert.equal(await input.inputValue(), "");
+  await history.click();
+  assert.equal(await input.inputValue(), second);
+  await b("添加与操作").click();
+  await b("定时执行").click();
+  await b("关闭计划设置").press("Enter");
+  await q(".schedule-composer").waitFor({state: "hidden"});
+  assert.equal(await input.inputValue(), second);
+  assert.deepEqual(posts, []);
+  await b("对话历史").click();
+  await q(".history-row").filter({hasText: /^前期计划 B72/}).click();
+  await q(".history-head h3").filter({hasText: /^前期计划 B72/}).waitFor();
+  await b("删除对话", q(".history-head")).click();
+  const third = "只保留在未被删除的副本里";
+  await withDelayedRequest(page, "**/api/conversations/*", () => b("确认删除").click(), async () => {
+    await fork.click();
+    await b("从这里续聊").waitFor();
+    await input.fill(third);
+  }, "DELETE", 204);
+  await history.waitFor({state: "detached"});
+  assert.equal(await input.inputValue(), third);
+  await b("继续草稿 1").click();
+  await b("选择模型，本地摘录").waitFor();
+  assert.equal(await input.inputValue(), first);
+  await fork.click();
+  assert.equal(await input.inputValue(), third);
+  assert.deepEqual(posts, []);
+  assert.equal(calls().length, before);
+  await ctx.close();
+  console.log("PASS late history, fork and deletion preserve drafts, keyboard dismissal creates no task");
+}
+
+async function capabilityQuestions() {
+  const {page, ctx, q, b, send} = await open();
+  const start = calls().length;
+  const searches = readLines("searched.txt");
+  const reads = readLines("web-reads.txt");
+  for (const [i, question] of ["你有没有 web_search 工具？", "你能不能搜最新新闻？"].entries()) {
+    await send(question);
+    await q(".message.assistant > .message-actions").nth(i).waitFor();
+    await b("发送消息").waitFor();
+    const reply = q(".message.assistant").nth(i);
+    assert.match(await reply.locator(".markdown-body").innerText(), /web_search/);
+    assert.match(await reply.locator(".trace-scope").innerText(), /本机直接返回/);
+    assert.equal(await b("确认执行").count(), 0);
+    assert.equal(await q(".tool-step").count(), 0);
+    assert.equal(calls().length, start);
+  }
+  await capture(page, "capability");
+  await send("Do you support dark mode?");
+  await q(".message.assistant > .message-actions").nth(2).waitFor();
+  const last = q(".message.assistant").last();
+  assert.match(await last.locator(".trace-scope").innerText(), /Orchid/);
+  assert.doesNotMatch(await last.locator(".markdown-body").innerText(), /已加载的工具/);
+  assert.equal(calls().length, start + 1);
+  assert.deepEqual(readLines("searched.txt"), searches);
+  assert.deepEqual(readLines("web-reads.txt"), reads);
+  await ctx.close();
+  console.log("PASS capability questions need no approval, model or search, unrelated questions reach the model");
+}
+
+async function correctSubject() {
+  const {page, ctx, q, b, send, scan} = await open();
+  const before = calls().length;
+  for (const name of ["青岚", "星海"]) {
+    await b("新建空间").click();
+    await b("项目", q("dialog")).click();
+    await page.getByLabel("空间名称").fill(name);
+    await page.getByLabel("自动匹配关键词").fill(name);
+    await b("创建空间", q("dialog")).click();
+    await b("在这里提问").waitFor();
+    await q("dialog").waitFor({state: "hidden"});
+  }
+  const localReply = async text => {
+    await b("新对话").click();
+    if (!await b("选择模型，本地摘录").count()) {
+      await b(/选择模型，/).click();
+      await b(/本地摘录/, q(".floating-menu")).click();
+      await page.keyboard.press("Escape");
+    }
+    await b("选择模型，本地摘录").waitFor();
+    await send(text);
+    await q(".message.assistant > .message-actions").waitFor();
+    await b("发送消息").waitFor();
+    return q(".message.assistant");
+  };
+  const saved = await localReply("青岚项目的负责人是林夏。");
+  assert.match(await saved.innerText(), /已记住/);
+  await b("长期记忆").click();
+  await b("更正", q(".memory-row").filter({hasText: "林夏"})).click();
+  await q("dialog textarea").fill("星海项目的负责人是周遥。");
+  await q("dialog").getByLabel("所属空间").selectOption({label: "星海"});
+  await b("保存更正", q("dialog")).click();
+  await q(".memory-row").filter({hasText: "周遥"}).waitFor();
+  await b("知识图谱").click();
+  await page.getByLabel("图谱空间").selectOption({label: "星海"});
+  await q('.map-dot[aria-label*="周遥"]').waitFor();
+  await q('.map-dot[aria-label*="星海"]').first().waitFor();
+  assert.equal(await q('.map-dot[aria-label*="青岚"], .map-dot[aria-label*="林夏"]').count(), 0);
+  if (process.env.AGENTDEMO_QA_ENCODER === "1") {
+    assert.doesNotMatch(await q(".map-explorer").innerText(), /语义模型不可用/);
+  }
+  await scan("Corrected graph");
+  await q(".work-toast").waitFor({state: "hidden"});
+  await capture(page, "correction-map");
+  const old = await localReply("青岚项目的负责人是谁？");
+  assert.equal(await old.locator(".citation-list details").count(), 0);
+  assert.doesNotMatch(await old.innerText(), /星海|周遥/);
+  const corrected = await localReply("星海项目的负责人是谁？");
+  assert.equal(await corrected.locator(".citation-list details").count(), 1);
+  assert.match(await corrected.locator(".markdown-body").innerText(), /周遥/);
+  assert.equal(calls().length, before);
+  await capture(page, "correction-answer");
+  await ctx.close();
+  console.log("PASS cross-project corrections move the graph and citations to the right project, locally");
+}
+
+async function ticketLookup() {
+  const { page, ctx, q, b, send, scan } = await open();
+  const count = calls().length;
+  await b("资料库").click();
+  await b("导入资料").click();
+  await q("dialog input[type=file]").first().setInputFiles([
+    file("检修日志甲.txt", "主机检修工单 TK-7810 的恢复地点是北区机房。"),
+    file("检修日志乙.txt", "主机检修工单 TK-78101 的恢复地点是南区机房。"),
+  ]);
+  await b("导入 2 份").click();
+  await b("完成", q("dialog")).click();
+  await q(".source-card").nth(1).waitFor();
+  await b("全选本页").click();
+  await b("就选中资料提问").click();
+  await b(/选择模型，/).click();
+  await b(/本地摘录/, q(".floating-menu")).click();
+  await page.keyboard.press("Escape");
+  const questions = [
+    "资料中主机检修工单 TK-7810 的恢复地点是哪儿？",
+    "资料中主机检修工单 TK-7819 的恢复地点是哪儿？",
+    "比较工单 TK-78101 和 TK-7810 的恢复地点",
+    "比较工单 TK-7810 和 TK-7819 的恢复地点"
+  ];
+  for (const [i, question] of questions.entries()) {
+    await send(question);
+    await q(".message.assistant > .message-actions").nth(i).waitFor();
+    await b("发送消息").waitFor();
+    const reply = q(".message.assistant").nth(i);
+    const body = await reply.innerText();
+    assert.equal(await reply.locator(".citation-list details").count(), [1, 0, 2, 1][i]);
+    if (i === 0) {
+      assert.match(body, /北区机房/);
+      assert.doesNotMatch(body, /南区机房|TK-78101/);
+    } else if (i === 1) {
+      assert.match(body, /没有找到/);
+      assert.doesNotMatch(body, /机房|TK-7810/);
+      await capture(page, "ticket-miss");
+    } else if (i === 2) {
+      assert.match(body, /北区机房/);
+      assert.match(body, /南区机房/);
+      assert.doesNotMatch(body, /本轮引文未覆盖/);
+    } else {
+      assert.match(body, /北区机房/);
+      assert.doesNotMatch(body, /南区机房|TK-78101/);
+      assert.match(body, /本轮引文未覆盖 TK-7819/);
+      await q(".work-toast").waitFor({state: "hidden"});
+      await capture(page, "ticket-partial");
+    }
+  }
+  // The first 900-character paragraph ends one digit before the real number.
+  await b("资料库").click();
+  await b("导入资料").click();
+  await q("dialog input[type=file]").first().setInputFiles(
+    file("跨段工单.txt", "巡".repeat(893) + "TK-78190的恢复地点在西区机房。"),
+  );
+  await b("导入 1 份").click();
+  await b("完成", q("dialog")).click();
+  const longFile = page.getByRole("checkbox", {name: /选择 跨段工单/});
+  await longFile.waitFor();
+  if (await b("取消选择").count()) await b("取消选择").click();
+  await longFile.check();
+  await b("就选中资料提问").click();
+  await b(/选择模型，/).waitFor();
+  if (!await b("选择模型，本地摘录").count()) {
+    await b(/选择模型，/).click();
+    await b(/本地摘录/, q(".floating-menu")).click();
+    await page.keyboard.press("Escape");
+  }
+  await send("查询工单 TK-7819 的恢复地点");
+  await q(".message.assistant > .message-actions").first().waitFor();
+  const miss = q(".message.assistant").first();
+  assert.match(await miss.innerText(), /没有找到/);
+  assert.doesNotMatch(await miss.innerText(), /西区|TK-78190/);
+  assert.equal(await miss.locator(".citation-list details").count(), 0);
+  await send("查询工单 TK-78190 的恢复地点");
+  await q(".message.assistant > .message-actions").nth(1).waitFor();
+  const hit = q(".message.assistant").nth(1);
+  assert.match(await hit.innerText(), /TK-78190的恢复地点在西区机房/);
+  assert.equal(await hit.locator(".citation-list details").count(), 1);
+  assert.equal(calls().length, count);
+  await ctx.close();
+  console.log("PASS local retrieval separates adjacent and split identifiers, no unrelated fallback, comparison covers both");
+}
+
+async function emptyPage() {
+  const { page, ctx, q, b, send } = await open();
+  const start = calls().length;
+  const searches = readLines("searched.txt");
+  const pending = q(".tool-step.blocked").filter({has:b("确认执行")});
+  await b("新建空间").click();
+  await b("项目", q("dialog")).click();
+  await page.getByLabel("空间名称").fill("网页核查");
+  await b("创建空间", q("dialog")).click();
+  await b("在这里提问").click();
+  await b(/画像与记忆/).click();
+  await page.getByLabel("在此空间自动保存问答").check();
+  await page.keyboard.press("Escape");
+  await send("请联网搜索星云系统空白页的最新发布说明，标明来源。");
+  await b("确认执行").click();
+  await pending.getByText(/docs\.example\.org\/Empty/).first().waitFor();
+  assert.deepEqual(readLines("empty-reads.txt"), []);
+  await b("确认执行").click();
+  await q(".message.assistant > .message-actions").waitFor();
+  await b("发送消息").waitFor();
+  await page.reload();
+  const entry = q(".web-source[data-source=W1]");
+  await q(".trace-scope").getByText("本机直接返回", {exact: true}).waitFor();
+  assert.doesNotMatch(await q(".trace-scope").innerText(), /Orchid/);
+  await entry.locator("summary").click();
+  assert.match(await entry.innerText(), /正文未取得/);
+  assert.match(await entry.innerText(), /搜索摘要/);
+  assert.doesNotMatch(await q(".message-list").innerText(), /No more content|30 天|已读正文/);
+  assert.equal(await q(".web-source").count(), 1);
+  assert.equal(await b("保存网页内容").count(), 0);
+  assert.equal(await q(".tool-step.failed").count(), 1);
+  assert.equal(await q(".tool-step.success").count(), 1);
+  assert.deepEqual(readLines("searched.txt"), [...searches, "query"]);
+  assert.deepEqual(readLines("empty-reads.txt"), ["read"]);
+  // With no readable body, report the saved snippets without another model request.
+  const answer = await q(".message.assistant .markdown-body").innerText();
+  assert.match(answer, /未能读取网页正文/);
+  assert.match(answer, /星云系统 2.0 新增离线阅读/);
+  assert.equal(calls().length, start);
+  // Auto-saving an answer with a real search snippet is separate from saving a page.
+  await b("已保存为片段").waitFor();
+  await capture(page, "empty-fetch");
+  await send("请读取并总结 https://docs.example.org/Empty");
+  await b("确认执行").waitFor();
+  assert.deepEqual(readLines("empty-reads.txt"), ["read"]);
+  await b("确认执行").click();
+  const skipped = page.getByText("未取得结果，未自动保存为片段", {exact: true});
+  await skipped.waitFor();
+  await b("发送消息").waitFor();
+  await page.reload();
+  await skipped.waitFor();
+  assert.equal(await b("已保存为片段").count(), 1);
+  assert.equal(await b("保存网页内容").count(), 0);
+  assert.equal(await q(".tool-step.failed").count(), 2);
+  assert.deepEqual(readLines("empty-reads.txt"), ["read", "read"]);
+  assert.equal(calls().length, start);
+  await capture(page, "no-result");
+  await ctx.close();
+  console.log("PASS empty Fetch remains failed after reload, only a real snippet qualifies for auto-save");
 }
 
 async function guidedRun() {
@@ -695,6 +1095,12 @@ try {
     await pairedViews();
     await mobile();
     await reviewQueue();
+    await unsentDrafts();
+    await ticketLookup();
+    await emptyPage();
+    await lateResponses();
+    await capabilityQuestions();
+    await correctSubject();
   }
   assert.deepEqual(errors, []);
 } finally {

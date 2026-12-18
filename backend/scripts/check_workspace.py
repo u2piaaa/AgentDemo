@@ -10,6 +10,7 @@ import asyncio
 from contextlib import asynccontextmanager, chdir, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import sys
@@ -26,6 +27,43 @@ import uvicorn
 BACKEND = Path(__file__).resolve().parents[1]
 WEB = BACKEND.parent / "frontend"
 CODES = ("Rain-291", "Cloud-882", "Amber-871", "Fixture-057")
+
+
+@contextmanager
+def check_background_errors():
+    """Fail the browser run if the service or an event-loop callback fails."""
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    callbacks = 0
+
+    def report(current, context):
+        nonlocal callbacks
+        callbacks += 1
+        if previous is None:
+            current.default_exception_handler(context)
+        else:
+            previous(current, context)
+
+    class ServerErrors(logging.Handler):
+        count = 0
+
+        def emit(self, record):
+            self.count += 1
+
+    logger = logging.getLogger("uvicorn.error")
+    errors = ServerErrors(logging.ERROR)
+    logger.addHandler(errors)
+    loop.set_exception_handler(report)
+    try:
+        yield
+    finally:
+        loop.set_exception_handler(previous)
+        logger.removeHandler(errors)
+        errors.close()
+    if callbacks or errors.count:
+        raise RuntimeError(
+            f"Browser service reported {callbacks} event loop error(s) and {errors.count} server error(s)"
+        )
 
 
 @asynccontextmanager
@@ -83,6 +121,8 @@ def fixture_model(root: Path):
                      "snippet": "第三方阅读器将在下一版支持新格式。"},
                     {"title": "隐藏的结果", "url": "https://blocked.example.org/other"},
                 ]
+                if "空白页" in body["query"]:
+                    rows = [{**rows[0], "url": "https://docs.example.org/Empty"}]
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -208,7 +248,15 @@ def prepare(root: Path, db_url: str, model: str) -> dict[str, str]:
     return system
 
 
-async def smoke(root: Path, browser_env: dict[str, str]):
+async def smoke(root: Path, browser_env: dict[str, str], encoder: Path | None = None):
+    if encoder:
+        # Explicit opt-in, never hand a local model path or user settings to Chrome.
+        os.environ["AGENTDEMO_LOCAL_MODEL_DIR"] = str(encoder)
+        from app.services import local_encoder
+
+        if not await local_encoder.one("本机检索验收"):
+            raise RuntimeError("Could not verify and run the requested local encoder")
+        browser_env["AGENTDEMO_QA_ENCODER"] = "1"
     from app.db.database import engine
     from app.local_server import create_local_app, listeners
 
@@ -225,7 +273,7 @@ async def smoke(root: Path, browser_env: dict[str, str]):
             timeout_graceful_shutdown=5,
         )
     )
-    with listeners(0) as sockets:
+    with check_background_errors(), listeners(0) as sockets:
         origin = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/"
         task = asyncio.create_task(server.serve(sockets=sockets))
         try:
@@ -256,13 +304,16 @@ async def smoke(root: Path, browser_env: dict[str, str]):
                 await task
             finally:
                 await engine.dispose()
+                await asyncio.sleep(0)  # Drain final transport callbacks before declaring a pass.
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model-port", type=int, help="Opt in to a loopback Chat Completions test")
     parser.add_argument("--model-id", help="Local test model name (no credentials)")
+    parser.add_argument("--encoder-dir", type=Path, help="Require the bundled, hash-checked BGE directory")
     args = parser.parse_args()
+    encoder = args.encoder_dir.resolve() if args.encoder_dir else None
     if args.model_port is not None or args.model_id is not None:
         if not (args.model_id and args.model_port and 1024 <= args.model_port <= 65535):
             parser.error("Provide a model ID and a local port from 1024 to 65535.")
@@ -287,10 +338,10 @@ async def main():
                         LLM_OPTIONS='{"temperature":0,"max_output_tokens":512}',
                         WEB_SEARCH_PROVIDER="disabled", WEB_SEARCH_BASE_URL="",
                     )
-                    await smoke(root, {**browser_env, "AGENTDEMO_QA_REAL_PLANNER": "1"})
+                    await smoke(root, {**browser_env, "AGENTDEMO_QA_REAL_PLANNER": "1"}, encoder)
                 else:
                     with fixture_model(root) as model:
-                        await smoke(root, prepare(root, db_url, model))
+                        await smoke(root, prepare(root, db_url, model), encoder)
 
 
 if __name__ == "__main__":

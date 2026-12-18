@@ -55,7 +55,25 @@ def frontend_notices():
                 yield f"licenses/frontend/{name}/{item.name}", item
 
 
+def release_sources():
+    """Keep the tracked allowlist, but reject incomplete backend builds."""
+    backend = ["backend/app", "backend/migrations"]
+    pending = subprocess.check_output(
+        ["git", "ls-files", "-z", "--others", "--exclude-standard", "--", *backend], cwd=ROOT,
+    ).decode("utf-8").split("\0")
+    if any(SOURCE.fullmatch(path) for path in pending):
+        raise ValueError(
+            "Untracked backend release source. Review git status --short --untracked-files=all "
+            "-- backend/app backend/migrations before packaging."
+        )
+    tracked = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", *backend, "plugins"], cwd=ROOT,
+    ).decode("utf-8").split("\0")
+    return [path for path in tracked if SOURCE.fullmatch(path)]
+
+
 def release_files(runtime: Path):
+    sources = release_sources()
     for path in NATIVE:
         yield path, SHELL / path
     yield from webview_notices()
@@ -64,12 +82,8 @@ def release_files(runtime: Path):
     yield "workspace/runtime/fetch_entry.py", DESKTOP / "fetch_entry.py"
     for item in files(runtime):
         yield "workspace/runtime/" + item.relative_to(runtime).as_posix(), item
-    tracked = subprocess.check_output(
-        ["git", "ls-files", "-z", "backend/app", "backend/migrations", "plugins"], cwd=ROOT
-    ).decode("utf-8").split("\0")
-    for path in tracked:
-        if SOURCE.fullmatch(path):
-            yield "workspace/" + path, ROOT / path
+    for path in sources:
+        yield "workspace/" + path, ROOT / path
     dist = ROOT / "frontend/dist"
     for item in files(dist):
         name = item.relative_to(dist).as_posix()

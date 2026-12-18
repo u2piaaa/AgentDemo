@@ -55,6 +55,11 @@ def handle(method, params):
                 log.write(args["field"] + "\n")
             return {"content": [{"type": "text", "text": result}]}
         assert params["name"] == "fetch"
+        if params["arguments"]["url"] == "https://docs.example.org/Empty":
+            with Path(sys.argv[1]).with_name("empty-reads.txt").open("a", encoding="utf-8") as log:
+                log.write("read\n")
+            empty = "Contents of https://docs.example.org/Empty:\n<error>No more content available.</error>"
+            return {"content": [{"type": "text", "text": empty}]}
         if params["arguments"]["url"] == "https://docs.example.org/Release":
             with Path(sys.argv[1]).with_name("web-reads.txt").open("a", encoding="utf-8") as log:
                 log.write("read\n")

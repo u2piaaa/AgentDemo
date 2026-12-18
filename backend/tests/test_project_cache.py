@@ -1,6 +1,8 @@
 """Development caches must be disposable independently of each installation."""
 
 import io
+import os
+import subprocess
 import sys
 from hashlib import sha256
 from http.client import IncompleteRead
@@ -90,6 +92,28 @@ def test_dont_follow_cache_links(paths, tmp_path):
     with pytest.raises(RuntimeError):
         paths.cache_dir("browser", root=tmp_path)
     assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize("untracked", ["backend/app/services/lookup.py", "backend/migrations/versions/new.py"])
+def test_packaging_rejects_untracked_backend_modules_without_scooping_up_private_files(
+    paths, tmp_path, monkeypatch, untracked
+):
+    from desktop import package
+
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setattr(package, "ROOT", tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitignore").write_text("developer_only.py\n")
+    for name in (untracked, "backend/app/developer_only.py", "backend/app/private.env", "plugins/local/tool.py"):
+        file = tmp_path / name
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_text("# fixture")
+    with pytest.raises(ValueError, match="Untracked backend release source"):
+        package.release_sources()
+    subprocess.run(["git", "add", "--", untracked], cwd=tmp_path, check=True)
+    assert package.release_sources() == [untracked]
 
 
 def test_build_inputs_control_cache_and_explicit_override_wins(build, paths, tmp_path, monkeypatch):
