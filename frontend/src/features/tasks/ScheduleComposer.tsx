@@ -82,10 +82,12 @@ export function ScheduleComposer({
       className="schedule-composer"
       disabled={isCreating}
       onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          if (!disabled) void submitSchedule();
-        }
+        // Only text/number/date inputs need to suppress the outer chat form.
+        // Let buttons, the frequency list and input methods handle their own Enter.
+        if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement) ||
+            event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        event.preventDefault();
+        if (!disabled && !isCreating) void submitSchedule();
       }}
     >
       <legend>

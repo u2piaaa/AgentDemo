@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { deleteConversation, getMessages, updateConversationTitle, workspaceApi } from "../../api";
+import { currentSessionSignal, deleteConversation, getMessages, updateConversationTitle, workspaceApi } from "../../api";
 import type { Conversation } from "../../types";
 import { useThreadWindow } from "./ThreadWindow";
 import { MessageContent } from "../chat/MessageContent";
@@ -168,15 +168,17 @@ function Thread({ row, query }: { row: HistoryRow; query: string }) {
   const [mode, setMode] = useState<"read" | "rename" | "remove">("read");
   const action = useAction();
   function update() {
+    const session = currentSessionSignal();
+    const removing = mode === "remove";
     void action.run(async () => {
-      if (mode === "remove") {
-        await deleteConversation(row.id);
-        await refreshChats(row.id);
-        if (historyFocus?.id === row.id) focusHistory(null);
+      if (removing) await deleteConversation(row.id);
+      else await updateConversationTitle(row.id, title.trim());
+      if (session.aborted) return;
+      await refreshChats(removing ? row.id : undefined);
+      if (session.aborted) return;
+      if (removing) {
+        focusHistory(current => current?.id === row.id ? null : current);
         notify("对话已删除");
-      } else {
-        await updateConversationTitle(row.id, title.trim());
-        await refreshChats();
       }
       setMode("read");
       refresh();

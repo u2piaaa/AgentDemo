@@ -171,6 +171,7 @@ export function useWorkspaceState(userId?: string) {
     presets,
     catalog,
     options: effective,
+    explicitOptions: chosen,
     preferences,
     setOptions,
     loadError,

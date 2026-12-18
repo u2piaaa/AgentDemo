@@ -1,5 +1,5 @@
 import { ToolCatalog } from "./features/runtime/ToolCatalog";
-import { FormEvent, Fragment, KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, Fragment, KeyboardEvent, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowDown,
@@ -39,6 +39,7 @@ import {
   checkAccessToken,
   clearAccessToken,
   clearAuthToken,
+  currentSessionSignal,
   createAgentTask,
   createConversation,
   createTaskSchedule,
@@ -119,6 +120,7 @@ import type {
 } from "./types";
 
 import { consumeChatLink, inClient, onDevice, WebEntry } from "./features/workspace/LocalAccess";
+import { ChatDrafts, useChatDrafts } from "./features/workspace/ChatDrafts";
 import { useWorkspaceChanges } from "./features/workspace/useWorkspaceChanges";
 import { approvalMessage, useChatWindow } from "./features/workspace/useChatWindow";
 
@@ -195,7 +197,8 @@ export function App() {
   const visiblePreview = useRef<string | null>(null);
   const threadEpoch = useRef(0);
   const attachmentRevision = useRef(0);
-  const drafts = useRef(new Map<string, string>());
+  const drafts = useChatDrafts();
+  const newChatButton = useRef<HTMLButtonElement | null>(null);
   const [feedback, setFeedback] = useState<{message: string; prompt?: string} | null>(null);
   const [isSavingTitle, setIsSavingTitle] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -232,6 +235,7 @@ export function App() {
   }
 
   function leaveThread() {
+    drafts.leave();
     threadEpoch.current++;
     streamScope.current.invalidate();
     streamStopped.current = false;
@@ -339,6 +343,13 @@ export function App() {
     };
   }, []);
 
+  // The composer is usable while the initial history request is in flight.
+  // Its reply may populate the sidebar, but must never claim a new question.
+  const composerInUse = useEffectEvent(() =>
+    !!input || !!activeConversationId || desk.explicitOptions !== null ||
+    isStreaming || isUploading || isCreatingTask || isCreatingSchedule
+  );
+
   useEffect(() => {
     if (!currentUser) {
       return;
@@ -351,9 +362,13 @@ export function App() {
     };
     const current = currentThread();
     getConversations().then((items) => {
-      if (!active || !current()) return;
-      setConversations(items);
+      if (!active) return;
       const requested = consumeChatLink();
+      if (!current() || composerInUse()) {
+        setConversations(list => list.length ? list : items);
+        return;
+      }
+      setConversations(items);
       const selected = requested ? items.find((item) => item.id === requested) : items[0];
       if (requested && !selected) desk.notify("当前工作区中找不到这段对话，请检查所用的账号。");
       setActiveConversationId(selected?.id ?? null);
@@ -590,7 +605,7 @@ export function App() {
     desk.go(page, id);
   }
 
-  function compose(options: Options, draft = input) {
+  function startDraft(options: Options, draft: string) {
     leaveThread();
     setActiveConversationId(null);
     setInput(draft);
@@ -599,14 +614,14 @@ export function App() {
     window.requestAnimationFrame(() => textareaRef.current?.focus());
   }
 
-  function rememberDraft() {
-    if (!activeConversationId) return;
-    if (input.trim()) drafts.current.set(activeConversationId, input);
-    else drafts.current.delete(activeConversationId);
+  function compose(options: Options, prompt?: string) {
+    // Changing the scope in the composer carries the question into the new
+    // scope. An independent entry point supplies a new prompt or a blank one.
+    if (prompt !== undefined) drafts.park(activeConversationId, input, desk.options);
+    startDraft(options, prompt ?? input);
   }
 
   function handleNewConversation() {
-    rememberDraft();
     const next = { ...desk.options, remember: false, semantic: false };
     if (next.scope.mode === "items" || desk.unavailable) {
       next.scope = { mode: "conversation", space_ids: [], edition: "current" };
@@ -616,21 +631,38 @@ export function App() {
 
   function handleSelectConversation(conversationId: string, selected?: Conversation, deleted = false) {
     if (conversationId !== activeConversationId) {
-      if (!deleted) rememberDraft();
+      if (!deleted) drafts.park(activeConversationId, input, desk.options);
       leaveThread();
-      setInput(drafts.current.get(conversationId) ?? "");
-      drafts.current.delete(conversationId);
+      const draft = drafts.take(conversationId);
+      setInput(draft?.text ?? "");
       const chat = selected ?? conversations.find(c => c.id === conversationId);
-      desk.setOptions(chat?.last_workspace ?? freshOptions());
+      desk.setOptions(draft?.options ?? chat?.last_workspace ?? freshOptions());
     }
     setActiveConversationId(conversationId);
     navigate("chat");
   }
 
+  // Forks and deletions can finish after navigation, edits or model changes.
+  // Compare with the latest committed view before touching the composer.
+  const session = currentSessionSignal();
+  const viewKey = useMemo(() => Symbol(), [
+    activeConversationId, desk.page, desk.sheet, desk.explicitOptions, input,
+    isStreaming, isUploading, isCreatingTask, isCreatingSchedule,
+  ]);
+  const visibleView = useRef({ viewKey, activeConversationId });
+  useLayoutEffect(() => {
+    visibleView.current = { viewKey, activeConversationId };
+  }, [viewKey, activeConversationId]);
+
   const workspace: Workspace = {
     ...desk, navigate, compose, identity, selectChat: handleSelectConversation,
     resume(conversation) {
+      if (session.aborted) return;
       setConversations(items => [conversation, ...items.filter(c => c.id !== conversation.id)]);
+      if (visibleView.current.viewKey !== viewKey) {
+        desk.notify("已创建独立副本，可在最近对话中打开");
+        return;
+      }
       handleSelectConversation(conversation.id, conversation);
       desk.notify("已打开独立对话，原记录保留");
     },
@@ -639,17 +671,25 @@ export function App() {
       setDocuments(items => items.filter(item => item.id !== id));
     },
     async refreshChats(deleted) {
+      // History may have unmounted while DELETE was in flight. Remove only
+      // that ID, and leave a reopened chat's newer edits in a fresh composer.
+      if (deleted) {
+        drafts.forget(deleted);
+        setConversations(items => items.filter(item => item.id !== deleted));
+        if (visibleView.current.activeConversationId === deleted) {
+          leaveThread();
+          setActiveConversationId(null);
+          if (visibleView.current.viewKey === viewKey) {
+            setInput("");
+            desk.setOptions(null);
+          }
+        }
+        return;
+      }
       const current = currentThread();
       const chats = await getConversations();
       if (!current()) return;
       setConversations(chats);
-      if (deleted) drafts.current.delete(deleted);
-      if (deleted && deleted === activeConversationId) {
-        leaveThread();
-        setActiveConversationId(null);
-        setInput("");
-        desk.setOptions(null);
-      }
     },
     usePreset(preset) {
       if (preset.kind === "persona") {
@@ -731,7 +771,7 @@ export function App() {
     setAuthPassword("");
     setAuthError("");
     setConversationToDelete(null);
-    drafts.current.clear();
+    drafts.clear();
     setIsDeleting(false);
     setDeleteError("");
     leaveThread();
@@ -758,13 +798,13 @@ export function App() {
       await deleteConversation(deletedId);
       if (!current()) return;
       setConversationToDelete(null);
-      drafts.current.delete(deletedId);
+      drafts.forget(deletedId);
       setConversations((items) => items.filter((item) => item.id !== deletedId));
       if (activeConversationId === deletedId) {
         const next = conversations.find((item) => item.id !== deletedId);
         setIsDeleting(false);
         if (next) handleSelectConversation(next.id, next, true);
-        else compose(desk.preferences.defaults ?? freshOptions(), "");
+        else startDraft(desk.preferences.defaults ?? freshOptions(), "");
       }
       desk.refresh();
     } catch (error) {
@@ -1173,9 +1213,16 @@ export function App() {
         }
         const loadedMessages = await getChatWindow(conversationId);
         if (!streamScope.current.isCurrent(version)) return;
-        const persistedAssistant = [...loadedMessages.items].reverse().find((message) => message.role === "assistant");
+        // Another window may have appended an approval since this turn ended.
+        // Older messages without a trace ID keep their own persisted history.
+        const traceId = event.data.trace_id;
+        const persistedAssistant = traceId && loadedMessages.items.find(message =>
+          message.role === "assistant" && (message.metadata ?? message.metadata_)?.trace_id === traceId
+        );
         if (persistedAssistant) {
-          const finalTrace = hasVisibleTraceSteps(liveTrace) ? liveTrace : traceFromDoneEvent(event.data);
+          const persisted = traceFromMessage(persistedAssistant);
+          const finalTrace = persisted ? { ...persisted, statuses: liveTrace.statuses }
+            : hasVisibleTraceSteps(liveTrace) ? liveTrace : durableTrace;
           executionTraceRef.current = {
             ...executionTraceRef.current,
             [persistedAssistant.id]: finalTrace
@@ -1458,10 +1505,21 @@ export function App() {
             <X size={18} aria-hidden="true" />
           </button>
         </div>
-        <button className="primary-action new-chat-action" onClick={handleNewConversation}>
+        <button ref={newChatButton} className="primary-action new-chat-action" onClick={handleNewConversation}>
           <MessageSquarePlus size={18} aria-hidden="true" />新对话
         </button>
         <div className="sidebar-body">
+          <ChatDrafts items={drafts.fresh}
+            discard={number => {
+              drafts.discard(number);
+              newChatButton.current?.focus();
+            }}
+            resume={draft => {
+              compose(draft.options, draft.text);
+              drafts.edit(draft.number);
+              desk.notify("已恢复草稿，尚未发送");
+            }}
+          />
           <WorkspaceNav/>
           <div className="sidebar-section-heading">
             <span>最近对话</span>

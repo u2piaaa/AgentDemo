@@ -323,7 +323,7 @@ export function Library({
           <button
             className="text-link"
             disabled={action.busy || selected.length > 8}
-            onClick={() => compose(selectionOptions(options, selected))}
+            onClick={() => compose(selectionOptions(options, selected), "")}
           >
             <MessageSquarePlus size={16} /> {selected.length > 8 ? "提问最多选 8 份" : "就选中资料提问"}
           </button>

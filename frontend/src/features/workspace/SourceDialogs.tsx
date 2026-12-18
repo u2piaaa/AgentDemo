@@ -696,6 +696,7 @@ function SourceEditor({
                 onClick={() =>
                   compose(
                     selectionOptions(options, [item.id], version === item.version ? "current" : "first"),
+                    "",
                   )
                 }
               >
