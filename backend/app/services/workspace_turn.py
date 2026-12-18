@@ -23,6 +23,8 @@ from app.models import (
     WorkspacePreset,
 )
 from app.services import local_encoder, memory_facts, memory_query
+from app.services.earlier_messages import CODE_REQUEST, LOCAL_EXCERPT, history_window
+from app.services.identifier_matching import evidence_identifiers, identifier_offset, identifiers
 from app.services.rag import RagService
 from app.services.web_search import get_search_provider
 from app.services.library import owned, require_spaces, selected_items
@@ -199,6 +201,19 @@ def model_catalog(settings: Settings) -> dict:
     }
 
 
+def _coverage_notice(codes: tuple[str, ...], citations: list[dict], excerpt: str = "") -> str:
+    """Count only the titles and excerpts that survived the current turn's limits."""
+    if len(codes) < 2:
+        return ""
+    missing = set(codes)
+    for item in citations:
+        missing -= evidence_identifiers(item["title"], item["content"])
+    if excerpt:
+        missing -= evidence_identifiers("", excerpt)
+    labels = "、".join(code.upper() for code in codes if code in missing)
+    return f"\n\n本轮引文未覆盖 {labels}。" if labels else ""
+
+
 @dataclass
 class WorkspaceTurn:
     options: WorkspaceOptions
@@ -225,33 +240,37 @@ class WorkspaceTurn:
             return self.options.tools_enabled
         return all(m["provider"] != "loopback" for m in self.snapshot["models"])
 
-    def local_answer(self, query: str, citations: list[dict], history: list[dict]) -> str:
+    def local_answer(
+        self, query: str, citations: list[dict], history: list[dict], *, earlier: str = "",
+    ) -> str:
         if self.stateless:
             return "无记忆模式没有读取资料或历史。本地摘录仅查找原文，生成回答请选用对话模型。"
-        if citations:
+        codes = identifiers(query)
+        if citations or earlier:
             blocks = [
-                f"**[{i}] {c['title']}**"
+                f"**[{c.get('source_number', i)}] {c['title']}**"
                 + (f" · {c['metadata']['recorded_at'][:10]}\n\n" if (c.get("metadata") or {}).get("memory_id")
                    else f" · 第 {c['chunk_index'] + 1} 段\n\n")
                 + "\n".join("> " + line for line in c["content"].splitlines())
                 for i, c in enumerate(citations, 1)
             ]
-            return "\n\n".join(blocks)
+            if earlier:
+                quoted = "\n".join("> " + line for line in earlier.splitlines())
+                blocks.append("匹配到本对话的较早原文。\n\n" + quoted)
+            return "\n\n".join(blocks) + _coverage_notice(codes, citations, earlier)
         # A miss must not echo an arbitrary prior answer or recursively quote previous misses.
         terms = set(RagService._keyword_terms(query)) - {"这个", "项目", "记录", "哪个", "的是"}
         if self.snapshot.get("auto_memory") and memory_query.timeline(query) != "current":
-            return "在当前范围内没有找到对应的历史版本。可以在长期记忆中查看变更。"
+            return "在当前范围内没有找到对应的历史版本。可以在长期记忆中查看变更。" + _coverage_notice(codes, citations)
         names = memory_query.project_names(query)
         person = memory_query.actor(query)
         keys = memory_query.intents(query)
-        best, score = None, 0
+        best, excerpt, score = None, "", 0
         for message in reversed(history):
             text = message["content"]
             if text.strip().casefold() == query.strip().casefold():
                 continue
-            if message["role"] == "assistant" and text.startswith(
-                ("**[", "在当前范围内没有找到", "匹配到本对话中的")
-            ):
+            if message["role"] == "assistant" and re.match(LOCAL_EXCERPT, text):
                 continue
             if person and person not in text:
                 continue
@@ -259,21 +278,26 @@ class WorkspaceTurn:
                 continue
             if (person or names) and not memory_query.attribute_matches(keys, text):
                 continue
-            if message["role"] == "user" and text.endswith(("？", "?")):
+            if message["role"] == "user" and (
+                text.endswith(("？", "?")) or (codes and re.search(CODE_REQUEST, text))
+            ):
+                continue
+            offset = identifier_offset(text, codes) if codes else None
+            if codes and offset is None:
                 continue
             lowered = text.casefold()
             matched = [term for term in terms if term in lowered]
             rank = sum(map(len, matched))
             if rank > score:
-                index = lowered.index(max(matched, key=len))
-                start = max(0, index - 400)
-                excerpt = text[start : start + 1200]
+                index = offset if offset is not None else lowered.index(max(matched, key=len))
+                excerpt = history_window(text, index, codes, before=400)
                 role = "提问" if message["role"] == "user" else "回答"
                 best = f"匹配到本对话中的{role}原文。\n\n" + "\n".join(
                     "> " + line for line in excerpt.splitlines()
                 )
                 score = rank
-        return best or "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料范围。"
+        answer = best or "在当前范围内没有找到匹配的原文。可以换个关键词，或检查资料范围。"
+        return answer + _coverage_notice(codes, citations, excerpt)
 
     async def compare(
         self, prompt, context, history, sanitize, report=None, deadline: float | None = None

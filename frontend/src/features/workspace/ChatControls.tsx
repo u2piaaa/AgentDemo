@@ -667,7 +667,7 @@ export function ChatControls({
                 </label>
               )}
               {canRemember && (
-                <p className="control-hint">问题和主回答会成为可检索的记忆片段。删除源对话会一并删除。</p>
+                <p className="control-hint">问题和主回答会成为可检索的记忆片段。没有结果的工具提示仅留在对话中。删除源对话会一并删除片段。</p>
               )}
               <label className="check-option">
                 <input
@@ -1001,21 +1001,32 @@ export function AnswerBody({
           <span title={trace.items?.map((item) => `${item.title} v${item.version}`).join("、")}>
             {spaceLabel(trace.options.scope, trace.spaces)}
           </span>
-          {trace.items && new Set(citations.map((c) => c.metadata?.item_id)).size < trace.items.length && (
+          {trace.answer_origin !== "runtime" && trace.items &&
+            new Set(citations.map((c) => c.metadata?.item_id)).size < trace.items.length && (
             <span>本轮引用未覆盖所有选定资料</span>
           )}
-          {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
-          {!!trace.summary_count && <span>会话摘要 {trace.summary_count} 条</span>}
-          {trace.earlier_limited && <span>未能带入早期原文</span>}
+          {trace.answer_origin !== "runtime" && (
+            <>
+              {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
+              {!!trace.summary_count && <span>会话摘要 {trace.summary_count} 条</span>}
+              {trace.earlier_limited && <span>未能带入早期原文</span>}
+              {trace.persona && <span>{trace.persona}</span>}
+            </>
+          )}
           {trace.options.tools_enabled === false && trace.options.scope.mode !== "none" && (
             <span>工具关闭</span>
           )}
-          {trace.persona && <span>{trace.persona}</span>}
-          <span>
-            {trace.auto_choice && "自动选择 · "}
-            {trace.models.map((m) => m.name).join(" / ")}
-            {trace.auto_choice && "（" + trace.auto_choice.reason + "）"}
-          </span>
+          {trace.answer_origin === "runtime" ? (
+            <span title="本条回答由程序直接返回。搜索和工具调用可在执行过程中核对。">
+              本机直接返回
+            </span>
+          ) : (
+            <span>
+              {trace.auto_choice && "自动选择 · "}
+              {trace.models.map((m) => m.name).join(" / ")}
+              {trace.auto_choice && "（" + trace.auto_choice.reason + "）"}
+            </span>
+          )}
           {trace.episode_id && (
             <button
               type="button"
@@ -1025,6 +1036,7 @@ export function AnswerBody({
               已保存为片段
             </button>
           )}
+          {trace.capture_skipped === "no_result" && <span>未取得结果，未自动保存为片段</span>}
           {trace.capture_failed && <span className="inline-error">片段未能自动保存</span>}
           {trace.memory_failed && <span className="inline-error">本轮未能保存长期记忆</span>}
           {trace.memory_saved && trace.memory_saved.length > 0 && (
@@ -1039,7 +1051,7 @@ export function AnswerBody({
           {trace.memory_saved?.length === 0 && <span>没有新增记忆</span>}
         </div>
       )}
-      {conversation && !!trace?.earlier_ids?.length && (
+      {conversation && trace?.answer_origin !== "runtime" && !!trace?.earlier_ids?.length && (
         <button
           className="text-link earlier-source"
           type="button"

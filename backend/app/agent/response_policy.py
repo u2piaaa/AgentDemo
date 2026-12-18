@@ -2,6 +2,7 @@ import json
 import re
 
 from app.agent.constants import MCP_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME
+from app.agent.search_intent import asks_search_capability
 from app.schemas import AgentExecutionState
 from app.services.web_search import get_search_provider, search_rows
 
@@ -156,14 +157,21 @@ class AgentResponsePolicy:
         return text if len(text) <= limit else f"{text[:limit]}…"
 
     def _tool_availability_answer(self, message: str) -> str | None:
+        search = asks_search_capability(message)
+        if (self.turn and not self.turn.tools) or self.max_tool_rounds == 0:
+            return "本轮未启用工具，无法进行联网搜索。" if search else None
         lowered = message.lower()
-        if not self._requests_tool_inventory(lowered):
+        if not search and not self._requests_tool_inventory(lowered):
             return None
         tools = self._available_tools()
-        if not tools:
-            return "当前没有已加载的运行时工具。"
-
-        tool = next((tool for tool in tools if self._tool_matches_message(tool, lowered)), None)
+        if search:
+            tool = next((tool for tool in tools if tool.manifest.name == WEB_SEARCH_TOOL_NAME), None)
+            if not tool:
+                return "当前未加载 `web_search` 工具，本次未发起联网请求。"
+        else:
+            if not tools:
+                return "当前没有已加载的运行时工具。"
+            tool = next((tool for tool in tools if self._tool_matches_message(tool, lowered)), None)
         if tool:
             answer = f"有，我已经加载了 `{tool.manifest.name}` 工具。用途：{tool.manifest.description}"
             if tool.manifest.name == WEB_SEARCH_TOOL_NAME:
@@ -184,9 +192,6 @@ class AgentResponsePolicy:
         if not state.tool_calls:
             return None
         latest = state.tool_calls[-1]
-        search_fallback = self._search_results_fallback_answer(state)
-        if search_fallback is not None:
-            return search_fallback
         result = latest.get("result")
         if not isinstance(result, dict):
             return None
@@ -306,14 +311,23 @@ class AgentResponsePolicy:
             r"\b(?:available|installed|loaded)\s+(?:runtime\s+)?tools?\b",
             r"\b(?:do|does)\s+(?:you|agentdemo|the\s+runtime|this\s+agent)"
             r".{0,40}\b(?:have|support)\b.{0,40}\btools?\b",
-            r"\bdo\s+you\s+(?:have|support)\s+[\w.:-]+\b",
-            r"\b(?:is|are)\s+[\w.:-]+\s+(?:tool\s+)?"
-            r"(?:available|installed|loaded)\b",
+            r"\b(?:is|are)\s+[\w.:-]+\s+tools?\s+(?:available|installed|loaded)\b",
         )
         if any(re.search(pattern, lowered_message) for pattern in english_patterns):
             return True
         if "工具" not in lowered_message:
-            return False
+            # Only treat a bare name as a tool when the registry knows it.
+            match = re.fullmatch(
+                r"(?:do you (?:have|support) ([\w.:-]+)|is ([\w.:-]+) (?:available|installed|loaded))[?!.]*",
+                lowered_message.strip(),
+            )
+            if not match:
+                return False
+            name = (match[1] or match[2]).rstrip(".")
+            return bool(name) and any(
+                name in {tool.manifest.name.lower(), (tool.provider_tool_id or "").lower()}
+                for tool in self._available_tools()
+            )
         chinese_patterns = (
             r"(?:有哪些|有什么|哪些|列出|列一下|展示|显示|查看|检查).{0,30}工具",
             r"工具.{0,12}(?:有哪些|有什么|哪些|列表|清单|是否可用|能否使用)",

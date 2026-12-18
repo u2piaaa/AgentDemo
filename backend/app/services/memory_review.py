@@ -1,5 +1,7 @@
 """Owner-only projection, corrections, forgetting, and opt-in historical review."""
 
+from dataclasses import replace
+import re
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -9,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import Conversation, MemoryFact as Fact, Message, MemorySpace
 from app.services import local_encoder
 from app.services.library import owned, require_spaces
-from app.services.memory_extract import Candidate, LABELS, digest, extract, sensitive
+from app.services.memory_extract import Candidate, LABELS, digest, extract, project_name, sensitive
 from app.services.memory_facts import Classifier, enabled, newer_than, permitted, persist, proposals
 from app.workspace_schemas import MemoryScope
 
@@ -82,6 +84,34 @@ async def checked(db: AsyncSession, user_id: UUID, fact_id: UUID, revision: int)
     return fact
 
 
+def _parsed(content: str, category: str) -> Candidate | None:
+    # Candidate.content prefixes an inherited subject on a separate clause.
+    prefix = re.fullmatch(r"([\w·-]{1,32}) · (.+)", content)
+    items = [i for i in extract(prefix[2] if prefix else content) if i.category == category]
+    if len(items) != 1:
+        return None
+    item = items[0]
+    if prefix and not item.subject:
+        return replace(item, subject=project_name(prefix[1]) or prefix[1])
+    return item
+
+
+def _correction(fact: Fact, source: str, content: str) -> Candidate:
+    edited = _parsed(content, fact.category)
+    if edited and edited.subject:
+        return edited
+    # A shortened edit, e.g. just a person's name, keeps the latest subject
+    # and role. The source quote stays immutable, even across repeated moves.
+    previous = _parsed(fact.content, fact.category) or next(
+        (i for i in extract(source) if i.quote == fact.quote and i.category == fact.category),
+        None,
+    )
+    topic = (edited.topic if edited else "") or (previous.topic if previous else "")
+    return Candidate(
+        fact.category, fact.subject, fact.quote, edited.value if edited else content, topic
+    )
+
+
 async def correct(db: AsyncSession, user_id: UUID, fact_id: UUID, update):
     fact = await checked(db, user_id, fact_id, update.revision)
     if fact.retired_at:
@@ -89,30 +119,30 @@ async def correct(db: AsyncSession, user_id: UUID, fact_id: UUID, update):
     if sensitive(update.content):
         raise HTTPException(422, "请不要在记忆里保存敏感信息或系统指令")
     source = await db.get(Message, fact.message_id)
-    candidate = next((i for i in extract(source.content) if i.quote == fact.quote), None)
-    if not candidate:
-        candidate = Candidate(fact.category, fact.subject, fact.quote, fact.quote)
-    if "space_id" in update.model_fields_set and fact.space_id != update.space_id:
-        space = await owned(db, MemorySpace, user_id, update.space_id) if update.space_id else None
-        slot = candidate.slot(space_name=space.name if space else "")
-        conflict = await db.scalar(
-            select(Fact.id).where(
-                Fact.user_id == user_id,
-                Fact.space_id == update.space_id,
-                Fact.slot == slot,
-                Fact.retired_at.is_(None),
-            )
+    candidate = _correction(fact, source.content, update.content)
+    space_id = update.space_id if "space_id" in update.model_fields_set else fact.space_id
+    space = await owned(db, MemorySpace, user_id, space_id) if space_id else None
+    slot = candidate.slot(space_name=space.name if space else "")
+    fingerprint = digest(slot, candidate.value)
+    # Match both uniqueness constraints before changing a fact or embedding.
+    conflict = await db.scalar(
+        select(Fact.id).where(
+            Fact.user_id == user_id,
+            Fact.id != fact.id,
+            or_(
+                (Fact.space_id == space_id) & (Fact.slot == slot) & Fact.retired_at.is_(None),
+                (Fact.message_id == fact.message_id) & (Fact.fingerprint == fingerprint),
+            ),
         )
-        if conflict:
-            raise HTTPException(409, "目标空间已有同一事项，请先核对已有记忆")
-        fact.space_id, fact.slot, fact.assignment = update.space_id, slot, "manual"
+    )
+    if conflict:
+        raise HTTPException(409, "目标空间或原消息已有同一事项，请先核对已有记忆")
+    if fact.space_id != space_id:
+        fact.space_id, fact.assignment = space_id, "manual"
     if fact.content != update.content:
         fact.embedding = await local_encoder.one(update.content)
         fact.content = update.content
-    value = next(
-        (p.value for p in extract(fact.content) if p.category == fact.category), fact.content
-    )
-    fact.fingerprint = digest(fact.slot, value)
+    fact.subject, fact.slot, fact.fingerprint = candidate.subject, slot, fingerprint
     fact.revision += 1
     await db.flush()
     return view(fact, source.conversation_id)

@@ -439,12 +439,10 @@ class AgentRuntime(AgentResponsePolicy):
                     answer = "从这次说明中识别到以下信息。\n\n" + "\n".join(
                         f"- {candidate.content}" for candidate in self._candidates
                     )
+                elif earlier:
+                    answer = self.turn.local_answer(state.message, kept, history, earlier=earlier.text)
                 else:
                     answer = self.turn.local_answer(state.message, kept, history)
-                if earlier:
-                    quoted = "\n".join("> " + line for line in earlier.text.splitlines())
-                    prior = "匹配到本对话的较早原文。\n\n" + quoted
-                    answer = answer + "\n\n" + prior if kept else prior
                 state.final_answer = self._sanitize_model_answer(answer, state)
                 yield state.final_answer
                 return
@@ -569,6 +567,7 @@ class AgentRuntime(AgentResponsePolicy):
     async def _save_assistant_message(self, state: AgentExecutionState, route) -> None:
         if state.conversation_id is None:
             raise RuntimeError("Cannot save assistant message without a conversation")
+        remember = self.turn and self.turn.options.remember and not self.turn.snapshot.get("capture_skipped")
         await self._save_message(
             state.conversation_id,
             "assistant",
@@ -590,7 +589,7 @@ class AgentRuntime(AgentResponsePolicy):
                 "resolves_approval_id": str(state.approval_id) if state.approval_id else None,
             },
             model_name=route.model_name,
-            remember_prompt=state.message if self.turn and self.turn.options.remember else None,
+            remember_prompt=state.message if remember else None,
         )
         if self.turn:
             state.workspace = self.turn.snapshot

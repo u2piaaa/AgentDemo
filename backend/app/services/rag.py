@@ -14,6 +14,14 @@ from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
 from app.workspace_schemas import MemoryScope
 from app.services import local_encoder, memory_query
+from app.services.identifier_matching import (
+    IDENTIFIER,
+    MAX_KEYWORD_TERMS,
+    evidence_identifiers,
+    identifier_bounds,
+    identifier_match,
+    identifiers,
+)
 from app.services.model_gateway import ModelGateway
 from app.services.retrieval_reranker import RetrievalReranker, diverse_indices
 
@@ -30,9 +38,6 @@ def local_threshold(query: str) -> float:
     return 0.55 if chinese <= 4 else 0.47
 
 
-# A similar-looking ticket must never outrank a precise identifier.
-IDENTIFIER = re.compile(r"(?<![a-z0-9])[a-z][a-z0-9]{1,18}[-_]\d{2,12}(?![a-z0-9])", re.I)
-MAX_KEYWORD_TERMS = 32
 MAX_RESULTS = 20
 MAX_CANDIDATES = 120
 RRF_K = 60
@@ -127,6 +132,51 @@ class Citation:
             "retrieval_method": self.retrieval_method,
             "metadata": metadata,
         }
+
+
+# paragraph-v1 overlaps by 120 characters, longer than a whole identifier.
+# An identifier touching an internal cut is ambiguous in that chunk, but
+# appears with real neighbours in the adjacent one. These boundary markers
+# are only for matching. Neither can form a new identifier (a bare trailing
+# digit could), and the leading digit also rejects a cut version suffix.
+_LEFT_EDGE = "0"
+_RIGHT_EDGE = "0x"
+
+
+def _searchable_chunk():
+    chunk = KnowledgeChunk
+    meta = KnowledgeDocument.metadata_
+    overlap = meta["chunker_version"].astext == "paragraph-v1"
+    return func.concat(
+        case((overlap & (chunk.chunk_index > 0), _LEFT_EDGE), else_=""),
+        chunk.content,
+        case((overlap & (chunk.chunk_index + 1 < meta["chunk_count"].as_integer()), _RIGHT_EDGE), else_=""),
+    )
+
+
+def _citation_passage(
+    chunk: KnowledgeChunk, document: KnowledgeDocument, exact_codes: bool,
+) -> tuple[str, dict]:
+    """Mirror the SQL boundary rule when another hit brought this passage in."""
+    metadata = {key: value for key, value in (chunk.metadata_ or {}).items()
+                if key in {"start_char", "end_char", "retrieval_context"}}
+    raw = chunk.content
+    info = document.metadata_ or {}
+    if not exact_codes or info.get("chunker_version") != "paragraph-v1":
+        return raw, metadata
+    left = _LEFT_EDGE if chunk.chunk_index else ""
+    right = _RIGHT_EDGE if chunk.chunk_index + 1 < info.get("chunk_count", 0) else ""
+    if not (left or right) or ("-" not in raw and "_" not in raw):
+        return raw, metadata
+    start, end = identifier_bounds(left + raw + right, len(left), len(left) + len(raw))
+    start -= len(left)
+    end -= len(left)
+    if start or end != len(raw):
+        metadata["truncated"] = True
+        if metadata.get("start_char") is not None:
+            metadata["end_char"] = metadata["start_char"] + end
+            metadata["start_char"] += start
+    return raw[start:end], metadata
 
 
 class RagService:
@@ -281,17 +331,18 @@ class RagService:
         keyword = await self._search_by_keywords(query, conversation_id, candidates)
         local = await self._search_by_local_vector(query, conversation_id, candidates)
         vector = await self._search_by_vector(query, conversation_id, candidates)
-        if self.scope and (codes := set(IDENTIFIER.findall(query.casefold()))):
-            def exact(hit):
-                return bool(codes.intersection(IDENTIFIER.findall(
-                    (hit.title + " " + hit.content).casefold()
-                )))
-            keyword, local, vector = ([h for h in channel if exact(h)] for channel in (keyword, local, vector))
+        codes = identifiers(query) if self.scope else ()
         fused = self._fuse(vector, keyword, candidates, local)
         ranked = await self._rerank(query, fused, limit) if fused else []
+        if self.offline and len(codes) > 1 and limit > 1:
+            ranked = self._cover_identifiers(ranked, [*fused, *keyword, *local], codes, limit)
         if self.scope and self.scope.mode == "items":
-            return await self._balance_selection(ranked, [*fused, *keyword, *local, *vector], limit)
-        if ranked:
+            return await self._balance_selection(
+                ranked, [*fused, *keyword, *local, *vector], limit, openings=not codes
+            )
+        # Space members are not conversation attachments. Never fill a missing code
+        # or an empty space search with unrelated opening passages.
+        if ranked or codes or (self.scope and self.scope.mode == "spaces"):
             return ranked
         if conversation_id is not None and self._requests_conversation_context(query):
             conversation_context = await self._conversation_document_context(conversation_id, limit)
@@ -299,17 +350,36 @@ class RagService:
                 return conversation_context
         return []
 
+    @staticmethod
+    def _cover_identifiers(
+        ranked: list[Citation], pool: list[Citation], codes: tuple[str, ...], limit: int,
+    ) -> list[Citation]:
+        """Rescue a missing code from existing hits before applying per-file quotas."""
+        missing = set(codes)
+        first = []
+        for hit in [*ranked, *pool]:
+            found = evidence_identifiers(hit.title, hit.content) & missing
+            if found:
+                first.append(hit)
+                missing -= found
+            if not missing or len(first) == limit:
+                break
+        if all(hit in ranked for hit in first):
+            return ranked
+        return [*first, *(hit for hit in ranked if hit not in first)][:limit]
+
     async def selected_passages(self, query: str) -> list[Citation]:
         """One local excerpt per selected item for an explicit, user-reviewed handoff."""
         if not self.offline or not self.scope or self.scope.mode != "items":
             raise ValueError("Only available for a local selection")
         limit = len(self.scope.item_ids)
-        if not query.strip():
-            return await self._balance_selection([], [], limit)
-        return await self.search(query, limit=limit)
+        ranked = await self.search(query, limit=limit)
+        # Manual handoff displays a labelled opening for every missing selection.
+        return await self._balance_selection(ranked, [], limit)
 
     async def _balance_selection(
         self, ranked: list[Citation], fused: list[Citation], limit: int,
+        *, openings: bool = True,
     ) -> list[Citation]:
         """Reserve one slot per explicitly selected source even for a generic comparison.
 
@@ -330,7 +400,7 @@ class RagService:
         for item in fused:
             primary.setdefault((item.evidence or {})["item_id"], item)
         missing = [item for item in ids if str(item) not in primary]
-        if missing:
+        if openings and missing:
             statement = (
                 select(KnowledgeChunk, KnowledgeDocument)
                 .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
@@ -364,7 +434,8 @@ class RagService:
             .order_by(distance, *self._retrieval_order(conversation_id))
             .limit(limit)
         )
-        rows = (await self.session.execute(self._scope_statement(statement, conversation_id, True))).all()
+        statement = self._scope_statement(statement, conversation_id, True, query=query)
+        rows = (await self.session.execute(statement)).all()
         # Only admit a borderline sentence if it clearly separates from other
         # candidates in the same scope. Do not lower the bar for isolated notes.
         if threshold == 0.47 and len(rows) >= 4:
@@ -372,6 +443,7 @@ class RagService:
             if margin >= 0.035:
                 threshold = 0.42
         hits, ids = [], []
+        exact_codes = bool(self.scope and identifiers(query))
         # Borderline paraphrases require a second signal from the actual
         # passage. Only the single best scoped passage can qualify this way.
         if threshold <= 0.47 and len(rows) >= 4:
@@ -380,12 +452,12 @@ class RagService:
             if 0.38 <= score < threshold and memory_query.grounded_concept(
                 memory_query.intents(query), best[0].content,
             ):
-                return [self._citation(best[0], best[1], score, "local_vector")]
+                return [self._citation(best[0], best[1], score, "local_vector", exact_codes=exact_codes)]
         for chunk, document, raw in rows:
             score = self._vector_score(raw)
             # Avoid padding narrow matches with unrelated passages.
             if score >= threshold and (not hits or score >= hits[0].score - 0.12):
-                hits.append(self._citation(chunk, document, score, "local_vector"))
+                hits.append(self._citation(chunk, document, score, "local_vector", exact_codes=exact_codes))
                 ids.append(chunk.id)
         if (len(hits) >= 2 and hits[0].score - hits[1].score <= 0.035
                 and len(query) <= 160 and re.search(r"[\u3400-\u9fff]{2}", query)
@@ -458,9 +530,10 @@ class RagService:
                 (signature.is_(None) & (meta["embedding_model"].astext == service.model))
                 if service.dimensions == 1536 and not service.variant else False,
             ))
-        statement = self._scope_statement(statement, conversation_id, include_global)
+        statement = self._scope_statement(statement, conversation_id, include_global, query=query)
         result = await self.session.execute(statement)
         citations = []
+        exact_codes = bool(self.scope and identifiers(query))
         for chunk, document, raw_distance in result.all():
             score = self._vector_score(raw_distance)
             if score < MIN_VECTOR_SCORE:
@@ -471,6 +544,7 @@ class RagService:
                     document,
                     score=score,
                     retrieval_method="vector",
+                    exact_codes=exact_codes,
                 )
             )
         return citations
@@ -514,7 +588,7 @@ class RagService:
             .order_by(*balance, rank.desc(), *self._retrieval_order(conversation_id))
             .limit(limit)
         )
-        statement = self._scope_statement(statement, conversation_id, include_global)
+        statement = self._scope_statement(statement, conversation_id, include_global, query=query)
         result = await self.session.execute(statement)
         scored: list[tuple[int, float, KnowledgeChunk, KnowledgeDocument]] = []
         for chunk, document in result.all():
@@ -528,12 +602,14 @@ class RagService:
                 scored.append((scoped_priority, score, chunk, document))
         # Preserve the database's reproducible order inside each score/scope tie.
         scored.sort(key=lambda item: (-item[1], item[0]))
+        exact_codes = bool(self.scope and identifiers(query))
         return [
             self._citation(
                 chunk,
                 document,
                 score=float(score),
                 retrieval_method="keyword",
+                exact_codes=exact_codes,
             )
             for _, score, chunk, document in scored[:limit]
         ]
@@ -556,6 +632,8 @@ class RagService:
                 seen.add(normalized)
                 terms.append(normalized)
 
+        for code in identifiers(query):
+            add(code)
         for token in QUERY_TOKEN_RE.findall(query.casefold()):
             if CJK_TOKEN_RE.fullmatch(token):
                 for size in (3, 2):
@@ -599,7 +677,9 @@ class RagService:
             for chunk, document in result.all()
         ]
 
-    def _scope_statement(self, statement, conversation_id: UUID | None, include_global: bool):
+    def _scope_statement(
+        self, statement, conversation_id: UUID | None, include_global: bool, *, query: str = "",
+    ):
         # Anonymous/internal callers may only see legacy unowned documents.
         # A missing identity must never turn into a cross-account search.
         doc = KnowledgeDocument
@@ -609,6 +689,8 @@ class RagService:
             statement = statement.where(doc.item_id.is_(None))
         elif self.scope.mode == "none":
             return statement.where(False)
+        if self.scope and (codes := identifiers(query)):
+            statement = statement.where(identifier_match(codes, _searchable_chunk(), doc.title))
         if self.scope and self.scope.mode == "conversation":
             if conversation_id is None:
                 return statement.where(False)
@@ -674,19 +756,20 @@ class RagService:
         document: KnowledgeDocument,
         score: float,
         retrieval_method: str,
+        *, exact_codes: bool = False,
     ) -> Citation:
+        content, metadata = _citation_passage(chunk, document, exact_codes)
         return Citation(
             document_id=str(document.id),
             title=document.title,
             chunk_index=chunk.chunk_index,
-            content=chunk.content,
+            content=content,
             source_type=document.source_type,
             source_uri=document.source_uri,
             score=score,
             retrieval_method=retrieval_method,
             evidence={
-                **{key: value for key, value in (chunk.metadata_ or {}).items()
-                   if key in {"start_char", "end_char", "retrieval_context"}},
+                **metadata,
                 **({"attachment": True} if document.conversation_id else {}),
                 **({"item_id": str(document.item_id), "version": document.version}
                    if document.item_id else {}),

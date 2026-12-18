@@ -1,5 +1,6 @@
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -236,6 +237,78 @@ async def test_mcp_is_error_result_returns_failed_status() -> None:
     assert result.status == "failed"
     assert result.error == "remote fetch failed"
     assert result.output["content"] == "remote fetch failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["content", "text", "body", "markdown", "result"])
+async def test_fetch_accepts_structured_page_text_and_limits_that_field_first(field):
+    tool = make_mcp_tool()
+    tool.manifest.output_strategy = {"max_chars": 120}
+    payload = {"structuredContent": {"title": "Other metadata" * 100, field: "Page body. " * 100}}
+    tool.client.call_tool = AsyncMock(return_value=payload)
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "success"
+    assert response.output["content"].startswith("Page body.")
+    assert response.output["_truncated"] is True
+    assert response.output_summary == response.output["content"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_too_short_to_keep_page_text_fails_without_sending_metadata():
+    tool = make_mcp_tool()
+    tool.manifest.output_strategy = {"max_chars": 16}
+    tool.client.call_tool = AsyncMock(return_value={"content": "An actual page body"})
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "failed"
+    assert response.error and not response.output
+
+
+@pytest.mark.asyncio
+async def test_linked_fetch_error_stays_failed_after_normalizing_text_blocks():
+    tool = make_mcp_tool()
+    tool.client.call_tool = AsyncMock(return_value={
+        "isError": False,
+        "raw": {"isError": True},
+        "content": [{"type": "text", "text": "Page unavailable"}],
+    })
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "failed" and response.error == "Page unavailable"
+
+
+@pytest.mark.asyncio
+async def test_fetch_preserves_actual_json_and_text_discussing_error_tags():
+    tool = make_mcp_tool()
+    body = '{"example":"<error>No more content available.</error>"}'
+    tool.client.call_tool = AsyncMock(return_value={
+        "content": [{"type": "text", "text": f"Contents of https://example.org/:\n{body}"}],
+        "structuredContent": {"title": "Error message reference"},
+    })
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "success" and response.output["content"] == body
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_markdown_indentation_and_omits_attachment_bytes():
+    tool = make_mcp_tool()
+    tool.client.call_tool = AsyncMock(return_value={"content": [
+        {"type": "text", "text": "Contents of https://example.org/:\n    indented code\n"},
+        {"type": "image", "mimeType": "image/jpeg", "data": "sensitive-binary"},
+    ]})
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "success"
+    assert response.output["content"] == "    indented code\n"
+    assert response.output["attachments"][0]["omitted"] == "binary media"
+    assert "sensitive-binary" not in str(response)
+
+
+@pytest.mark.asyncio
+async def test_non_fetch_mcp_empty_success_remains_valid():
+    tool = make_mcp_tool()
+    tool.manifest.name = "mcp.fixture.notify"
+    tool.server_name, tool.provider_tool_id = "fixture", "notify"
+    tool.client.call_tool = AsyncMock(return_value={"content": []})
+    response = await ToolExecutor().run(tool, {"url": "https://example.org"}, confirmed=True)
+    assert response.status == "success" and response.output == {"content": []}
 
 
 @pytest.mark.asyncio

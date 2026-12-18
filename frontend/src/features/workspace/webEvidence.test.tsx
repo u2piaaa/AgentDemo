@@ -22,6 +22,19 @@ it("requires tool output for every source and body", () => {
   expect(webEvidence(rows, [{...search,result:{...search.result,status:"failed"}}])).toEqual([]);
 });
 
+it("shows the search snippet but offers no save action for a legacy empty Fetch", () => {
+  const old = {...read, result: {...read.result, output: {
+    content: "Contents of " + first + ":\n<error>No more content available.</error>",
+  }}};
+  const items = webEvidence(rows, [search, old]);
+  expect(items[0]).toMatchObject({status: "failed", snippet: "short", body: undefined});
+  const {container} = render(<WebSources list={createRef()} rows={items} onSave={vi.fn()} />);
+  fireEvent.click(container.querySelector("summary")!);
+  expect(screen.getByText("未读取正文")).toBeTruthy();
+  expect(container.querySelector("button,pre")).toBeNull();
+  expect(container.textContent).not.toContain("No more content");
+});
+
 it("displays excerpts as text, saves only a read body and never embeds external media", () => {
   const save = vi.fn();
   const items = webEvidence(rows.map(r=>({...r,snippet:"<img src='https://example.org/track'/>"})), [search,read]);

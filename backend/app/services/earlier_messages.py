@@ -7,7 +7,14 @@ from sqlalchemy import case, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Message, Conversation
+from app.services.identifier_matching import identifier_bounds, identifier_match, identifier_offset, identifiers
 from app.services.rag import RagService
+
+
+# A lookup request and a generated excerpt (including a missing-code notice)
+# are not fresh evidence. Share these patterns with the recent-history path.
+CODE_REQUEST = r"[?？]\s*$|^\s*(?:请|麻烦)?(?:帮我)?(?:比较|对比|比对|查询|查找|检索)(?!结果)"
+LOCAL_EXCERPT = r"^(?:\*\*\[|在当前范围内没有找到|匹配到本对话)"
 
 
 @dataclass(frozen=True)
@@ -64,18 +71,31 @@ def terms_for(query: str) -> list[str]:
     return sorted(terms, key=len, reverse=True)[:16]
 
 
-def excerpt(text: str, terms: list[str]) -> str:
-    lower = text.lower()
-    position = next((lower.find(t) for t in terms if t in lower), 0)
-    start = max(0, position - 250)
+def history_window(
+    text: str, position: int, codes: tuple[str, ...], *, before: int, ellipses: bool = False
+) -> str:
+    start = max(0, position - before)
     end = start + 1200
+    if codes:
+        start, end = identifier_bounds(text, start, end)
+    if not ellipses:
+        return text[start:end]
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def excerpt(text: str, terms: list[str], codes: tuple[str, ...] = ()) -> str:
+    position = identifier_offset(text, codes) if codes else None
+    if position is None:
+        lower = text.lower()
+        position = next((lower.find(t) for t in terms if t in lower), 0)
+    return history_window(text, position, codes, before=250, ellipses=True)
 
 
 async def recall(
     session: AsyncSession, user_id: UUID, conversation_id: UUID, query: str, recent: int
 ) -> EarlierTurn | None:
     """Select the strongest older match and its question or answer, never a different chat."""
+    codes = identifiers(query)
     terms = terms_for(query)
     if not terms:
         return None
@@ -97,10 +117,16 @@ async def recall(
     rank = sum(
         case((lower.contains(term, autoescape=True), min(len(term), 16)), else_=0) for term in terms
     )
+    eligible = rank > 0
+    if codes:
+        eligible = identifier_match(codes, older.c.content) & ~(
+            ((older.c.role == "user") & older.c.content.regexp_match(CODE_REQUEST))
+            | ((older.c.role == "assistant") & older.c.content.regexp_match(LOCAL_EXCERPT))
+        )
     hit = (
         await session.execute(
             select(older)
-            .where(rank > 0)
+            .where(eligible)
             .order_by(rank.desc(), older.c.created_at.desc(), older.c.id.desc())
             .limit(1)
         )
@@ -122,7 +148,7 @@ async def recall(
     return EarlierTurn(
         ids=[str(m.id) for m in group],
         text="\n\n".join(
-            ("提问" if m.role == "user" else "回答") + "\n" + excerpt(m.content, terms)
+            ("提问" if m.role == "user" else "回答") + "\n" + excerpt(m.content, terms, codes)
             for m in group
         ),
     )

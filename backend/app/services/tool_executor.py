@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.mcp_security import McpIdentity, enforce_mcp_tool_policy, validate_mcp_fetch_url
-from app.mcp.tools import normalize_mcp_tool_result
+from app.mcp.tools import normalize_fetch_result, normalize_mcp_tool_result
 from app.mcp.references import read_reference
 from app.models.task import Task
 from app.models.tool import ToolCall
@@ -25,6 +25,11 @@ from app.services.task_lease import block_replay, current_task_lease, lock_task_
 
 
 logger = logging.getLogger(__name__)
+
+
+def _is_fetch(tool: RegisteredTool) -> bool:
+    return (tool.provider == TOOL_PROVIDER_MCP_SERVER and tool.operation == "tools/call"
+            and tool.server_name == "fetch" and tool.provider_tool_id == "fetch")
 
 
 class ToolExecutor:
@@ -147,11 +152,14 @@ class ToolExecutor:
                 output=limited_output,
                 error=self._mcp_error_text(limited_output),
             )
-            await self._record_audit(
-                session, tool, arguments, response, user_id, conversation_id, task_id
+        elif _is_fetch(tool) and not (limited_output.get("content") or "").strip():
+            # No body survived normalization and the output budget. A transport
+            # success alone must not become a read source or a successful audit.
+            response = self._response(
+                tool, "failed", started, trace_id, error="Fetch MCP returned no readable page text",
             )
-            return response
-        response = self._response(tool, "success", started, trace_id, output=limited_output)
+        else:
+            response = self._response(tool, "success", started, trace_id, output=limited_output)
         await self._record_audit(session, tool, arguments, response, user_id, conversation_id, task_id)
         return response
 
@@ -407,7 +415,7 @@ class ToolExecutor:
                 raise RuntimeError("MCP tool is missing client metadata")
             if not self.settings.permits_mcp_server(tool.server_name):
                 raise RuntimeError("MCP service is disabled")
-            if tool.server_name == "fetch" and tool.provider_tool_id == "fetch":
+            if _is_fetch(tool):
                 validate_mcp_fetch_url(str(arguments.get("url") or ""))
             enforce_mcp_tool_policy(
                 permission=tool.manifest.permission,
@@ -418,11 +426,13 @@ class ToolExecutor:
             if tool.operation != "tools/call":
                 return await read_reference(tool, arguments)
             result = await tool.client.call_tool(tool.server_name, tool.provider_tool_id, arguments)
-            if tool.manifest.output_schema is not None and not self._is_mcp_error_output(result):
+            if self._is_mcp_error_output(result):
+                return normalize_mcp_tool_result(result)
+            if tool.manifest.output_schema is not None:
                 validate_tool_schema(tool.manifest.output_schema,
                                      result.get("structuredContent") if isinstance(result, dict) else None,
                                      label="MCP structured output")
-            return normalize_mcp_tool_result(result)
+            return normalize_fetch_result(result) if _is_fetch(tool) else normalize_mcp_tool_result(result)
         if tool.handler is None:
             raise RuntimeError("Local tool is missing a handler")
         return await asyncio.to_thread(tool.handler, **arguments)

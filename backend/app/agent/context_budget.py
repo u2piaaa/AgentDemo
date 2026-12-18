@@ -5,6 +5,9 @@ The current request is kept intact. Recent history and the most recent tool
 observations take precedence when supplemental material must be shortened.
 """
 
+from app.services.identifier_matching import identifier_bounds, identifiers
+
+
 TRUNCATED = "\n[Context truncated to fit the runtime budget.]"
 
 
@@ -33,8 +36,11 @@ def fit_context(
             kept_source_chars += len(text)
             remaining -= len(text)
         elif remaining > len(TRUNCATED):
-            kept_context.append(text[:remaining - len(TRUNCATED)] + TRUNCATED)
-            kept_source_chars += remaining - len(TRUNCATED)
+            end = remaining - len(TRUNCATED)
+            if identifiers(prompt):
+                _, end = identifier_bounds(text, 0, end)
+            kept_context.append(text[:end] + TRUNCATED)
+            kept_source_chars += end
             remaining = 0
         if remaining == 0:
             break

@@ -13,6 +13,7 @@ from app.models.conversation import Conversation, MemorySummary, Message
 from app.models.tool import ToolCall
 from app.schemas import AgentExecutionState, AgentToolPlan, ChatRequest, ToolConfirmationRequest
 from app.services.model_gateway import ModelRoute
+from app.services.rag import Citation
 from app.services.plugin_registry import (
     TOOL_PROVIDER_MCP_SERVER,
     PluginManifest,
@@ -693,6 +694,38 @@ async def test_graph_preserves_done_payload_shape() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("prompt", "direct"), [
+    ("你能联网吗？", True), ("你有哪些工具？", True), ("请总结交付记录。", False),
+])
+async def test_legacy_chat_keeps_answer_origin_and_used_citations_consistent(prompt, direct):
+    citation = Citation("example", "交付记录", 0, "示例项目通过验收。", "text", None, 0.8, "keyword")
+
+    class WithCitation(FakeRag):
+        async def search(self, query, conversation_id=None):
+            return [citation]
+
+    session, gateway = FakeSession(), FakeGateway()
+    runtime = AgentRuntime(
+        session=session, model_gateway=gateway, rag_service=WithCitation(),
+        plugin_registry=FakeRegistry(make_web_search_tool(successful_web_search)),
+    )
+    events = await collect_events(runtime, prompt)
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    saved = assistant_messages(session)[-1]
+    assert set(done) == {
+        "conversation_id", "citations", "mcp_resources", "mcp_prompts", "tool_calls", "trace_id", "model_route",
+    }
+    assert done["tool_calls"] == [] and len(gateway.stream_calls) == int(not direct)
+    assert done["citations"] == saved.metadata_["citations"] == ([] if direct else [citation.model_dump()])
+    assert done["model_route"] == saved.metadata_["model_route"]
+    assert done["model_route"]["provider"] == ("runtime" if direct else "fake")
+    assert done["model_route"]["model_name"] == saved.model_name == ("本机直接返回" if direct else "fake-chat")
+    model = next(data["model"] for name, data in events if name == "status" and data["label"] == "generating")
+    assert model == ("runtime" if direct else "fake-chat")
+
+
+@pytest.mark.asyncio
 async def test_runtime_answers_named_tool_availability_deterministically() -> None:
     gateway = FakeGateway()
     session = FakeSession()
@@ -959,7 +992,9 @@ async def test_web_search_enriches_results_with_mcp_fetch_content() -> None:
     assert [item["status"] for item in tool_results] == ["success", "failed"]
     assert fetch_client.calls == []
     assert gateway.stream_calls == []
-    await confirm_search_pages(runtime)
+    confirmed = await confirm_search_pages(runtime)
+    assert confirmed[-1][1]["model_route"] == assistant_messages(session)[-1].metadata_["model_route"]
+    assert confirmed[-1][1]["model_route"]["provider"] == "fake"
     context = "\n".join(gateway.stream_calls[-1]["context"])
     assert "Web search results" in context
     assert "Search result page content" in context
@@ -1078,9 +1113,11 @@ async def test_web_search_all_fetch_failures_fall_back_to_search_snippets() -> N
     )
 
     await collect_events(runtime, "web search today's AI news")
-    await confirm_search_pages(runtime)
+    confirmed = await confirm_search_pages(runtime)
 
     assert gateway.stream_calls == []
+    assert confirmed[-1][1]["model_route"] == assistant_messages(session)[-1].metadata_["model_route"]
+    assert confirmed[-1][1]["model_route"]["provider"] == "runtime"
     answer = assistant_messages(session)[-1].content
     assert "every search-result page fetch failed" in answer
     assert "Fallback summary" in answer or "fallback summary" in answer

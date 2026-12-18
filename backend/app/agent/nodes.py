@@ -2,6 +2,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from app.agent.events import done_event, emit_event, emit_runtime_event, emit_status
+from app.agent.search_intent import asks_search_capability
 from app.agent.state import AgentGraphState
 from app.schemas import AgentExecutionState, AgentToolPlan
 from app.services.model_gateway import ModelRoute
@@ -53,7 +54,8 @@ class AgentGraphNodes:
 
     async def preflight_confirmable_tool(self, state: AgentGraphState) -> dict[str, Any]:
         execution_state = graph_state_to_execution_state(state)
-        if not state.get("max_tool_rounds") or (self.runtime.turn and not self.runtime.turn.tools):
+        if (not state.get("max_tool_rounds") or (self.runtime.turn and not self.runtime.turn.tools)
+                or asks_search_capability(state["message"])):
             return {}
         await self.runtime.routes.prepare_tool_route(state["message"])
         plan = self.runtime._plan_early_confirmable_tool(execution_state)
@@ -63,7 +65,7 @@ class AgentGraphNodes:
         return self._publish_plan(state, plan)
 
     async def retrieve_context(self, state: AgentGraphState) -> dict[str, Any]:
-        if self.runtime.turn and self.runtime.turn.stateless:
+        if (self.runtime.turn and self.runtime.turn.stateless) or asks_search_capability(state["message"]):
             return {}
         emit_status("retrieving_context", state)
         conversation_id = state.get("conversation_id")
@@ -186,19 +188,31 @@ class AgentGraphNodes:
         route = state["route"]
         execution_state = graph_state_to_execution_state(state)
         tool_availability_answer = None
-        if (not state.get("confirmed_tool_name") and not execution_state.tool_calls
-                and (not self.runtime.turn or self.runtime.turn.tools)):
+        if not state.get("confirmed_tool_name") and not execution_state.tool_calls:
             tool_availability_answer = self.runtime._tool_availability_answer(
                 execution_state.message
             )
-        tool_failure_answer = self.runtime._tool_failure_answer(execution_state)
-
-        prepared = execution_state.final_answer or tool_availability_answer or tool_failure_answer
-        if (not execution_state.tool_calls and execution_state.plan.stop_code in {
-                "needs_arguments", "invalid_target", "unavailable",
-        }):
-            prepared = execution_state.plan.reason
+        prepared = (execution_state.final_answer or tool_availability_answer
+                    or self.runtime._search_results_fallback_answer(execution_state))
+        diagnostic = None
+        if not execution_state.tool_calls and execution_state.plan.stop_code in {
+            "needs_arguments", "invalid_target", "unavailable",
+        }:
+            diagnostic = execution_state.plan.reason
+        elif not prepared:
+            diagnostic = self.runtime._tool_failure_answer(execution_state)
+        prepared = diagnostic or prepared
         if prepared:
+            # Keep the user's selected routes for future turns, but distinguish
+            # this direct reply from text authored by the selected model.
+            if self.runtime.turn:
+                self.runtime.turn.snapshot["answer_origin"] = "runtime"
+                if diagnostic and self.runtime.turn.options.remember:
+                    # Prior steps may have sources even if this reply only reports an error.
+                    self.runtime.turn.snapshot["capture_skipped"] = "no_result"
+                execution_state.workspace = self.runtime.turn.snapshot
+            # No retrieved library passages went into this reply.
+            execution_state.citations = []
             emit_event("status", {"label": "generating", "model": "runtime"})
             execution_state.final_answer = self.runtime._sanitize_model_answer(prepared, execution_state)
             emit_event("token", {"text": execution_state.final_answer})
@@ -208,7 +222,9 @@ class AgentGraphNodes:
                 emit_event("token", {"text": token})
 
         updates = execution_state_updates(execution_state)
-        if execution_state.answers:
+        if prepared:
+            updates["route"] = ModelRoute("本机直接返回", "runtime", "Direct runtime response")
+        elif execution_state.answers:
             updates["route"] = ModelRoute(**execution_state.workspace["primary_model"])
         return updates
 
@@ -225,7 +241,8 @@ class AgentGraphNodes:
         turn = self.runtime.turn
         # Recompacting the latest conversation now could disclose newer
         # messages to the model used by an older approval.
-        if not state.get("approval_id") and (not turn or turn.summaries):
+        if (not state.get("approval_id") and (not turn or turn.summaries)
+                and not asks_search_capability(state["message"])):
             await self.runtime._maybe_update_memory_summary(conversation_id)
         execution_state = graph_state_to_execution_state(state)
         emit_runtime_event(done_event(conversation_id, execution_state, state["route"]))

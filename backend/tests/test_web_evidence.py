@@ -8,6 +8,7 @@ from app.agent.runtime import AgentRuntime
 from app.agent.web_evidence import select_pages, sources
 from app.core.config import Settings
 from app.core.public_web import allows, domains, public_link
+from app.models.tool import ToolCall
 from app.services.web_search import bounded_search, get_search_provider, search_rows
 from test_agent_graph import resume, resume_request
 from test_agent_runtime import (
@@ -169,6 +170,73 @@ async def test_empty_result_does_not_contact_fetch_or_fabricate_an_answer():
     runtime.plugin_registry.ensure_server.assert_not_called()
     assert "web_sources" not in events[-1][1]
     assert "No matching public sources" in assistant_messages(runtime.session)[-1].content
+
+
+@pytest.mark.parametrize("payload", [
+    {"content": []},
+    {"content": [{"type": "text", "text": "  \n "}]},
+    {"content": [{"type": "resource", "resource": {"uri": "memo://empty", "text": "\n"}}]},
+    {"content": [{"type": "image", "mimeType": "image/png", "data": "omitted-fixture"}]},
+    {"structuredContent": {"title": "Title only", "url": "https://example.org/news"}},
+    {"content": [{"type": "text", "text": (
+        "Contents of https://example.org/news:\n<error>No more content available.</error>"
+    )}]},
+    {"content": (
+        "Content type text/plain cannot be simplified to markdown, but here is the raw content:\n"
+        "Contents of https://example.org/news:\n   "
+    )},
+])
+async def test_fetch_without_body_is_a_failed_read_in_history_and_the_answer(payload):
+    runtime, fetch, gateway = runtime_for([row("https://example.org/news")])
+    fetch.call_tool = AsyncMock(return_value=payload)
+    await collect_events(runtime, "web search recent news")
+    pending = assistant_messages(runtime.session)[-1]
+    fetch.call_tool.assert_not_awaited()
+    events = await confirm_search_pages(runtime)
+    fetch.call_tool.assert_awaited_once()
+    result = next(data for name, data in events if name == "tool_result")
+    assert result["status"] == "failed" and result["error"]
+    audit = [item for item in runtime.session.items if isinstance(item, ToolCall)][-1]
+    assert audit.status == result["status"] and audit.error == result["error"]
+    assert not gateway.stream_calls
+    answer = assistant_messages(runtime.session)[-1]
+    assert "An announcement" in answer.content and "snippets" in answer.content
+    assert answer.metadata_["web_sources"] == events[-1][1]["web_sources"]
+    assert answer.metadata_["web_sources"][0]["status"] == "failed"
+    assert answer.metadata_["tool_calls"][-1]["result"] == result
+    assert pending.metadata_["approval"]["status"] == "completed"
+
+
+async def test_direct_fetch_with_only_metadata_never_asks_the_model_to_summarize():
+    runtime, fetch, gateway = runtime_for([])
+    fetch.call_tool = AsyncMock(return_value={"content": [], "structuredContent": {"length": 0}})
+    await collect_events(runtime, "Summarize https://example.org/news")
+    events = await confirm_search_pages(runtime)
+    fetch.call_tool.assert_awaited_once()
+    assert not gateway.stream_calls
+    assert "web_sources" not in events[-1][1]
+    assert "tool call failed" in assistant_messages(runtime.session)[-1].content
+
+
+async def test_structured_fetch_after_empty_result_preserves_source_numbers(monkeypatch):
+    runtime, fetch, gateway = runtime_for([
+        row("https://example.org/empty"), row("https://other.example.org/news"),
+    ])
+    monkeypatch.setattr(runtime.settings, "web_search_fetch_max_pages", 2)
+    fetch.call_tool = AsyncMock(side_effect=[
+        {"content": []},
+        {"content": [], "structuredContent": {"markdown": "Report body."}},
+    ])
+    await collect_events(runtime, "web search recent news")
+    events = await confirm_search_pages(runtime)
+    assert fetch.call_tool.await_count == 2
+    assert [(s["id"], s["status"]) for s in events[-1][1]["web_sources"]] == [
+        ("W1", "failed"), ("W2", "read"),
+    ]
+    context = "\n".join(gateway.stream_calls[-1]["context"])
+    assert "Search result page fetch failed" in context
+    assert "Search result page content [W1]" not in context
+    assert "Search result page content [W2]" in context and "Report body." in context
 
 
 def test_empty_fetch_content_never_upgrades_a_source():

@@ -19,14 +19,15 @@ from test_agent_runtime import FakeSession, FakeRag, FakeGateway, collect_events
 
 
 @asynccontextmanager
-async def serve_catalog(seen, json_response):
+async def serve_catalog(seen, json_response, *, fetch_tool=None):
     app = MCPServer("sdk-transport-check", log_level="WARNING")
 
-    @app.tool()
     def fetch(url: str) -> str:
         """Return a fixed test page without fetching the supplied URL."""
         seen.append("tool")
         return "Page-Cedar-71"
+
+    app.tool()(fetch_tool or fetch)
 
     @app.resource("memo://project/handoff")
     def handoff() -> str:
@@ -100,5 +101,46 @@ async def test_sdk_streamable_approved_tool_and_context(json_response):
             assert [row.status for row in chat.session.items if isinstance(row, ToolCall)] == [
                 "failed", "success", "failed", "success"
             ]
+        finally:
+            await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_sdk_json_copy_of_structured_fetch_is_not_a_page():
+    """The SDK also sends a JSON rendering of a structured result in a text block."""
+    seen = []
+
+    def fetch(url: str) -> dict[str, str]:
+        """Return synthetic page data or metadata only."""
+        seen.append(url)
+        if url.endswith("/empty"):
+            return {"title": "Only a title", "url": url}
+        return {"title": "Announcement", "body": "Contents from the article."}
+
+    async with serve_catalog(seen, True, fetch_tool=fetch) as address:
+        server = McpServerConfig(name="fetch", transport="streamable-http", url=address)
+        client = McpClientManager(McpConfig(servers=[server]))
+        registry = UnifiedToolRegistry(PluginRegistry(Path(".")), client)
+        try:
+            await registry.refresh_mcp_tools()
+            for path in ("empty", "article"):
+                url = f"https://example.org/{path}"
+                gateway = FakeGateway()
+                chat = AgentRuntime(
+                    session=FakeSession(), plugin_registry=registry,
+                    model_gateway=gateway, rag_service=FakeRag(),
+                )
+                await collect_events(chat, f"Summarize {url}")
+                assert url not in seen
+                events = await resume(chat, assistant_messages(chat.session)[-1])
+                result = next(data for name, data in events if name == "tool_result")
+                assert seen.count(url) == 1
+                if path == "empty":
+                    assert result["status"] == "failed" and not gateway.stream_calls
+                    assert "web_sources" not in events[-1][1]
+                else:
+                    assert result["status"] == "success"
+                    assert result["output"]["content"] == "Contents from the article."
+                    assert events[-1][1]["web_sources"][0]["status"] == "read"
         finally:
             await registry.shutdown()

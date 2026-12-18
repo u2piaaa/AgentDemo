@@ -26,7 +26,8 @@ from app.services.memory_query import (
     timeline,
     attribute_matches,
 )
-from app.services.rag import Citation, IDENTIFIER, RagService
+from app.services.identifier_matching import identifier_match, identifiers
+from app.services.rag import Citation, RagService
 from app.workspace_schemas import MemoryScope
 
 
@@ -156,7 +157,7 @@ async def recall(
     normalized = normalize(query)
     topic = preference_topic(query)
     terms = [t for t in RagService._keyword_terms(query) if t not in NOISE]
-    codes = set(IDENTIFIER.findall(query.casefold()))
+    codes = identifiers(query)
     broad = bool(
         re.search(
             r"记住了什么|关于我.{0,3}知道|有哪些记忆|你记得什么|记得哪些|what do you remember",
@@ -189,6 +190,8 @@ async def recall(
         .outerjoin(MemorySpace, MemorySpace.id == Fact.space_id)
     )
     stmt = memory_facts.visible(stmt, owner, scope)
+    if codes:
+        stmt = stmt.where(identifier_match(codes, Fact.content))
     if history == "current":
         stmt = stmt.where(Fact.retired_at.is_(None))
     elif history == "previous":
@@ -212,8 +215,6 @@ async def recall(
             and quote not in text
             and quote not in (space, name, normalize(LABELS.get(f.category, "")))
         ):
-            continue
-        if codes and not codes.intersection(IDENTIFIER.findall(f.content.casefold())):
             continue
         subjects = {n.removesuffix("项目") for n in (name, space) if n}
         explicit = any(subject and subject in normalized for subject in subjects)

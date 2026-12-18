@@ -8,12 +8,29 @@ import unicodedata
 
 from app.core.public_web import without_urls
 
-_OFFLINE = re.compile(
-    r"(?:不要|不用|别|禁止|无需|不准|避免|不可|不允许|不需|不能|不必|不去|不)(?:再|进行|去|用|使用|调用|做|访问|查)?"
-    r"(?:联网|上网|网络|网上|搜索|外网|外部(?:服务|资料|工具|搜索)|网页|web[_ ]?search)"
+# Only a leading polite question can make “能不能” non-negative. A blanket
+# exemption for 能 before 不能 also lets “这项功能不能联网” reach search.
+_GREETING = r"(?:(?:你|您)好[,!]?)?"
+_QUESTION_SUBJECT = (
+    r"(?:你们?)?(?:(?:(?:当前)?这个|(?:当前|所选|本地|现在|使用)的?)?(?:大?模型|助手|系统|agentdemo))?"
+    r"(?:现在|目前|到底|今天)?"
+)
+_POLITE_REQUEST = re.compile(
+    rf"^{_GREETING}(?:(?:请问|麻烦|请|可以的话),?)?{_QUESTION_SUBJECT}能不能"
+    r"(?=(?:再)?(?:用|使用|调用|进行|访问|去)?(?:联网|上网|搜索|网络|网页|web_?search))", re.I,
+)
+_OFFLINE_ZH = re.compile(
+    r"(?:不要|不用|别|勿|禁止|无需|不准|避免|不可|不允许|不需要?|不能|不必|不去|不希望你?|不想|不)"
+    r"再?(?:自动)?(?:进行|去|从|用|使用|调用|启用|做|访问|连接|浏览|查(?:询)?)?(?:任何)?"
+    r"(?:联网|上网|互联网|网络|网上|在线搜索|搜索|外网|外部(?:服务|资料|工具|搜索|网站)|网页|web_?search)"
     r"|(?:只|仅)(?:查|用|看|根据|使用|参考|检索|基于)(?:我|我的|本机|本地|内部|已上传|本次|当前对话|资料库|附件)"
-    r"|离线(?:回答|模式|使用|查询)|\b(?:offline only|stay offline|without (?:using )?(?:a |the )?(?:web|internet|search)"
-    r"|(?:no|do not|don't|never|avoid)\s+(?:use\s+)?(?:the\s+)?(?:web|brows\w*|internet|search\w*|look\s+up|go\s+online)"
+    r"|离线(?:回答|模式|使用|查询)", re.I,
+)
+_OFFLINE_EN = re.compile(
+    r"\b(?:offline only|stay offline|(?:no|do not|don['’]t|never|avoid|without|refrain from) "
+    r"(?:(?:use|using|access|call|invoke|run|perform) )?(?:(?:any|an?|the|external|online) ){0,2}"
+    r"(?:web[_-]?search|web|brows\w*|internet|network|search\w*|look (?:it )?up|go(?:ing)? online"
+    r"|(?:external|online) (?:tools?|sources?))"
     r"|(?:use|check|search) only (?:my|local|the uploaded|internal))\b", re.I,
 )
 _EXPLICIT = re.compile(
@@ -62,12 +79,50 @@ _FORMAT = re.compile(
 _WRAPPER = re.compile(r"^(?:search query|query|rewritten query|final query|搜索词|查询词?|检索词)\s*[:：]\s*", re.I)
 
 
+# Match the whole question. A topic, a follow-up command or a request for
+# sources turns "can you search" into a concrete task.
+_SEARCH_NAME = (
+    r"(?:实时)?(?:web_?search|(?:联网|上网|网络|在线|网页)(?:搜(?:索)?|查(?:询)?|检索)?|搜索(?:网络|网页)?)"
+    r"(?:的?(?:工具|功能|能力|服务))?"
+)
+_SEARCH_CAPABILITY_ZH = re.compile(
+    rf"{_GREETING}(?:(?:请问|请?检查(?:一下)?|我想知道),?)?{_QUESTION_SUBJECT}"
+    r"(?:(?:是否)?(?:有没有|有|支不支持|支持|具备|具有|能不能|能否|可不可以|可以|能)(?:使用|调用|用|进行)?"
+    rf"(?:{_SEARCH_NAME}|(?:联网|上网)?(?:搜(?:索)?|查(?:询)?)(?:最新|实时)?的?(?:新闻|资讯))(?:吗|么|嘛)?"
+    rf"|{_SEARCH_NAME}(?:是否|已经)?(?:可用|开启|配置好|启用|能用)了?(?:吗|么)?)"
+)
+_MODEL = r"(?:agentdemo|(?:this|the|your) (?:(?:current|selected) )?(?:model|assistant|agent))"
+_SEARCH_NAME_EN = r"(?:web[ _]?(?:search|browsing|access)|internet (?:search|access)|online search)"
+_SEARCH_CAPABILITY_EN = re.compile(
+    rf"(?:(?:(?:do you|does {_MODEL}) (?:have|support)|can (?:you|{_MODEL}) (?:use|run|perform)) "
+    rf"(?:a |the )?{_SEARCH_NAME_EN}(?: tool| capability)?"
+    rf"|(?:can (?:you|{_MODEL})|are you able to|is {_MODEL} able to) "
+    r"(?:(?:browse|search|access) (?:the )?(?:web|internet)|(?:search|browse) online"
+    r"|search (?:for )?(?:the )?(?:latest |current )?(?:news|headlines))"
+    rf"|is (?:the |your )?{_SEARCH_NAME_EN}(?: tool)? (?:available|enabled|configured|working))"
+)
+
+
+def asks_search_capability(message: str) -> bool:
+    if len(message) > 160:
+        return False
+    text = " ".join(unicodedata.normalize("NFKC", message).casefold().replace("`", "").split())
+    text = text.rstrip(" ?!.。")
+    return bool(_SEARCH_CAPABILITY_EN.fullmatch(text) or _SEARCH_CAPABILITY_ZH.fullmatch(text.replace(" ", "")))
+
+
 def text_of(message: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", without_urls(message)).split())
 
 
+def _offline_text(text: str) -> bool:
+    text = text.replace("`", "")
+    compact = _POLITE_REQUEST.sub("", text.replace(" ", ""), count=1)
+    return bool(_OFFLINE_ZH.search(compact) or _OFFLINE_EN.search(text))
+
+
 def offline(message: str) -> bool:
-    return bool(_OFFLINE.search(text_of(message)))
+    return _offline_text(text_of(message))
 
 
 @dataclass(frozen=True)
@@ -91,7 +146,7 @@ class SearchIntent:
 
 def search_intent(message: str) -> SearchIntent | None:
     text = text_of(message)
-    if not text or _OFFLINE.search(text):
+    if not text or _offline_text(text) or asks_search_capability(message):
         return None
     if re.search(r"\bwithout (?:[\w.-]+ ){0,2}(?:references|sources|citations)\b"
                  r"|(?:无需|不用|不需要)(?:附上|列出|提供)?来源"

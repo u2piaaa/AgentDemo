@@ -69,6 +69,7 @@ export type Catalog = {
 };
 export type SelectedItem = Pick<Item, "id" | "title" | "version">;
 export type WorkspaceTrace = {
+  answer_origin?: "runtime";
   items?: SelectedItem[];
   options: Options;
   models: Model[];
@@ -82,6 +83,7 @@ export type WorkspaceTrace = {
   global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;
+  capture_skipped?: "no_result";
   auto_memory?: boolean;
   memory_failed?: boolean;
   memory_saved?: { id: string; label: string; action: "added" | "updated"; space_id: string | null }[];

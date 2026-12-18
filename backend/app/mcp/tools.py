@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,57 @@ def safe_mcp_tool_description(server_name: str, tool_name: str, value: Any) -> s
     return description[:MCP_DESCRIPTION_MAX_CHARS].rstrip()
 
 
+# The bundled Fetch service returns this text envelope even for empty pages.
+# Only strip its known header. A real page can itself discuss <error> tags.
+_FETCH_HEADER = re.compile(
+    r"\A(?:Content type [^\r\n]* cannot be simplified to markdown, "
+    r"but here is the raw content:\r?\n)?Contents of https?://\S+:\r?\n"
+)
+
+
+def _page_text(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    body = _FETCH_HEADER.sub("", value)
+    return "" if body.strip() in {"", "<error>No more content available.</error>"} else body
+
+
+def normalize_fetch_result(result: Any) -> dict:
+    """Select actual page text before bounding output. Never stringify a metadata envelope."""
+    if not isinstance(result, dict):
+        return {"content": _page_text(result)}
+    blocks = result.get("content")
+    if isinstance(blocks, list):
+        parts = []
+        for item in blocks:
+            if not isinstance(item, dict):
+                continue
+            if item.get("type") == "resource":
+                item = item.get("resource")
+            elif item.get("type") != "text":
+                continue
+            if isinstance(item, dict) and (part := _page_text(item.get("text"))):
+                parts.append(part)
+        body = "\n".join(parts)
+    else:
+        body = _page_text(blocks)
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        # The SDK can mirror its structured envelope as a JSON text block.
+        # Keep genuine JSON pages unless they are exactly that mirror.
+        if body.lstrip().startswith("{"):
+            try:
+                if json.loads(body) == structured:
+                    body = ""
+            except (ValueError, RecursionError):
+                pass
+        if not body:
+            for field in ("markdown", "content", "text", "body", "result"):
+                if body := _page_text(structured.get(field)):
+                    break
+    return _text_result(result, body)
+
+
 def normalize_mcp_tool_result(result: Any) -> Any:
     if not isinstance(result, dict):
         return result
@@ -125,17 +177,26 @@ def normalize_mcp_tool_result(result: Any) -> Any:
                     source = f"Resource: {resource['uri']}\n" if resource.get("uri") else ""
                     text_parts.append(source + resource["text"])
         if text_parts:
-            normalized = {"content": "\n".join(str(part) for part in text_parts)}
-            for key in ("isError", "url", "structuredContent"):
-                if key in result:
-                    normalized[key] = result[key]
-            attachments = [_safe_content(item) for item in content
-                           if isinstance(item, dict) and item.get("type") != "text"]
-            if attachments:
-                normalized["attachments"] = attachments
-            return normalized
+            return _text_result(result, "\n".join(text_parts))
         return {**result, "content": [_safe_content(item) for item in content if isinstance(item, dict)]}
     return result
+
+
+def _text_result(result: dict, text: str) -> dict:
+    # Preserve text first so the output budget cannot be spent on metadata alone.
+    normalized = {"content": text}
+    for key in ("isError", "url", "structuredContent"):
+        if key in result:
+            normalized[key] = result[key]
+    if isinstance(result.get("raw"), dict) and result["raw"].get("isError") is True:
+        normalized["isError"] = True
+    blocks = result.get("content")
+    if isinstance(blocks, list):
+        attachments = [_safe_content(item) for item in blocks
+                       if isinstance(item, dict) and item.get("type") != "text"]
+        if attachments:
+            normalized["attachments"] = attachments
+    return normalized
 
 
 def _safe_content(item: dict) -> dict:

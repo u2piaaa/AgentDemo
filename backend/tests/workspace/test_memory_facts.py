@@ -194,6 +194,86 @@ async def test_corrections_revision_forget_and_revoked_citations(ws):
     assert (await c.post("memories/preview")).json()["items"] == []
 
 
+async def test_project_correction_moves_graph_recall_and_timeline_without_rewriting_source(ws):
+    c = ws.client
+    a, b = await space(c, "青岚"), await space(c, "星海")
+    await send(c, "青岚项目的负责人是林夏。", a)
+    [original] = (await c.get("memories")).json()["items"]
+    target = "memories/" + original["id"]
+    edit = {"content": "星海项目的负责人是周遥。", "space_id": b, "revision": 1}
+    changed = (await c.patch(target, json=edit)).json()
+    assert changed["subject"] == "星海" and changed["space_id"] == b
+    for key in ("quote", "message_id", "conversation_id", "recorded_at", "category"):
+        assert changed[key] == original[key]
+    assert not (await c.get("knowledge-map", params={"space_id": a})).json()["sources"]
+    [node] = (await c.get("knowledge-map", params={"space_id": b})).json()["sources"]
+    assert node["id"] == original["id"] and node["revision"] == 2
+    labels = {link["label"] for link in node["links"]}
+    assert {"星海", "周遥"} <= labels and "青岚" not in labels
+    assert not memories(await send(c, "青岚项目的负责人是谁？"))
+    [answer] = memories(await send(c, "星海项目的负责人是谁？"))
+    assert answer["content"] == edit["content"]
+
+    updated = await send(c, "星海项目的负责人改成韩宁。", b)
+    assert updated["workspace"]["memory_saved"][0]["action"] == "updated"
+    current, earlier = (await c.get("memories", params={"focus": original["id"]})).json()["items"]
+    assert "韩宁" in current["content"] and not current["retired_at"]
+    assert earlier["id"] == original["id"] and earlier["retired_at"]
+    assert earlier["content"] == edit["content"] and earlier["quote"] == original["quote"]
+    assert (await c.delete(target + "?revision=2")).status_code == 204
+    assert not (await c.post("memories/preview")).json()["items"]
+
+
+async def test_correction_of_inherited_subject_survives_later_short_edits(ws):
+    c = ws.client
+    sid = await space(c, "项目汇总")
+    await send(c, "青岚项目预算12万元，负责人是林夏。", sid)
+    [owner] = (await c.get("memories", params={"q": "负责人"})).json()["items"]
+    assert owner["content"] == "青岚 · 负责人是林夏"
+    target = "memories/" + owner["id"]
+    for revision, content in enumerate(("星海 · 负责人是周遥", "负责人是韩宁", "韩宁"), 1):
+        edit = {"content": content, "revision": revision}
+        changed = (await c.patch(target, json=edit)).json()
+        assert changed["subject"] == "星海" and changed["space_id"] == sid
+    [remaining] = (await c.get("memories", params={"q": "青岚"})).json()["items"]
+    assert remaining["category"] == "budget"
+    duplicate = await send(c, "星海项目的负责人是韩宁。", sid)
+    assert not duplicate["workspace"]["memory_saved"]
+    removed = await c.delete("http://fixture/api/conversations/" + duplicate["conversation_id"])
+    assert removed.status_code == 204
+    assert (await c.delete(target + "?revision=4")).status_code == 204
+    assert not (await c.post("memories/preview")).json()["items"]
+
+
+@pytest.mark.parametrize("move", [False, True])
+async def test_project_correction_conflict_does_not_overwrite_either_fact(ws, move):
+    c = ws.client
+    a, b = (await space(c, "青岚"), await space(c, "星海")) if move else (None, None)
+    await send(c, "青岚项目的负责人是林夏。", a)
+    [original] = (await c.get("memories")).json()["items"]
+    await send(c, "星海项目的负责人是韩宁。", b)
+    before = (await c.get("memories")).json()
+    edit = {"content": "星海项目的负责人是周遥。", "revision": 1}
+    if move:
+        edit["space_id"] = b
+    response = await c.patch("memories/" + original["id"], json=edit)
+    assert response.status_code == 409
+    assert (await c.get("memories")).json() == before
+
+
+async def test_correction_does_not_duplicate_an_earlier_value_from_the_same_message(ws):
+    c = ws.client
+    await send(c, "青岚项目的负责人是林夏。星海项目的负责人是韩宁。")
+    [original] = (await c.get("memories", params={"q": "青岚"})).json()["items"]
+    await send(c, "星海项目的负责人是周遥。")
+    [current] = (await c.get("memories", params={"q": "星海"})).json()["items"]
+    assert (await c.delete("memories/" + current["id"] + "?revision=1")).status_code == 204
+    edit = {"content": "星海项目的负责人是韩宁。", "revision": 1}
+    response = await c.patch("memories/" + original["id"], json=edit)
+    assert response.status_code == 409
+    assert (await c.get("memories")).json()["items"] == [original]
+
+
 async def test_explicit_history_preview_is_subset_bound_and_cannot_overwrite_newer(ws):
     from app.models import Conversation
 
