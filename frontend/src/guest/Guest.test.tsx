@@ -131,6 +131,10 @@ it("exchanges a trimmed invitation only once, with no desktop API or Web Storage
   request.mockResolvedValueOnce(rejected()).mockReturnValueOnce(pending)
     .mockResolvedValueOnce(ok({external: true}));
   await open();
+  const privacy = screen.getByText(/隧道服务商.*安全码.*会话 Cookie.*提交内容.*保留日志/);
+  expect(privacy.id).toBeTruthy();
+  expect(field("安全码").getAttribute("aria-describedby")).toBe(privacy.id);
+  expect(screen.queryByRole("link")).toBeNull();
   type("安全码", "   ");
   expect(button("进入访客空间").disabled).toBe(true);
   type("安全码", "  guest-code-once  ");
@@ -370,7 +374,7 @@ it("polls by the last complete revision and treats empty replies as successful r
   expect(field("资料正文").value).toBe("海棠");
   await tick(5500);
   const revisions = request.mock.calls.map(([,init]) => new Headers(init?.headers).get("X-AgentDemo-Revision"));
-  expect(revisions).toEqual([null,"5","5",null,"5","7"]);
+  expect(revisions).toEqual([null,"5","5","5","5","7"]);
 });
 
 const project = {
@@ -692,4 +696,288 @@ it("extends the local privacy timeout after an unchanged but authenticated respo
   expect(field("资料正文").value).toBe(previous.text);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(paths().length).toBeGreaterThan(10);
+});
+
+const sentHeader = (name: string) => request.mock.calls.map(([,init]) => new Headers(init?.headers).get(name));
+
+it("acknowledges the submitted source, advances only a verified revision and receives a cross-tab update", async () => {
+  const viewer = "shared-browser";
+  const source = "风信子项目的会议地点是青云厅。";
+  const current = {...base, viewer, local: true};
+  request.mockResolvedValueOnce(ok(current))
+    .mockResolvedValueOnce(Response.json({...current, revision: 1, text: undefined, text_accepted: true}))
+    .mockResolvedValueOnce(ok({...current, revision: 2, turns: [{...turn, answer: "", state: "working"}], text: undefined}))
+    .mockResolvedValueOnce(Response.json({...current, revision: 3, turns: [turn], text: undefined, text_unchanged: true}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}))
+    .mockResolvedValueOnce(ok({...current, revision: 4, text: "其他标签页提交的资料"}))
+    .mockResolvedValueOnce(ok({...current, revision: 5, text: ""}));
+  await open();
+  await click("资料与图谱");
+  type("资料正文", "  " + source + "  ");
+  await click("使用资料");
+  expect(body(1)).toEqual({text: source});
+  expect(screen.getByText("已应用")).toBeTruthy();
+  type("输入问题", turn.question);
+  await click("发送问题");
+  await tick(450);
+  expect(screen.getByText(turn.answer)).toBeTruthy();
+  expect(field("资料正文").value).toBe(source);
+  await tick(5500);
+  expect(screen.queryByRole("alert")).toBeNull();
+  await tick(5500);
+  expect(field("资料正文").value).toBe("其他标签页提交的资料");
+  await tick(5500);
+  expect(field("资料正文").value).toBe("");
+  expect(screen.queryByRole("button", {name: "查看知识图谱"})).toBeNull();
+  expect(sentHeader("X-AgentDemo-Compact")).toEqual([null, "1", null, "1", "1", "1", "1"]);
+  expect(sentHeader("X-AgentDemo-Revision")).toEqual([null, "0", "1", "1", "3", "3", "4"]);
+});
+
+it("does not restore a cleared conversation from a late unchanged-text poll", async () => {
+  let resolve!: (value: Response) => void;
+  request.mockResolvedValueOnce(ok(previous)).mockReturnValueOnce(new Promise(done => {resolve = done;}))
+    .mockResolvedValueOnce(ok({viewer: previous.viewer, text: "", revision: 4}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await open();
+  await tick(5500);
+  await click("清空");
+  await act(async () => {resolve(Response.json({...base, ...previous, text: undefined, revision: 3, text_unchanged: true}));});
+  await tick(5500);
+  expect(field("资料正文").value).toBe("");
+  expect(screen.queryByText(turn.answer)).toBeNull();
+  expect(sentHeader("X-AgentDemo-Revision")).toEqual([null, "2", "2", "4"]);
+  expect(sentHeader("X-AgentDemo-Compact")).toEqual([null, "1", null, "1"]);
+});
+
+it("keeps drafts on a slow poll and explains how to recover a large change", async () => {
+  request.mockResolvedValueOnce(ok(previous)).mockRejectedValueOnce(new DOMException("stalled", "TimeoutError"))
+    .mockResolvedValueOnce(ok({...previous, text: "另一份资料", revision: 3}));
+  await open();
+  type("资料正文", "资料草稿");
+  type("输入问题", "问题草稿");
+  await tick(5500);
+  expect(screen.getByRole("alert").textContent).toMatch(/超时.*复制.*刷新/);
+  expect(field("资料正文").value).toBe("资料草稿");
+  expect(field("输入问题").value).toBe("问题草稿");
+  await tick(5500);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(field("资料正文").value).toBe("资料草稿");
+  expect(field("输入问题").value).toBe("问题草稿");
+});
+
+it("locks at 30 seconds even if the 36-second text upload returns later", async () => {
+  const viewer = "slow-upload";
+  let finish!: (result: Response) => void;
+  request.mockResolvedValueOnce(ok({viewer})).mockReturnValueOnce(new Promise(done => {finish = done;}));
+  await open();
+  type("资料正文", previous.text);
+  await click("使用资料");
+  await tick(29999);
+  expect(field("资料正文").value).toBe(previous.text);
+  await tick(2);
+  expectHidden();
+  expect(screen.getByRole("alert").textContent).toContain("已锁定");
+  await act(async () => {finish(Response.json({...base, viewer, revision: 1, text: undefined, text_accepted: true}));});
+  expectHidden();
+  expect(paths()).toEqual(["/visit/state", "/visit/text"]);
+});
+
+const changedDetail = "另一个页面已修改资料。请核对最新内容后重试。";
+const changed = () => Response.json({code: "text_changed", detail: changedDetail}, {status: 409});
+const revised = {...previous, revision: 8, text: "海棠项目的负责人是周宁。"};
+
+it.each([
+  ["ask", "发送问题"], ["text", "使用资料"], ["map", "查看知识图谱"], ["clear", "清空"],
+])("refreshes a conflicting %s only once, keeps drafts and waits for manual review", async (action, label) => {
+  const draft = "尚未保存的修订";
+  const editing = action === "text" || action === "clear";
+  request.mockResolvedValueOnce(ok({...previous, text: "海棠项目的负责人是林夏。"}))
+    .mockResolvedValueOnce(changed()).mockResolvedValueOnce(ok(revised))
+    .mockResolvedValueOnce(new Response(null, {status: 204}));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await open();
+  type("输入问题", turn.question);
+  if (editing) type("资料正文", draft);
+  await click(label);
+  expect(paths()).toEqual(["/visit/state", "/visit/" + action, "/visit/state"]);
+  expect(sentHeader("X-AgentDemo-Revision")).toEqual([null, "2", "2"]);
+  expect(sentHeader("X-AgentDemo-Compact")).toEqual([null, action === "text" ? "1" : null, "1"]);
+  expect(screen.getByRole("alert").textContent).toContain(changedDetail);
+  expect(field("输入问题").value).toBe(turn.question);
+  expect(field("资料正文").value).toBe(editing ? draft : revised.text);
+  if (editing) {
+    fireEvent.click(screen.getByText("查看当前已应用的资料"));
+    expect(screen.getByText(revised.text)).toBeTruthy();
+  }
+  expect(screen.queryByRole("heading", {name: "知识图谱"})).toBeNull();
+  await tick(5500);
+  expect(paths()).toEqual(["/visit/state", "/visit/" + action, "/visit/state", "/visit/state"]);
+  expect(sentHeader("X-AgentDemo-Revision").at(-1)).toBe("8");
+  expect(screen.getByRole("alert").textContent).toContain(changedDetail);
+});
+
+it("a turn-only reply does not adopt a source the current page has not reviewed", async () => {
+  request.mockResolvedValueOnce(ok(previous))
+    .mockResolvedValueOnce(ok({...previous, revision: 7, text: undefined}))
+    .mockResolvedValueOnce(changed()).mockResolvedValueOnce(ok(revised))
+    .mockResolvedValueOnce(ok({...revised, revision: 9, text: undefined}));
+  await open();
+  type("输入问题", "第一次提问");
+  await click("发送问题");
+  type("输入问题", turn.question);
+  await click("发送问题");
+  expect(field("输入问题").value).toBe(turn.question);
+  expect(field("资料正文").value).toBe(revised.text);
+  expect(sentHeader("X-AgentDemo-Revision")).toEqual([null,"2","2","2"]);
+  await click("发送问题");
+  expect(paths()).toEqual(["/visit/state", "/visit/ask", "/visit/ask", "/visit/state", "/visit/ask"]);
+  expect(body(4).id).not.toBe(body(2).id);
+  expect(sentHeader("X-AgentDemo-Revision").at(-1)).toBe("8");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("ignores an older poll even if it reports another session error during conflict resolution", async () => {
+  let finish!: (value: Response) => void;
+  request.mockResolvedValueOnce(ok(previous))
+    .mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+    .mockResolvedValueOnce(changed()).mockResolvedValueOnce(ok(revised));
+  await open();
+  await tick(5500);
+  await click("查看知识图谱");
+  await act(async () => {finish(rejected(401));});
+  expect(paths()).toEqual(["/visit/state", "/visit/state", "/visit/map", "/visit/state"]);
+  expect(screen.getByRole("alert").textContent).toContain(changedDetail);
+  expect(field("资料正文").value).toBe(revised.text);
+});
+
+it("does not turn a normal 409 into an immediate refresh", async () => {
+  request.mockResolvedValueOnce(ok(previous)).mockResolvedValueOnce(rejected(409));
+  await open();
+  type("输入问题", "尚未发送");
+  await click("发送问题");
+  expect(paths()).toEqual(["/visit/state", "/visit/ask"]);
+  expect(field("输入问题").value).toBe("尚未发送");
+  expect(field("资料正文").value).toBe(previous.text);
+  expect(screen.getByRole("alert").textContent).toContain("本次访问已经失效");
+});
+
+it.each(["changed", "unauthorized"])("ignores a late %s graph error after a newer document was already applied", async kind => {
+  let finish!: (value: Response) => void;
+  request.mockResolvedValueOnce(ok(previous))
+    .mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+    .mockResolvedValueOnce(ok(revised));
+  await open();
+  await click("查看知识图谱");
+  await tick(5500);
+  expect(field("资料正文").value).toBe(revised.text);
+  await act(async () => {finish(kind === "changed" ? changed() : rejected(401));});
+  expect(paths()).toEqual(["/visit/state", "/visit/map", "/visit/state"]);
+  expect(field("资料正文").value).toBe(revised.text);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps a conflict visible through an interrupted refresh without retrying the question", async () => {
+  request.mockResolvedValueOnce(ok(previous)).mockResolvedValueOnce(changed())
+    .mockRejectedValueOnce(new TypeError("network unavailable")).mockResolvedValueOnce(ok(revised));
+  await open();
+  type("输入问题", turn.question);
+  await click("发送问题");
+  expect(screen.getByRole("alert").textContent).toContain(changedDetail);
+  expect(screen.getByRole("alert").textContent).toContain("正在重试");
+  expect(button("发送问题").disabled).toBe(true);
+  await tick(5500);
+  expect(field("资料正文").value).toBe(revised.text);
+  expect(field("输入问题").value).toBe(turn.question);
+  expect(screen.getByRole("alert").textContent).toContain(changedDetail);
+  expect(paths()).toEqual(["/visit/state", "/visit/ask", "/visit/state", "/visit/state"]);
+});
+
+it("keeps displayed answers while a model streams, then declares the completed turn on the next poll", async () => {
+  const archived: Turn = {...turn, serial: 6, answer: "历史答复"};
+  const latest: Turn = {...turn, serial: 7, id: "c".repeat(32), question: "新问题", answer: "新结果"};
+  const partial = {...latest, state: "working", answer: "正在写入"};
+  const reply = (revision: number, next: unknown) => Response.json({...base, viewer: previous.viewer, revision,
+    turns: [{serial: 6}, next], text: undefined, text_unchanged: true});
+  request.mockResolvedValueOnce(ok({...previous, turns: [archived]}))
+    .mockResolvedValueOnce(Response.json({...base, viewer: previous.viewer, revision: 3,
+      turns: [{serial: 6}, partial], text: undefined}))
+    .mockResolvedValueOnce(reply(4, {...partial, answer: "更新中"}))
+    .mockResolvedValueOnce(reply(5, latest))
+    .mockResolvedValueOnce(new Response(null, {status: 204}))
+    .mockResolvedValueOnce(ok({viewer: previous.viewer, revision: 6}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await open();
+  type("输入问题", latest.question);
+  await click("发送问题");
+  expect(screen.getByText("历史答复")).toBeTruthy();
+  expect(screen.getByText("正在写入")).toBeTruthy();
+  await tick(450);
+  expect(screen.getByText("更新中")).toBeTruthy();
+  await tick(650);
+  expect(screen.getByText("历史答复")).toBeTruthy();
+  expect(screen.getByText("新结果")).toBeTruthy();
+  await tick(5500);
+  await click("清空");
+  await tick(5500);
+  expect(screen.queryByText("历史答复")).toBeNull();
+  expect(screen.queryByText("新结果")).toBeNull();
+  expect(sentHeader("X-AgentDemo-Known-Turns")).toEqual([null, "6", "6", "6", "6,7", null, null]);
+  expect(sentHeader("X-AgentDemo-Revision")).toEqual([null, "2", "2", "4", "5", "5", "6"]);
+});
+
+it("does not restore a placeholder from an old viewer or carry known turns across reload", async () => {
+  const archived = {...turn, serial: 1};
+  const fresh = {...revised, viewer: "new-tab", turns: [{...archived, answer: "另一个访客的内容"}]};
+  let finish!: (value: Response) => void;
+  request.mockResolvedValueOnce(ok({...previous, turns: [archived]}))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(new Response(null, {status: 204}))
+    .mockResolvedValueOnce(ok(fresh)).mockResolvedValueOnce(ok(fresh));
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await open();
+  await tick(5500);
+  await click("退出");
+  type("安全码", "next");
+  await click("进入访客空间");
+  await act(async () => {finish(Response.json({...previous, turns: [{serial: 1}], revision: 30}));});
+  expect(screen.getByText("另一个访客的内容")).toBeTruthy();
+  expect(screen.queryByText(turn.answer)).toBeNull();
+  cleanup();
+  await open();
+  expect(screen.getByText("另一个访客的内容")).toBeTruthy();
+  expect(sentHeader("X-AgentDemo-Known-Turns")).toEqual([null, "1", null, null, null]);
+});
+
+it("retains the declared turns through a text acknowledgement and a conflicting replacement of the oldest turn", async () => {
+  const history = Array.from({length: 12}, (_, i): Turn => ({
+    ...turn, id: (i+1).toString().padStart(32, "0"), serial: i+1, answer: "旧答复 " + (i+1), sources: ["引文 " + (i+1)],
+  }));
+  const compact = history.map(({serial}) => ({serial}));
+  const incoming = {...turn, serial: 13, answer: "另一页的新答复"};
+  const edit = "本次提交的资料";
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  request.mockResolvedValueOnce(ok({...previous, turns: history}))
+    .mockResolvedValueOnce(Response.json({...previous, text: undefined, text_accepted: true,
+      turns: compact, expires_at: base.expires_at, revision: 3}))
+    .mockResolvedValueOnce(changed())
+    .mockResolvedValueOnce(Response.json({...revised, expires_at: base.expires_at, turns: [...compact.slice(1), incoming]}))
+    .mockResolvedValueOnce(new Response(null, {status: 204}));
+  await open();
+  type("资料正文", edit);
+  await click("使用资料");
+  expect(field("资料正文").value).toBe(edit);
+  expect(screen.getByText("旧答复 1")).toBeTruthy();
+  type("输入问题", "尚待核对");
+  await click("发送问题");
+  expect(screen.queryByText("旧答复 1")).toBeNull();
+  expect(screen.getByText("引文 12")).toBeTruthy();
+  expect(screen.getByText(incoming.answer)).toBeTruthy();
+  expect(field("输入问题").value).toBe("尚待核对");
+  expect(field("资料正文").value).toBe(revised.text);
+  await tick(5500);
+  const known = history.map(row => row.serial).join(",");
+  expect(sentHeader("X-AgentDemo-Known-Turns")).toEqual([null, known, known, known, "2,3,4,5,6,7,8,9,10,11,12,13"]);
+  expect(paths()).toEqual(["/visit/state", "/visit/text", "/visit/ask", "/visit/state", "/visit/state"]);
 });

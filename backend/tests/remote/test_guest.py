@@ -246,6 +246,8 @@ async def test_gated_model_cancellation_and_no_protocol_spill(room, dist, mode, 
             yield "calls>ignored</tool_calls>第二句"
         finally:
             closed.set()
+            if mode == "stop":
+                raise RuntimeError("transport failed after cancellation")
 
     monkeypatch.setattr(answers.ModelGateway, "stream_messages", stream)
     async with browser(room, dist) as client:
@@ -253,7 +255,12 @@ async def test_gated_model_cancellation_and_no_protocol_spill(room, dist, mode, 
         payload = {"id": "b" * 32, "question": "你好"}
         assert (await client.post("/visit/ask", json=payload)).status_code == 200
         await asyncio.wait_for(started.wait(), 2)
-        r = await client.post("/visit/ask", json=payload)
+        partial = (await client.post("/visit/state", json={})).json()
+        hints = {
+            "x-agentdemo-known-turns": str(partial["turns"][0]["serial"]),
+            "x-agentdemo-revision": str(partial["revision"]),
+        }
+        r = await client.post("/visit/ask", json=payload, headers=hints)
         assert r.json()["turns"][0]["answer"] == "第一句"
         assert r.json()["external"] and "credential" not in r.text and "example.test" not in r.text
         assert calls.call_count == 1
@@ -262,7 +269,10 @@ async def test_gated_model_cancellation_and_no_protocol_spill(room, dist, mode, 
         if mode == "revoke":
             room.close()
         elif mode in ("clear", "stop", "leave"):
-            await client.post("/visit/" + mode, json={})
+            action = await client.post("/visit/" + mode, json={}, headers=hints)
+            if mode == "stop":
+                assert action.json()["turns"][0]["answer"] == "第一句"
+                assert action.json()["turns"][0]["state"] == "stopped"
         else:
             finish.set()
         await asyncio.wait_for(closed.wait(), 2)
@@ -270,6 +280,9 @@ async def test_gated_model_cancellation_and_no_protocol_spill(room, dist, mode, 
         assert all(
             text not in result.text for text in ("<tool", "ignored", "test-provider-credential")
         )
+        if mode in {"done", "stop", "error"}:
+            refs = await client.post("/visit/state", json={}, headers=hints)
+            assert refs.json()["turns"] == [{"serial": partial["turns"][0]["serial"]}]
         if mode == "done":
             assert result.json()["turns"][0]["answer"] == "第一句第二句"
         elif mode in ("stop", "error"):
@@ -308,6 +321,268 @@ async def test_unchanged_state_is_empty_but_always_rechecks_the_visitor(room, di
         fresh = await client.post("/visit/state", headers=revision, json={})
         assert fresh.status_code == 200 and fresh.json()["text"] == ""
         assert fresh.json()["viewer"] != original
+
+
+@pytest.mark.parametrize(
+    ("action", "payload"),
+    [
+        ("map", {}),
+        ("ask", {"id": "a" * 32, "question": "负责人是谁？"}),
+        ("text", {"text": "覆盖内容"}),
+        ("clear", {}),
+    ],
+)
+async def test_stale_tab_must_review_document_before_acting(
+    room, dist, monkeypatch, action, payload
+):
+    from app.remote import gateway
+
+    revision = "x-agentdemo-revision"
+    async with browser(room, dist) as client:
+        await join(client, room)
+        saved = await client.post("/visit/text", json={"text": "海棠项目的负责人是林夏。"})
+        old = str(saved.json()["revision"])
+        update = "海棠项目的负责人是周宁。"
+        latest = await client.post("/visit/text", headers={revision: old}, json={"text": update})
+        synced = str(latest.json()["revision"])
+        guest = next(iter(room.visitors.values()))
+        touched = guest.last_use
+        with monkeypatch.context() as block:
+            ask = Mock()
+            graph = Mock()
+            block.setattr(gateway, "ask", ask)
+            block.setattr(gateway, "relationships", graph)
+            for value, status in [(old, 409), ("10", 409), ("-1", 400), ("01", 400), ("", 400)]:
+                response = await client.post(
+                    "/visit/" + action, headers={revision: value}, json=payload
+                )
+                assert response.status_code == status and "周宁" not in response.text
+                if status == 409:
+                    assert response.json()["code"] == "text_changed"
+            duplicate = [(revision, old), (revision, synced)]
+            assert (
+                await client.post("/visit/" + action, json=payload, headers=duplicate)
+            ).status_code == 400
+            ask.assert_not_called()
+            graph.assert_not_called()
+        assert guest.text == update and guest.last_use == touched and not guest.history
+        # A second tab may have added a turn while the user is reviewing the text.
+        other = {"id": "b" * 32, "question": "海棠项目的负责人是谁？"}
+        assert (await client.post("/visit/ask", json=other)).status_code == 200
+        assert guest.revision > int(synced)
+        actual = await client.post("/visit/" + action, headers={revision: synced}, json=payload)
+        assert actual.status_code == 200
+        if action == "map":
+            assert "周宁" in actual.text and "林夏" not in actual.text
+        if action == "ask":
+            assert "周宁" in actual.json()["turns"][-1]["answer"]
+        if action == "text":
+            assert guest.text == payload["text"]
+        if action == "clear":
+            assert not guest.text and not guest.history
+
+
+async def test_document_changed_during_upload_rechecks_before_writing(room, dist):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+
+        async def body():
+            yield b'{"text":"first'
+            guest.set_text("new tab")
+            yield b'"}'
+
+        reply = await client.post(
+            "/visit/text",
+            headers={"content-type": "application/json", "x-agentdemo-revision": "0"},
+            content=body(),
+        )
+        assert reply.status_code == 409 and reply.json()["code"] == "text_changed"
+        assert guest.text == "new tab"
+
+
+async def test_large_history_reuses_only_declared_terminal_turns(room, dist):
+    known = "x-agentdemo-known-turns"
+    revision = "x-agentdemo-revision"
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+        text = "。".join(f"工单 TK-7810 第{n}段" + "甲" * 360 for n in range(3))
+        await client.post("/visit/text", json={"text": text})
+        source = {revision: str(guest.revision)}
+        question = {"question": "查询 TK-7810"}
+        for n in range(12):
+            if n == 10:
+                guest.turns.clear()  # Start the next minute of the fixture.
+            payload = {**question, "id": f"{n:032x}"}
+            result = await client.post("/visit/ask", headers=source, json=payload)
+            assert result.status_code == 200
+        turns = result.json()["turns"]
+        keys = [turn["serial"] for turn in turns]
+        assert len(set(keys)) == 12 and sorted(keys) == keys
+        assert len(result.content) > 75000
+        headers = {**source, known: ",".join(map(str, keys)), "x-agentdemo-compact": "1"}
+        refs = [{"serial": key} for key in keys]
+        poll = await client.post("/visit/state", headers=headers, json={})
+        assert poll.json()["turns"] == refs and poll.json()["text_unchanged"]
+        assert len(poll.content) < 512 and poll.headers["cache-control"] == "no-store"
+        assert "content-encoding" not in poll.headers
+        save = await client.post("/visit/text", headers=headers, json={"text": text + "。"})
+        assert save.json()["turns"] == refs and save.json()["text_accepted"]
+        headers[revision] = str(save.json()["revision"])
+        payload = {**question, "id": f"{12:032x}"}
+        updated = await client.post("/visit/ask", headers=headers, json=payload)
+        current = updated.json()["turns"]
+        assert current[:-1] == refs[1:] and current[-1]["serial"] > keys[-1]
+        assert (
+            "TK-7810" in current[-1]["answer"] and len(updated.content) < len(result.content) / 10
+        )
+        full = (await client.post("/visit/state", json={})).json()
+        assert full["turns"] == turns[1:] + current[-1:]
+        # Reusing the same request id after clearing must not alias an old answer.
+        await client.post("/visit/clear", json={})
+        await client.post("/visit/text", json={"text": "工单 TK-7810 已关闭。"})
+        headers[revision] = str(guest.revision)
+        new = await client.post("/visit/ask", headers=headers, json=payload)
+        assert new.json()["turns"][0]["serial"] > current[-1]["serial"]
+        assert "已关闭" in new.json()["turns"][0]["answer"]
+
+
+async def test_history_hints_need_current_viewer_and_bounded_unambiguous_values(room, dist):
+    known = "x-agentdemo-known-turns"
+    revision = ("x-agentdemo-revision", "1")
+    async with browser(room, dist) as client:
+        await join(client, room)
+        await client.post("/visit/text", json={"text": "海棠项目负责人是林夏。"})
+        payload = {"question": "海棠项目负责人是谁？", "id": "0" * 32}
+        first = await client.post("/visit/ask", headers=[revision, (known, "2")], json=payload)
+        turns = first.json()["turns"]
+        assert turns[0]["serial"] == 2 and "林夏" in turns[0]["answer"]
+        for fields in (
+            ["2", "2"],
+            ["2,2"],
+            ["02"],
+            ["2, 3"],
+            ["2,-1"],
+            ["2,"],
+            ["2,0"],
+            ["2," + "9" * 5000],
+            [",".join(map(str, range(1, 14)))],
+        ):
+            options = [revision] + [(known, field) for field in fields]
+            reply = await client.post("/visit/state", headers=options, json={})
+            assert reply.json()["turns"] == turns
+        for options in ([(known, "2")], [(known, "2"), ("x-agentdemo-revision", "99")]):
+            reply = await client.post("/visit/state", headers=options, json={})
+            assert reply.json()["turns"] == turns
+        options = [revision, (known, "2")]
+        reply = await client.post("/visit/state", headers=options, json={})
+        assert reply.json()["turns"] == [{"serial": 2}]
+        del client.headers["x-agentdemo-viewer"]
+        fresh = await client.post("/visit/state", headers=options, json={})
+        assert fresh.json()["turns"] == turns
+        client.headers["x-agentdemo-viewer"] = "different"
+        stale = await client.post("/visit/state", headers=options, json={})
+        assert stale.status_code == 401 and "林夏" not in stale.text
+
+
+async def test_large_document_synced_once_then_only_conversation_updates(room, dist):
+    compact = {"x-agentdemo-compact": "1"}
+    async with browser(room, dist) as client:
+        await join(client, room)
+        text = ("每日巡检。" * 3000)[:11990] + "海棠项目负责人是林夏"
+        assert len(text) == 12000
+        saved = await client.post("/visit/text", headers=compact, json={"text": text})
+        assert saved.json()["text_accepted"] is True and "text" not in saved.json()
+        assert saved.json()["revision"] == 1 and len(saved.content) < 512
+        assert "content-encoding" not in saved.headers
+        question = {"id": "c" * 32, "question": "海棠项目负责人是谁？"}
+        first = (await client.post("/visit/ask", json=question)).json()
+        assert "林夏" in first["turns"][0]["answer"]
+        since = {**compact, "x-agentdemo-revision": "1"}
+        reply = await client.post("/visit/state", headers=since, json={})
+        state = reply.json()
+        assert state["text_unchanged"] is True and "text" not in state
+        assert state["turns"] == first["turns"] and len(reply.content) < 4096
+        assert reply.headers["cache-control"] == "no-store"
+        assert "content-encoding" not in reply.headers
+        current = {**since, "x-agentdemo-revision": str(state["revision"])}
+        assert (await client.post("/visit/state", headers=current, json={})).status_code == 204
+        # An older client and an initial load still receive the whole document.
+        for headers in ({"x-agentdemo-revision": "1"}, compact):
+            full = await client.post("/visit/state", headers=headers, json={})
+            assert full.json()["text"] == text and len(full.content) > 36000
+        # Another tab of the same browser changes the document, then clears it.
+        change = await client.post("/visit/text", headers=compact, json={"text": " 乙 "})
+        assert change.json()["text"] == "乙" and "text_accepted" not in change.json()
+        assert (await client.post("/visit/state", headers=current, json={})).json()["text"] == "乙"
+        await client.post("/visit/clear", json={})
+        clear = (await client.post("/visit/state", headers=current, json={})).json()
+        assert clear["text"] == "" and clear["turns"] == []
+
+
+async def test_document_poll_optimization_never_substitutes_for_authentication(room, dist):
+    option = ("x-agentdemo-compact", "1")
+    version = ("x-agentdemo-revision", "1")
+    async with browser(room, dist) as client:
+        assert (
+            await client.post("/visit/state", headers=[option, version], json={})
+        ).status_code == 401
+        await join(client, room)
+        await client.post("/visit/text", json={"text": "例行检查"})
+        guest = next(iter(room.visitors.values()))
+        guest.revision += 1
+        for headers in (
+            [option, version, version],
+            [option, option, version],
+            [option, ("x-agentdemo-revision", "-1")],
+            [option, ("x-agentdemo-revision", "01")],
+            [option, ("x-agentdemo-revision", "9" * 5000)],
+            [option, ("x-agentdemo-revision", "3")],
+            [("x-agentdemo-compact", "true"), version],
+        ):
+            result = await client.post("/visit/state", json={}, headers=headers)
+            assert result.json()["text"] == "例行检查"
+        stale = [option, version, ("x-agentdemo-viewer", "wrong")]
+        assert (await client.post("/visit/state", headers=stale, json={})).status_code == 401
+        del client.headers["x-agentdemo-viewer"]
+        fresh = await client.post("/visit/state", headers=[option, version], json={})
+        assert fresh.json()["text"] == "例行检查"
+        room.close()
+        assert (
+            await client.post("/visit/state", headers=[option, version], json={})
+        ).status_code == 410
+
+
+async def test_longer_upload_window_only_for_current_guest_and_recheck_after_body(room, dist):
+    from starlette.requests import Request
+
+    from app.remote.gateway import body_timeout
+
+    async with browser(room, dist) as client:
+        await join(client, room)
+        viewer = client.headers["x-agentdemo-viewer"]
+        token = client.cookies[COOKIE]
+        headers = [
+            (b"cookie", f"{COOKIE}={token}".encode()),
+            (b"x-agentdemo-viewer", viewer.encode()),
+        ]
+        request = Request({"type": "http", "headers": headers})
+        assert body_timeout(request, room, "text") == 30
+        assert body_timeout(request, room, "state") == 8
+        for incomplete in (headers[:1], headers[1:], headers * 2):
+            assert body_timeout(Request({"type": "http", "headers": incomplete}), room, "text") == 8
+
+        async def interrupted():
+            yield b'{"text":'
+            room.forget(token)
+            yield b'"private"}'
+
+        result = await client.post(
+            "/visit/text", content=interrupted(), headers={"content-type": "application/json"}
+        )
+        assert result.status_code == 401 and not room.visitors
+        assert body_timeout(request, room, "text") == 8
 
 
 def test_rotating_an_invitation_near_expiry_has_a_new_id_even_with_same_deadline(room):

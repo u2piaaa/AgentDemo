@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowUp, BookOpen, Check, Clock3, Copy, FileText, LogOut, MessageSquare, Square, Trash2 } from "lucide-react";
 import { Brand, ExitNotice, Gate } from "./Gate";
 import { Source, starter } from "./Source";
-import { describe, sessionError, visit, VisitError, type Snapshot, type Turn } from "./client";
+import { describe, sessionError, visit, VisitError, type Fact, type Snapshot, type Turn } from "./client";
 import "../base.css";
 import "./guest.css";
 
@@ -41,7 +41,7 @@ function Answer({turn}: {turn: Turn}) {
 }
 
 export function GuestApp() {
-  const [info, setInfo] = useState<Snapshot | null>(null);
+  const [info, setInfo] = useState<(Snapshot & {sourceRevision: number}) | null>(null);
   const [saved, setSaved] = useState("");
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,6 +49,7 @@ export function GuestApp() {
   const preventRestore = useRef(false);
   const [checking, setChecking] = useState(true);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState("");
   const [network, setNetwork] = useState("");
   const [pane, setPane] = useState<"chat" | "source">("chat");
   const [generation, setGeneration] = useState(0);
@@ -56,6 +57,7 @@ export function GuestApp() {
   const latest = useRef(-1);
   const fullRevision = useRef(-1);
   const viewer = useRef<string | undefined>(undefined);
+  const shown = useRef<Snapshot | null>(null);
   const retryTurn = useRef<{id: string; question: string; text: string} | null>(null);
   const lastConnection = useRef(Date.now());
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -63,11 +65,14 @@ export function GuestApp() {
   const follow = useRef(true);
   const working = info?.turns.at(-1)?.state === "working";
 
+  useEffect(() => { shown.current = info; }, [info]);
+
   function clearSession(message: string) {
     epoch.current++;
     latest.current = -1;
     fullRevision.current = -1;
     viewer.current = undefined;
+    shown.current = null;
     retryTurn.current = null;
     setGeneration(n => n + 1);
     setInfo(null);
@@ -77,6 +82,7 @@ export function GuestApp() {
     setChecking(false);
     setQuestion("");
     setError(message);
+    setConflict("");
     setNetwork("");
   }
 
@@ -122,11 +128,12 @@ export function GuestApp() {
     if (latest.current > result.revision) return;
     latest.current = result.revision;
     viewer.current = result.viewer;
-    setInfo(result);
-    if (result.text !== undefined) {
-      fullRevision.current = result.revision;
-      setSaved(result.text);
-    }
+    // An answer-only reply is complete only when the host confirmed that
+    // our last synchronized source still applies to this revision.
+    if (result.text !== undefined || result.text_unchanged === true) fullRevision.current = result.revision;
+    // User actions refer to the rendered document, even if a newer poll is pending.
+    setInfo({...result, sourceRevision: fullRevision.current});
+    if (result.text !== undefined) setSaved(result.text);
     const pending = retryTurn.current;
     if (pending && result.turns.some(turn => turn.id === pending.id)) {
       setQuestion(value => value.trim() === pending.question ? "" : value);
@@ -142,7 +149,7 @@ export function GuestApp() {
   async function sync(initial = false) {
     const task = epoch.current;
     try {
-      const result = await visit<Snapshot | undefined>("state", {}, viewer.current, fullRevision.current);
+      const result = await visit<Snapshot | undefined>("state", {}, viewer.current, fullRevision.current, shown.current);
       if (task !== epoch.current) return;
       if (result) applySnapshot(result);
       else {
@@ -155,7 +162,9 @@ export function GuestApp() {
       if (sessionError(err)) clearSession(err.status === 410 ? ended :
         initial ? "" : "访问已结束，请向邀请人索取新的安全码。");
       else if (initial) clearSession(describe(err));
-      else setNetwork("连接中断，正在重试…");
+      else if (err instanceof DOMException && err.name === "TimeoutError") {
+        setNetwork("同步超时，正在重试。请先复制未发送的草稿，若仍超时可刷新当前页面恢复已保存的资料。");
+      } else setNetwork("连接中断，正在重试…");
     } finally {
       if (task === epoch.current) setChecking(false);
     }
@@ -217,6 +226,32 @@ export function GuestApp() {
     }
   }, [info?.revision, pane]);
 
+  async function refreshChangedSource(err: VisitError) {
+    // Supersede older polls without replaying the action that was just declined.
+    const task = ++epoch.current;
+    setBusy(true);
+    setConflict(err.message);
+    await sync();
+    if (task === epoch.current) setBusy(false);
+  }
+
+  async function drawMap(current: () => boolean) {
+    const task = epoch.current;
+    setConflict("");
+    try {
+      const data = await visit<{sources: Fact[]}>("map", {}, info?.viewer, info?.sourceRevision);
+      return task === epoch.current ? data.sources : null;
+    } catch (err) {
+      if (task !== epoch.current || !current()) return null;
+      if (err instanceof VisitError && err.code === "text_changed") {
+        await refreshChangedSource(err);
+        return null;
+      }
+      disconnected(err);
+      throw err;
+    }
+  }
+
   async function command(
     action: "join" | "text" | "ask" | "clear" | "stop",
     payload?: Record<string,string>,
@@ -225,16 +260,20 @@ export function GuestApp() {
     const id = ++epoch.current;
     setBusy(true);
     setError("");
+    setConflict("");
     try {
-      const result = await visit(action, payload, viewer.current);
-      if (id !== epoch.current) return false;
+      const result = await visit(action, payload, info?.viewer, info?.sourceRevision, info);
+      if (id !== epoch.current || result.revision < latest.current) return false;
       if (action === "join") markExit(false);
       if (action === "clear") { setQuestion(""); retryTurn.current = null; setGeneration(n => n+1); }
       applySnapshot(result);
       return true;
     } catch (err) {
       if (id !== epoch.current) return false;
-      if (sessionError(err) && (action !== "join" || err.status === 410)) disconnected(err);
+      if (err instanceof VisitError && err.code === "text_changed") {
+        if (action === "ask") retryTurn.current = null;
+        await refreshChangedSource(err);
+      } else if (sessionError(err) && (action !== "join" || err.status === 410)) disconnected(err);
       else if (preventRestore.current && err instanceof VisitError && err.status === 409) setError(unresolved);
       else setError(describe(err));
       return false;
@@ -287,9 +326,9 @@ export function GuestApp() {
       <button aria-pressed={pane === "chat"} onClick={() => setPane("chat")}><MessageSquare size={16}/>对话</button>
       <button aria-pressed={pane === "source"} onClick={() => setPane("source")}><BookOpen size={16}/>资料与图谱</button>
     </nav>
-    {(network || error) && <p className="guest-error guest-alert" role="alert">{network || error}</p>}
+    {(conflict || network || error) && <p className="guest-error guest-alert" role="alert">{conflict}{network || error}</p>}
     <main>
-      <Source key={generation} text={saved} viewer={info.viewer} busy={busy || working || !!network} disconnected={disconnected}
+      <Source key={generation} text={saved} drawMap={drawMap} busy={busy || working || !!network}
         setSource={text => command("text", {text})} ask={openQuestion} dismiss={() => openQuestion()} />
       <section className="guest-chat" aria-label="访客对话">
         <div className="guest-chat-top">

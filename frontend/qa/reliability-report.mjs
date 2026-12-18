@@ -35,22 +35,27 @@ const guide = readFileSync(resolve(out, "AgentDemo-使用指南.html"), "utf8");
 assert(guide.includes("Windows x64 · " + version) && guide.includes(digest) && guide.includes(revision),
   "Generate the guide first from this checkout and the same installer");
 const title = "AgentDemo " + version + " 使用与验收";
-const headings = ["开启与关闭", "访客页面", "核对原文", "数据去向", "仓库调整", "改进过程", "测试结果", "升级回退"];
+const headings = ["开启与关闭", "访客页面", "核对原文", "数据去向", "仓库调整", "改进过程", "测试结果", "公网实测", "升级回退"];
 const sections = record.split(/^## /m).slice(1);
 assert.equal(sections.length, headings.length);
 const evidence = [
   [
     ["remote-transport", "临时地址的连接方式。这里模拟已校验的连接器，展示选择仅 TCP 后需要重新确认"],
+    ["remote-limit", "模拟地址申请遇到 429，备用入口仅在点击后打开设置"],
+    ["remote-localhost-run", "模拟系统 OpenSSH 可用。备用入口默认未授权，主人核对后手动开启"],
     ["remote-setup", "本机设置中的自管 HTTPS 地址、独立端口、访问时长和模型选项"],
     ["remote-open", "只把访客端口交给隧道，地址与安全码分开发送"],
   ],
   [
+    ["remote-loading-light", "人为延迟脚本加载。浅色页面显示等待提示，还不能输入安全码"],
+    ["remote-loading-dark", "深色等待页同样不接收安全码。脚本就绪后再继续"],
     ["remote-gate", "访客第一次进入时使用一次性安全码，无需本机账号"],
     ["remote-gate-mobile", "在 320 像素窄屏阅读访问范围并输入安全码"],
     ["remote-dark", "另一位访客在独立的深色页面中使用自己的资料"],
   ],
   [
     ["remote-workspace", "从访客自己的资料核对工单 TK-7810 和原文"],
+    ["remote-review", "另一标签页更换资料后，旧页保留问题并显示最新资料，等访客核对后再提问"],
     ["remote-source-mobile", "手机布局中的资料编辑区与知识图谱入口"],
     ["remote-graph-mobile", "核对负责人和预算，点引用提问回到输入框"],
     ["remote-chat-mobile", "窄屏中展开本地摘录引文"],
@@ -71,7 +76,7 @@ function gallery(index) {
     rows.map(([name, alt]) => {
       const png = readFileSync(resolve(visitor, name + ".png"));
       assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-      return h("figure", {key: name, className: name.endsWith("-mobile") ? "phone" : undefined}, h("figcaption", null, alt),
+      return h("figure", {key: name, className: name.endsWith("-mobile") || name.startsWith("remote-loading-") ? "phone" : undefined}, h("figcaption", null, alt),
         h("img", {src: "data:image/png;base64," + png.toString("base64"), alt}));
     }));
 }
@@ -102,7 +107,7 @@ const body = h("body", {id: "top"},
     h("div", {className: "intro"},
       h("p", null, "2026 年 12 月 18 日　/　使用与验收"),
       h("h1", null, "邀请别人使用临时访客空间"),
-      h("p", null, "打开本机工作区的远程访问设置，按需要选择隧道和时长。展开实测画面可离线查看操作。示例画面来自本机 HTTPS 转发，使用虚构资料和示例域名。"),
+      h("p", null, "打开本机工作区的远程访问设置，按需要选择隧道和时长。展开实测画面可离线查看操作。示例画面来自模拟连接器和本机 HTTPS 转发，使用虚构资料和示例域名。公网实测另列，不展示临时地址和安全码。"),
       h("div", {className: "artifact"},
         link("AgentDemo-使用指南.html", "完整使用指南"),
         link(repo + "/commit/" + revision, "源码 " + revision.slice(0, 8)),
@@ -138,6 +143,9 @@ try {
     const result = await new AxeBuilder({page}).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze();
     assert.deepEqual(result.violations.map(v => v.id), []);
   }
+  await page.getByRole("link", {name: "公网实测", exact:true}).click();
+  assert.equal(new URL(page.url()).hash, "#s7");
+  assert.match(await page.locator("#s7 h2").innerText(), /真实公网验证/);
   await page.getByRole("link", {name: "核对原文", exact:true}).click();
   assert.equal(new URL(page.url()).hash, "#s2");
   await page.getByRole("link", {name: "完整使用指南"}).click();

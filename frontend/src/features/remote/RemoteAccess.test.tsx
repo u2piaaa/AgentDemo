@@ -95,6 +95,22 @@ it("does not download a connector or select the owner's default external service
   expect(api.mock.calls.some(([request]) => request.action === "start")).toBe(false);
 });
 
+it("lets a manual recheck supersede a pending cached status without starting a provider", async () => {
+  api.mockResolvedValue({...off, connector: "missing"});
+  await openSettings();
+  let finish!: (next: RemoteAccessState) => void;
+  api.mockReturnValueOnce(new Promise(resolve => {finish = resolve;})).mockResolvedValue(off);
+  await tick();
+  const pending = api.mock.calls.at(-1)!;
+  expect(pending[0]).toEqual({action: "status"});
+  await click("刷新状态");
+  expect(pending[1]?.aborted).toBe(true);
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "status", refresh: true});
+  await act(async () => finish({...off, connector: "missing"}));
+  expect(screen.queryByRole("button", {name: "下载并校验 cloudflared"})).toBeNull();
+  expect(api.mock.calls.every(([cmd]) => cmd.action === "status")).toBe(true);
+});
+
 it("shows preparation, live download size and progress, then cancels without starting access", async () => {
   api.mockResolvedValue({...off, connector: "missing"});
   await openSettings();
@@ -169,6 +185,9 @@ it("protects explicit custom routing and revokes consent on a model change", asy
   });
   expect(screen.getByText("http://127.0.0.1:18777")).toBeTruthy();
   expect(screen.getByText(/公共域名|公网连通性/)).toBeTruthy();
+  expect(screen.getByText(/临时域名.*重新开启/)).toBeTruthy();
+  expect(screen.getByText(/另行停止外部转发/)).toBeTruthy();
+  expect(screen.queryByText(/Cloudflare/)).toBeNull();
 });
 
 it("requires a new decision if a service changes model under the same ID or settings are reverted", async () => {
@@ -223,6 +242,7 @@ it("shows a rejected configuration without misreporting a connection outage", as
   expect(screen.queryByText(/可能仍在继续/)).toBeNull();
   expect(button("开启远程访问").disabled).toBe(false);
   await click("刷新状态");
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "status", refresh: true});
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -251,6 +271,10 @@ it("retains an invite through startup, copies code and address separately, and r
   expect(button("关闭远程访问").disabled).toBe(false);
   await tick();
   expect(document.body.textContent).not.toContain(code);
+  expect(screen.getByText(/临时地址.*几分钟/)).toBeTruthy();
+  expect(screen.getByText(/看到「进入访客空间」后再.*安全码/)).toBeTruthy();
+  expect(screen.getByText(/安全码过期.*换一个安全码/)).toBeTruthy();
+  expect(screen.queryByText(/另行停止外部转发/)).toBeNull();
   await click("复制访客地址");
   await click("复制安全码");
   expect(writeText.mock.calls).toEqual([[active.url], [code]]);
@@ -504,4 +528,129 @@ it("never sends a quick tunnel transport when switching to a custom origin", asy
     origin: "https://visit.example.test", port: 17837,
   });
   expect(screen.queryByText(/连接方式/)).toBeNull();
+});
+
+const alternative = () => screen.getByRole<HTMLInputElement>("radio", {name: "localhost.run 临时地址"});
+const cloudflare = () => screen.getByRole<HTMLInputElement>("radio", {name: "Cloudflare 临时地址"});
+const readySSH = {...off, openssh: "ready"} as const;
+
+it("offers localhost.run after Cloudflare 429 only on request and with fresh consent", async () => {
+  api.mockResolvedValue(readySSH);
+  await openSettings();
+  expect(cloudflare().checked).toBe(true);
+  expect(alternative().checked).toBe(false);
+  consent();
+  api.mockResolvedValue({...readySSH, state: "error", message: "Cloudflare 暂时限制申请临时地址（429）。"});
+  await click("开启远程访问");
+  await tick(60000);
+  expect(screen.queryByRole("radio")).toBeNull();
+  await click("改用 localhost.run");
+  expect(alternative().checked).toBe(true);
+  expect(document.activeElement).toBe(alternative());
+  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+  expect(button("开启远程访问").disabled).toBe(true);
+  expect(screen.getByText(/Windows.*OpenSSH.*独立访客入口/)).toBeTruthy();
+  expect(screen.getByText(/localhost\.run.*安全码.*会话 Cookie.*提交内容.*保留日志/)).toBeTruthy();
+  expect(screen.queryByRole("link")).toBeNull();
+  await tick();
+  expect(api.mock.calls.filter(([command]) => command.action !== "status")).toHaveLength(1);
+  consent();
+  const ssh = {...active, mode: "localhost_run", openssh: "ready", url: "https://generated.example.test"} as const;
+  api.mockResolvedValueOnce({...ssh, state: "starting", url: null, code}).mockResolvedValue(ssh);
+  await click("开启远程访问");
+  expect(api.mock.calls.at(-1)?.[0]).toStrictEqual({
+    action: "start", mode: "localhost_run", minutes: 15, model_id: "local", confirmed: true,
+  });
+  expect(screen.getByText("连接方式 · localhost.run（OpenSSH）")).toBeTruthy();
+  expect(screen.queryByRole("button", {name: "复制安全码"})).toBeNull();
+  await tick();
+  expect(screen.getByText("连接方式 · localhost.run（OpenSSH）")).toBeTruthy();
+  expect(screen.getByText(ssh.url)).toBeTruthy();
+  expect(screen.getByText(/localhost\.run.*安全码.*会话 Cookie.*提交内容.*保留日志/)).toBeTruthy();
+  expect(screen.queryByText(/Cloudflare|另行停止外部转发/)).toBeNull();
+  await click("复制安全码");
+  expect(writeText).toHaveBeenLastCalledWith(code);
+  api.mockResolvedValue(readySSH);
+  await click("关闭远程访问");
+  await click("设置远程访问");
+  expect(cloudflare().checked).toBe(true);
+  expect(button("开启远程访问").disabled).toBe(true);
+  expect(JSON.stringify([location.href, localStorage, sessionStorage])).not.toContain("localhost_run");
+});
+
+it.each([
+  [undefined, /未能确认.*OpenSSH/],
+  ["missing", /可选功能.*OpenSSH 客户端/],
+  ["unsupported", /不支持.*OpenSSH/],
+  ["unverified", /OpenSSH.*未通过校验/],
+] as const)("blocks the alternative when OpenSSH is %s without downloading a connector", async (openssh, reason) => {
+  api.mockResolvedValue({...off, connector: "missing", openssh});
+  await openSettings();
+  fireEvent.click(alternative());
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryByRole("button", {name: "下载并校验 cloudflared"})).toBeNull();
+  expect(screen.getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+  expect(button("开启远程访问").disabled).toBe(true);
+  api.mockResolvedValue({...readySSH, connector: "missing"});
+  await tick();
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  expect(button("开启远程访问").disabled).toBe(false);
+  expect(api.mock.calls.every(([command]) => command.action === "status")).toBe(true);
+});
+
+it("never passes a port, domain, TCP setting or previous consent to localhost.run", async () => {
+  api.mockResolvedValue(readySSH);
+  await openSettings();
+  fireEvent.change(transportControl(), {target: {value: "http2"}});
+  consent();
+  fireEvent.click(alternative());
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  fireEvent.click(screen.getByRole("radio", {name: "自管隧道"}));
+  fireEvent.change(screen.getByLabelText("公开网址"), {target: {value: "https://visit.example.test"}});
+  fireEvent.change(screen.getByLabelText("访问时长"), {target: {value: "60"}});
+  consent();
+  fireEvent.click(alternative());
+  expect(screen.queryByLabelText("连接方式")).toBeNull();
+  expect(screen.queryByLabelText("公开网址")).toBeNull();
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  api.mockResolvedValue({...readySSH, openssh: "unverified"});
+  await tick();
+  api.mockResolvedValue(readySSH);
+  await tick();
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  api.mockRejectedValueOnce(new ApiError(400, "请刷新后重试。"));
+  await click("开启远程访问");
+  expect(api.mock.calls.at(-1)?.[0]).toStrictEqual({
+    action: "start", mode: "localhost_run", minutes: 60, model_id: "local", confirmed: true,
+  });
+  expect(button("开启远程访问").disabled).toBe(true);
+  await tick(30000);
+  expect(api.mock.calls.filter(([command]) => command.action !== "status")).toHaveLength(1);
+});
+
+it("drops a disconnected localhost.run invitation without reopening it or switching providers", async () => {
+  api.mockResolvedValue({...readySSH, connector: "missing"});
+  await openSettings();
+  fireEvent.click(alternative());
+  consent();
+  api.mockResolvedValueOnce({...active, mode: "localhost_run", connector: "missing", openssh: "ready", code})
+    .mockResolvedValue({...readySSH, connector: "missing", state: "error", message: "隧道已断开，本次访问已结束。"});
+  await click("开启远程访问");
+  await click("显示安全码");
+  expect(screen.getByText(code)).toBeTruthy();
+  await tick();
+  expect(screen.getByRole("alert").textContent).toContain("隧道已断开");
+  expect(document.body.textContent).not.toContain(code);
+  expect(screen.queryByRole("button", {name: "改用 localhost.run"})).toBeNull();
+  expect(screen.queryByRole("button", {name: "复制安全码"})).toBeNull();
+  await tick(60000);
+  await click("设置远程访问");
+  expect(cloudflare().checked).toBe(true);
+  fireEvent.click(alternative());
+  expect(button("开启远程访问").disabled).toBe(true);
+  expect(api.mock.calls.filter(([command]) => command.action !== "status")).toHaveLength(1);
 });

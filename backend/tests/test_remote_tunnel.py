@@ -92,7 +92,7 @@ def process(program, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "port", [True, False, 80, 0, -1, 65536, 8000, 5173, 5173.0, "1234", "x --token"]
+    "port", [True, False, 80, 0, -1, 65536, 8000, 5173, 5432, 5173.0, "1234", "x --token"]
 )
 async def test_port_is_strictly_an_allowed_integer(tmp_path, process, port):
     with pytest.raises(TunnelError, match="^invalid_port$"):

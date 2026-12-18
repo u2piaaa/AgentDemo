@@ -253,6 +253,8 @@ async def generate(visit: Visit, guest: Visitor, turn: dict) -> None:
                     return
                 turn["answer"] += stream.push(delta)
                 guest.revision += 1
+        if guest.generating is not asyncio.current_task():
+            return
         final = stream.finish(visible_text).strip()
         if not final:
             raise ValueError("No visible answer")
@@ -260,6 +262,10 @@ async def generate(visit: Visit, guest: Visitor, turn: dict) -> None:
     except asyncio.CancelledError:
         raise
     except Exception:
+        # A cancelled stream may raise from its transport during shutdown.
+        # A terminal answer has already been delivered and must stay immutable.
+        if guest.generating is not asyncio.current_task():
+            return
         # Do not send downstream HTTP errors, endpoints or credentials to the visitor.
         turn.update(state="error", answer="模型没有返回完整答复，请稍后重试或联系邀请人。")
     finally:
@@ -283,6 +289,9 @@ def ask(visit: Visit, guest: Visitor, question: str, turn_id: str):
         raise HTTPException(429, "提问过于频繁，请稍后再试。")
     sources = excerpts(guest.text, question) if guest.text else []
     turn = {
+        # A visitor's revision advances even when history is cleared. Unlike a
+        # client-generated request id it cannot be reused for another answer.
+        "serial": guest.revision + 1,
         "id": turn_id,
         "question": question,
         "sources": sources,

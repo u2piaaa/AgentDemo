@@ -15,7 +15,9 @@ from uvicorn.protocols.http.h11_impl import H11Protocol
 from app.core.config import get_settings
 from app.core.loopback import listeners
 from app.remote.gateway import VisitorGateway
+from app.remote.localhost_run import LocalhostRunTunnel, openssh_status, valid_origin as lhr_origin
 from app.remote.tunnel import (
+    RESERVED_PORTS,
     QuickTransport,
     QuickTunnel,
     TunnelError,
@@ -37,18 +39,28 @@ ISSUES = {
     "invalid_port": "无法确认转发端口属于当前访客服务。",
     "busy": "连接器正在使用，请稍后重试。",
     "launch": "连接器未能启动，请检查本机网络和程序权限。",
-    "quick_rate_limit": "Cloudflare 暂时限制申请临时地址（429）。切换协议无法解除限制，请稍后重试或选择自管隧道。",
+    "quick_rate_limit": "Cloudflare 暂时限制申请临时地址（429）。切换协议无法解除限制，请稍后重试，或手动选择 localhost.run 或自管隧道。",
     "quick_rejected": "Cloudflare 拒绝了临时地址申请。本次未开启，请核对网络策略或选择自管隧道。",
     "quick_unavailable": "暂时无法从 Cloudflare 申请临时地址。请检查网络，稍后重试或选择自管隧道。",
     "quick_setup": "连接器在建立隧道前退出。本次未开启，请检查网络和连接器版本，或选择自管隧道。",
     "timeout": "连接超时。请检查本机网络能否访问 Cloudflare 的 7844 端口。若网络策略允许，可尝试 TCP（HTTP/2）或选择自管隧道。",
     "timeout_http2": "TCP 连接超时。请确认网络允许向 Cloudflare 的 TCP 7844 端口发起出站连接，或选择自管隧道。",
+    "ssh_missing": "未找到系统 OpenSSH 客户端。请在 Windows 可选功能中安装后刷新，或选择其他方式。",
+    "ssh_unsupported": "这台电脑不支持通过系统 OpenSSH 连接 localhost.run。可以选择自管隧道。",
+    "ssh_unverified": "无法验证系统 OpenSSH 或 localhost.run 的身份。本次访问已关闭，请核对后再试。",
+    "ssh_connect": "未能连接 localhost.run。请检查网络是否允许出站连接 TCP 22，或选择其他方式。",
+    "ssh_timeout": "连接 localhost.run 超时。请稍后手动重试或选择其他方式。",
+    "ssh_address": "未取得可信的 localhost.run 临时地址。本次访问已关闭，请稍后重试。",
     "disconnected": "隧道已断开，本次访问已结束。请重新开启并分享新地址。",
 }
 
 
 class Command(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class Status(Command):
+    refresh: bool = False
 
 
 class Install(Command):
@@ -67,8 +79,8 @@ class Current(Command):
 
 
 class Start(Install):
-    mode: Literal["custom", "quick"]
-    # Omit the default on serialization so a custom command can round-trip without this key.
+    mode: Literal["custom", "quick", "localhost_run"]
+    # Only Cloudflare understands this option. Omit the default on round-tripping.
     transport: QuickTransport = Field(default="auto", exclude_if=lambda value: value == "auto")
     minutes: Literal[15, 60, 240, 480] = 15
     model_id: str = Field(default="local", max_length=80)
@@ -84,10 +96,10 @@ class Start(Install):
 
     @model_validator(mode="after")
     def validate_mode(self):
+        if self.mode != "quick" and "transport" in self.model_fields_set:
+            raise ValueError("只有 Cloudflare 临时地址接受连接方式选项。")
         if self.mode == "custom":
-            if "transport" in self.model_fields_set:
-                raise ValueError("自管隧道不接受临时地址的连接方式。")
-            if self.port is None or not self.origin or self.port in {5173, 8000}:
+            if self.port is None or not self.origin or self.port in RESERVED_PORTS:
                 raise ValueError("需要独立的转发端口和公开域名。")
             self.origin = public_origin(self.origin)
         elif self.port is not None or self.origin is not None:
@@ -182,6 +194,8 @@ class RemoteService:
         self._closing = False
         self._connector: str | None = None
         self._checked = 0.0
+        self._openssh: str | None = None
+        self._ssh_checked = 0.0
         self.owner = None
         self._progress = None
 
@@ -192,8 +206,20 @@ class RemoteService:
             self._checked = time.monotonic()
         return self._connector
 
-    async def status(self, code=None):
-        connector = await self.connector()
+    async def openssh(self, *, refresh=False) -> str:
+        # Local capability only. Opening settings must never launch ssh or contact a relay.
+        if self._openssh is None or refresh or time.monotonic() - self._ssh_checked > 30:
+            try:
+                self._openssh = await openssh_status()
+            except Exception:
+                # A broken optional Windows feature must not prevent a host from stopping.
+                self._openssh = "unverified"
+            self._ssh_checked = time.monotonic()
+        return self._openssh
+
+    async def status(self, code=None, *, refresh=False):
+        connector = await self.connector(refresh=refresh)
+        openssh = await self.openssh(refresh=refresh)
         visit = self.visit
         if visit:
             visit.prune()
@@ -203,6 +229,7 @@ class RemoteService:
         data = {
             "state": self.state if visit or self.state in {"installing", "error"} else "off",
             "connector": connector,
+            "openssh": openssh,
             "message": self.message,
             "download": self._progress if self.state == "installing" else None,
             "share_id": visit.share_id if visit else None,
@@ -277,6 +304,10 @@ class RemoteService:
             status = await self.connector(refresh=True)
             if status != "ready":
                 raise HTTPException(409, ISSUES[status])
+        if config.mode == "localhost_run":
+            ssh = await self.openssh(refresh=True)
+            if ssh != "ready":
+                raise HTTPException(409, ISSUES.get(f"ssh_{ssh}", ISSUES["ssh_unverified"]))
         self._available()
         visit = Visit(config.mode, config.minutes, model, transport=config.transport)
         try:
@@ -295,13 +326,13 @@ class RemoteService:
         try:
             with listeners(config.port or 0) as sockets:
                 visit.port = sockets[0].getsockname()[1]
-                if visit.port in {*self.reserved, 8000, 5173}:
+                if visit.port in self.reserved or visit.port in RESERVED_PORTS:
                     raise OSError("Reserved port")
                 await self._run(visit, config, gateway, sockets)
                 if time.time() >= visit.expires or time.monotonic() >= visit.deadline:
                     note = "本次远程访问已到期。"
         except TunnelError as exc:
-            self._checked = 0
+            self._checked = self._ssh_checked = 0
             reason = exc.code
             if reason == "timeout" and visit.transport == "http2":
                 reason = "timeout_http2"
@@ -325,18 +356,28 @@ class RemoteService:
                     if runner.done() or self._stop.is_set():
                         return
                     await asyncio.sleep(0.02)
-            if config.mode == "quick":
-                tunnel = QuickTunnel(self.home)
-                url = await first_or_stop(
-                    tunnel.start(visit.port, transport=config.transport), self._stop
-                )
+            origin = config.origin
+            if config.mode != "custom":
+                if config.mode == "quick":
+                    tunnel = QuickTunnel(self.home)
+                    start = tunnel.start(visit.port, transport=config.transport)
+                else:
+                    tunnel = LocalhostRunTunnel(self.home)
+                    start = tunnel.start(visit.port)
+                url = await first_or_stop(start, self._stop)
                 if not url:
                     return
-                origin = public_origin(url)
-                if not origin.endswith(".trycloudflare.com") or not tunnel.running:
+                try:
+                    origin = public_origin(url)
+                except ValueError:
+                    raise TunnelError("disconnected") from None
+                allowed = (
+                    origin.endswith(".trycloudflare.com")
+                    if config.mode == "quick"
+                    else lhr_origin(url)
+                )
+                if not allowed or not tunnel.running:
                     raise TunnelError("disconnected")
-            else:
-                origin = config.origin
             if self._stop.is_set() or not visit.active:
                 return
             visit.origin = origin

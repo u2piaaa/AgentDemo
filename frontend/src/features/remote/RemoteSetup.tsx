@@ -1,9 +1,10 @@
-import { Download, Globe2, LoaderCircle, Network } from "lucide-react";
+import { Cable, Download, Globe2, LoaderCircle, Network } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import type { Model } from "../workspace/types";
-import { durations, publicOrigin, validPort, type Duration, type QuickTransport, type RemoteAccessState, type RemoteCommand } from "./remoteAccessApi";
+import { durations, publicOrigin, validPort, type Duration, type QuickTransport, type RemoteAccessState, type RemoteCommand, type RemoteMode } from "./remoteAccessApi";
 
 export const transportLabels: Record<QuickTransport, string> = {auto: "自动", http2: "仅 TCP（HTTP/2）"};
+export const localhostRunPrivacy = "localhost.run 可读取安全码、会话 Cookie 和提交内容，并可能保留日志。";
 
 export function ModelDestination({ model, local }: { model?: Model; local: boolean }) {
   if (local) return <p>本地摘录从访客自己的文字中查找原文，不调用对话模型。</p>;
@@ -16,12 +17,14 @@ export function ModelDestination({ model, local }: { model?: Model; local: boole
 export function ForwardTarget({ port }: { port: string }) {
   return <div className="remote-target">
     {validPort(port) && <div>隧道转发到 <code dir="ltr">{"http://127.0.0.1:" + Number(port)}</code></div>}
-    <p>保留公开域名的 <code>Host</code>，设置 <code>X-Forwarded-Proto: https</code>。切勿将隧道指向工作区的 5173 或 8000 端口。</p>
+    <p>保留公开域名的 <code>Host</code>，设置 <code>X-Forwarded-Proto: https</code>。切勿转发工作区或数据库端口（5173、5432、8000）。</p>
   </div>;
 }
 
 type SetupProps = {
   connector: RemoteAccessState["connector"];
+  openssh?: RemoteAccessState["openssh"];
+  initialMode: "quick" | "localhost_run";
   models: Model[];
   busy: boolean;
   pending: RemoteCommand["action"] | null;
@@ -47,14 +50,28 @@ function Connector({connector, submit}: Pick<SetupProps, "connector" | "submit">
     {(connector === "missing" || connector === "unverified") &&
       <details>
         <summary>手动放置连接器</summary>
-        <p>从 GitHub 的 Cloudflare 官方发行页获取 Windows amd64 文件，按随附文档核对版本与校验值。重命名后放到工作区的 <code>.local/desktop/connectors/cloudflared.exe</code>。校验状态最多需要 30 秒更新。</p>
+        <p>从 GitHub 的 Cloudflare 官方发行页获取 Windows amd64 文件，按随附文档核对版本与校验值。重命名后放到工作区的 <code>.local/desktop/connectors/cloudflared.exe</code>。放置完成后点「刷新状态」重新校验。</p>
       </details>}
   </div>;
 }
 
-export function RemoteSetup({connector, models, busy, pending, submit}: SetupProps) {
+function OpenSSH({openssh, id}: Pick<SetupProps, "openssh"> & {id: string}) {
+  const problem = openssh ? {
+    ready: "",
+    missing: "请在 Windows「可选功能」中安装「OpenSSH 客户端」。安装后点「刷新状态」重新检查。",
+    unverified: "Windows OpenSSH 未通过校验，请检查系统组件。",
+    unsupported: "当前系统不支持使用 Windows OpenSSH 连接。",
+  }[openssh] : "未能确认 Windows OpenSSH 状态，请刷新状态或更新客户端。";
+  return <>
+    <p id={id}>使用 Windows 自带的 OpenSSH，仅转发本次独立访客入口。{localhostRunPrivacy}
+      带宽共享，地址可能轮换，不保证速度或持续可用。停止分享或退出客户端会自动断开。</p>
+    {problem && <p className="remote-warning" role="status">{problem}</p>}
+  </>;
+}
+
+export function RemoteSetup({connector, openssh, initialMode, models, busy, pending, submit}: SetupProps) {
   const id = useId();
-  const [mode, setMode] = useState<"quick" | "custom">("quick");
+  const [mode, setMode] = useState<RemoteMode>(initialMode);
   const [transport, setTransport] = useState<QuickTransport>("auto");
   const [minutes, setMinutes] = useState<Duration>(15);
   const [modelId, setModelId] = useState("local");
@@ -63,19 +80,24 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
   const [consent, setConsent] = useState<symbol>();
   const model = models.find(m => m.id === modelId);
   const origin = publicOrigin(address);
+  const usingSSH = mode === "localhost_run";
+  const sshReady = usingSSH && openssh === "ready";
   // A catalog refresh may change the host or model behind the same ID.
   // Any change, including switching back, requires a fresh acknowledgement.
   const scope = useMemo(() => Symbol(), [
-    mode, transport, minutes, modelId, model?.name, model?.host, model?.provider, origin, port,
+    mode, transport, sshReady, minutes, modelId, model?.name, model?.host, model?.provider, origin, port,
   ]);
   const confirmed = consent === scope;
-  const ready = (mode === "quick" ? connector === "ready" : !!origin && validPort(port)) &&
-    (modelId === "local" || !!model?.host);
+  const canConnect = mode === "quick" ? connector === "ready" : usingSSH ? sshReady : !!origin && validPort(port);
+  const ready = canConnect && (modelId === "local" || !!model?.host);
   const launch = () => {
     if (!confirmed || !ready || busy) return;
     const common = {action: "start", minutes, model_id: modelId, confirmed: true} as const;
     if (mode === "quick") submit(transport === "auto" ? {...common, mode} : {...common, mode, transport});
-    else if (origin) submit({...common, mode, origin, port: Number(port)});
+    else if (mode === "localhost_run") {
+      setConsent(undefined);
+      submit({...common, mode});
+    } else if (origin) submit({...common, mode, origin, port: Number(port)});
   };
   return <fieldset className="remote-setup" disabled={busy}>
     <legend className="sr-only">访客入口设置</legend>
@@ -83,6 +105,14 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
       <label>
         <input type="radio" name={id} checked={mode === "quick"} onChange={() => setMode("quick")}/>
         <Globe2 size={16} aria-hidden="true"/>Cloudflare 临时地址
+      </label>
+      <label>
+        <input type="radio" name={id} checked={usingSSH} autoFocus={initialMode === "localhost_run"}
+          onChange={() => {
+            setMode("localhost_run");
+            setTransport("auto");
+          }}/>
+        <Cable size={16} aria-hidden="true"/>localhost.run 临时地址
       </label>
       <label>
         <input type="radio" name={id} checked={mode === "custom"} onChange={() => {
@@ -106,7 +136,7 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
           通常保持自动。若 UDP 受限且允许向 Cloudflare 发起 TCP 7844 出站连接，可选「仅 TCP」。收到 429 请稍后再试，切换协议无法解除限流。
         </small>
       </details>}
-    </> : <>
+    </> : usingSSH ? <OpenSSH openssh={openssh} id={id + "-ssh"} /> : <>
       <p>使用你的 HTTPS 域名和隧道服务。访客数据会经过你配置的转发服务，应用只启动本机访客入口。</p>
       <div className="remote-fields">
         <label>公开网址
@@ -124,7 +154,7 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
         只填以 https:// 开头的公开域名，请勿包含路径、参数或凭据。
       </small>
       <small id={id + "-port"} className={validPort(port) ? "" : "remote-invalid"}>
-        请选择 1024 到 65535 之间的空闲端口。
+        请选择 1024 到 65535 之间的空闲端口，避开 5173、5432 和 8000。
       </small>
       <ForwardTarget port={port} />
     </>}
@@ -146,7 +176,9 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
     <ModelDestination local={modelId === "local"} model={model} />
     <p>仅邀请信任的人，最多同时接入 5 位。关窗到托盘或刷新网页会保留分享。锁定工作区、切换账号、退出应用或到期时会自动关闭。</p>
     <label className="remote-consent">
-      <input type="checkbox" checked={confirmed} onChange={e => setConsent(e.target.checked ? scope : undefined)}/>
+      <input type="checkbox" checked={confirmed} disabled={usingSSH && !sshReady}
+        aria-describedby={usingSSH ? id + "-ssh" : undefined}
+        onChange={e => setConsent(e.target.checked ? scope : undefined)}/>
       我已了解访问范围和数据去向
     </label>
     <button type="button" className="primary-action" onClick={launch} disabled={!ready || !confirmed || busy}>

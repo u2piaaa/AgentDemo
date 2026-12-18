@@ -2,19 +2,24 @@ export const durations = [15, 60, 240, 480] as const;
 export type Duration = typeof durations[number];
 export type RemoteActivity = "off" | "starting" | "active";
 export type QuickTransport = "auto" | "http2";
+export type RemoteMode = "quick" | "localhost_run" | "custom";
+const sshStates = ["ready", "missing", "unverified", "unsupported"] as const;
 export type RemoteCommand =
-  | { action: "status" | "cancel-install" }
+  | { action: "status"; refresh?: boolean }
+  | { action: "cancel-install" }
   | { action: "install"; confirmed: true }
   | ({ action: "start"; confirmed: true; minutes: Duration; model_id: string } &
     ({ mode: "quick"; transport?: QuickTransport } |
+      { mode: "localhost_run"; transport?: never; origin?: never; port?: never } |
       { mode: "custom"; origin: string; port: number; transport?: never }))
   | { action: "invite" | "stop"; share_id: string };
 
 export type RemoteAccessState = {
   state: "off" | "installing" | "starting" | "active" | "error";
   connector: "missing" | "ready" | "unverified" | "unsupported" | "storage";
+  openssh?: typeof sshStates[number];
   share_id: string | null;
-  mode: "quick" | "custom" | null;
+  mode: RemoteMode | null;
   transport?: QuickTransport | null;
   url: string | null;
   port: number | null;
@@ -30,7 +35,7 @@ export type RemoteAccessState = {
 
 export function validPort(value: string) {
   const port = Number(value);
-  return /^\d{4,5}$/.test(value) && port >= 1024 && port <= 65535 && port !== 5173 && port !== 8000;
+  return /^\d{4,5}$/.test(value) && port >= 1024 && port <= 65535 && ![5173, 5432, 8000].includes(port);
 }
 
 function publicAddress(value: string) {
@@ -63,6 +68,7 @@ export function parseRemoteAccess(data: unknown, action: RemoteCommand["action"]
   const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
   if (!result || !["off", "installing", "starting", "active", "error"].includes(result.state) ||
       !["missing", "ready", "unverified", "unsupported", "storage"].includes(result.connector) ||
+      (result.openssh !== undefined && !sshStates.includes(result.openssh)) ||
       !Number.isInteger(result.guests) || result.guests < 0 ||
       (result.transport != null && (result.mode !== "quick" || !["auto", "http2"].includes(result.transport))) ||
       (result.share_id != null && typeof result.share_id !== "string") ||
@@ -73,7 +79,7 @@ export function parseRemoteAccess(data: unknown, action: RemoteCommand["action"]
       (result.port != null && (!Number.isInteger(result.port) || !validPort(String(result.port)))) ||
       (result.state === "active" && !result.url) ||
       (hasShare && (!result.share_id || !date(result.expires_at) || typeof result.model_id !== "string" ||
-        !["quick", "custom"].includes(result.mode ?? "")))) {
+        !["quick", "localhost_run", "custom"].includes(result.mode ?? "")))) {
     throw new Error("无法识别远程访问状态，请刷新后重试。");
   }
   // A status check must never recover a secret from another view.

@@ -99,6 +99,11 @@ export async function installedRemote(page) {
     await off.waitFor();
     assert.equal(await page.locator(".remote-shortcut").count(), 0, "Sharing must be off by default");
     await button(panel, "设置远程访问").click();
+    assert(await panel.getByRole("radio", {name: "Cloudflare 临时地址"}).isChecked());
+    await panel.getByRole("radio", {name: "localhost.run 临时地址"}).check();
+    assert.match(await panel.innerText(), /Windows.*OpenSSH/);
+    assert.match(await panel.innerText(), /会话 Cookie.*日志/);
+    assert(await button(panel, "开启远程访问").isDisabled());
     await panel.getByRole("radio", {name: "自管隧道"}).check();
     await panel.getByLabel("公开网址").fill(origin);
     await panel.getByLabel("本机转发端口").fill(String(port));

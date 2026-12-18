@@ -29,6 +29,7 @@ __all__ = [
     "CONNECTOR_SHA256",
     "CONNECTOR_URL",
     "CONNECTOR_VERSION",
+    "RESERVED_PORTS",
     "QuickTransport",
     "QuickTunnel",
     "TunnelError",
@@ -39,7 +40,7 @@ __all__ = [
 QuickTransport = Literal["auto", "http2"]
 
 _LOCAL = "127.0.0.1"
-_RESERVED = {5173, 8000}
+RESERVED_PORTS = frozenset({5173, 5432, 8000})
 _START_SECONDS = 35
 _POLL_SECONDS = 1.0
 _ADDRESS = re.compile(r"(?:https://)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.trycloudflare\.com)")
@@ -52,7 +53,7 @@ def _metrics_port(gateway: int) -> int:
             port = sock.getsockname()[1]
     except OSError:
         raise TunnelError("launch") from None
-    if port == gateway or port in _RESERVED:
+    if port == gateway or port in RESERVED_PORTS:
         raise TunnelError("launch")
     return port
 
@@ -126,7 +127,7 @@ class QuickTunnel:
         return self._url is not None
 
     async def start(self, port: int, *, transport: QuickTransport = "auto") -> str:
-        if type(port) is not int or not 1024 <= port <= 65535 or port in _RESERVED:
+        if type(port) is not int or not 1024 <= port <= 65535 or port in RESERVED_PORTS:
             raise TunnelError("invalid_port")
         if type(transport) is not str or transport not in ("auto", "http2"):
             raise TunnelError("invalid_transport")

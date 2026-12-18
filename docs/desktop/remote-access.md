@@ -21,7 +21,20 @@ Windows 安装版默认关闭远程访问，启动时不会安装连接器或建
 
 这个选择只影响本机连接器到 Cloudflare 的传输，访客仍使用同样的 HTTPS 和一次性安全码。切换后需重新勾选确认。状态栏显示本次选择，自动模式下不推断实际协商的协议。关闭设置重新打开时恢复「自动」。程序不会因失败自动申请新地址。
 
-**申请地址出现 429 时请等服务恢复。** 地址申请在隧道建连之前完成，切换连接方式无法解除限流。若已经有专用域名和可用的 HTTPS 转发服务，可改用下方的自管入口。参见[连接器协议说明](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)和[地址申请顺序](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L143-L225)。
+**申请地址出现 429 时请等服务恢复。** 地址申请在隧道建连之前完成，切换连接方式无法解除限流。也可手动选择下方的 localhost.run 备用地址，或使用已有的自管入口。参见[连接器协议说明](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)和[地址申请顺序](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L143-L225)。
+
+## 用 Windows 自带的 OpenSSH 开启备用地址
+
+不需要域名、服务器或 localhost.run 账号。如果网络允许连接外部 SSH 服务，可在设置中主动选择「localhost.run 临时地址」。Cloudflare 申请遇到 429 时也可点「改用 localhost.run」。这个按钮只打开设置，不会替你连接。
+
+1. 查看 Windows 的「可选功能」。若缺少 OpenSSH，请按[微软说明](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)添加 **OpenSSH 客户端**，回到设置点「刷新状态」。这里只需要客户端。无需启动 SSH 服务器或开放入站端口。
+2. 查看数据范围，选定时长和访客模型，重新勾选确认并开启。电脑通过 TCP 22 主动连接 [localhost.run](https://localhost.run/docs/cli)。应用只转发本次临时访客端口，使用系统目录中的客户端，不使用个人 SSH 身份、密钥或连接配置。
+3. 访客先核对完整的 HTTPS 网址。看到「正在载入访客空间」时等候脚本就绪，出现「进入访客空间」后再向邀请人索取安全码。**不要把安全码填入其他页面。** 若载入太慢导致旧码过期，主人可以换码，访客不必重开页面。
+4. 结束时点「关闭远程访问」。应用会停止自己的连接。网络中断或服务商另分配地址时，此次访问结束，需重新确认、开启并分发新的地址和安全码。
+
+[临时域名会轮换，带宽由用户共享](https://localhost.run/docs/free-tier)。不保证可用时长和速度。服务商会[解密 HTTPS](https://localhost.run/docs/security)，可读取安全码、会话 Cookie 和访客内容，且[说明会保留取证日志](https://localhost.run/blog/2026/hashicorp-ci-compromise/)。日志具体字段和保存时间未核实。只邀请可信的人处理适合经过第三方的资料。关闭分享无法清除第三方记录。
+
+若系统组件未通过校验，请先检查 Windows 可选功能。若连接超时，请核对网络是否允许该服务。若官方主机密钥或临时域名格式发生变化，旧版本可能拒绝连接，应先核对来源并更新软件，保留身份校验。两种临时方式不会自动切换、反复申请或在下次启动时恢复。
 
 ## 已经有 HTTPS 隧道
 
@@ -63,6 +76,7 @@ uv run --locked --extra dev python -m scripts.share_visitors --origin https://gu
 ## 访问与数据边界
 
 - 分享的是临时访客工作区。每个安全码兑换为一个独立浏览器会话，同一来源下共用 Cookie 的标签页共用此会话。切勿把给访客的地址误作个人工作区的远程登录入口。
+- 多个标签页共用一份资料。若看到「另一个页面已修改资料」，先核对「已应用」中的新正文，再决定是否重新提问、应用草稿或清空。系统不会自动重发刚才的操作。已打开的老版本页面请先刷新。
 - 访客不能查看邀请人的对话、资料、记忆、任务、账号、配置、密钥或工具，无法发起 MCP、仓库、文件、搜索访问或执行模型工具。访客页面只加载自己的网页资源和 `/visit/` 接口。客户端原来的两个端口仍然只在本机提供服务。
 - 访客每次可使用一份最多 12,000 字的文本。选择文件时先由浏览器读取，确认「使用资料」后才将文字发送给主机。最多保留 12 轮临时问答。连续 30 分钟没有向服务端提交操作、退出访客空间或结束分享后清空服务端内存。只阅读、输入草稿和后台刷新均不延长时限。单独关闭访客标签页可能仍能在有效期内重新进入。清除或撤销无法收回他人已看到、复制或下载的内容。
 - 在访客页运行期间，若连续 30 秒没有收到有效的会话状态，页面将锁定并清空视图。浏览器休眠或冻结时计时可能暂停。恢复网络后可以重新检查连接。页面锁定不代表服务端已撤销访问。
@@ -76,6 +90,7 @@ uv run --locked --extra dev python -m scripts.share_visitors --origin https://gu
 - 自动下载只请求 GitHub 官方发行 API 和受限的官方发行文件地址。锁定 [cloudflared 2026.12.2](https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2) 的 `cloudflared-windows-amd64.exe`，大小 56,006,800 字节。SHA-256 为 `6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264`。
 - 手动部署时核对摘要后将文件重命名为 `cloudflared.exe`。独立安装的路径为 `%LOCALAPPDATA%\AgentDemo\Personal\.local\desktop\connectors\cloudflared.exe`，关联工作区的路径为项目的 `.local/desktop/connectors/cloudflared.exe`。已有文件不合规时不会覆盖。应用不搜索 PATH，不要求手动粘贴隧道 token。
 - 下载被限流、证书验证失败或连接器无法启动时，检查网络策略并重新核对版本。不要关闭 TLS 校验。建连超时或掉线后旧会话会结束。重新开启会产生新地址和新码。自管地址返回 403 时先检查转发协议、Host 和来源，返回 502 时检查服务是否已停止或端口填错。
-- 申请临时地址提示 429，表示临时服务当前限制了申请。稍后再手动尝试，或使用已有的自管隧道。GitHub 限制下载与 Cloudflare 限制申请是两个独立步骤。下载成功后无需因申请失败而重新下载。
+- 申请临时地址提示 429，表示临时服务当前限制了申请。稍后再手动尝试，也可以重新确认后改用 localhost.run 或自管隧道。GitHub 限制下载与 Cloudflare 限制申请是两个独立步骤。下载成功后无需因申请失败而重新下载。
 - 连接超时时，请管理员核对[Cloudflare 的出站连接要求](https://developers.cloudflare.com/tunnel/configuration/)，包括 TCP 或 UDP 7844。不要打开本机入站端口，避免把个人服务暴露出去。
+- 在很慢的网络上，访客首次进入和提交资料可能需要数十秒。30 秒没有收到有效会话状态时页面会先锁定。重试连接后请核对当前资料是否已经提交。手动刷新会丢失尚未提交的草稿。
 - 这次没有数据库迁移。恢复本机使用只需关闭分享。需要移除可选连接器时先从托盘退出，确认连接器没有运行，再单独移除以上专用文件。不要删除整个资料目录。程序版本回退前先[备份资料](architecture.md#验证与恢复)。

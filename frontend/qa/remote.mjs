@@ -21,12 +21,21 @@ const browser = await chromium.launch({
 });
 const incidents = [];
 const button = (p, name) => p.getByRole("button", {name, exact:true});
-async function page(owner = false, scheme = "light") {
+async function page(owner = false, scheme = "light", holdScripts = false) {
   const context = await browser.newContext({
     viewport: {width: 1366, height: 930}, locale:"zh-CN", colorScheme:scheme,
   });
   const current = await context.newPage();
   current.setDefaultTimeout(11000);
+  const barrier = Promise.withResolvers();
+  const packed = [];
+  let held = false;
+  if (holdScripts) current.on("response", res => {
+    const path = new URL(res.url()).pathname;
+    const compressed = res.headers()["content-encoding"] === "gzip";
+    if (path.endsWith(".js") && compressed) packed.push(path);
+    if ((path === "/" || path.startsWith("/visit/")) && compressed) incidents.push("Unexpected compression");
+  });
   current.on("pageerror", e => incidents.push(e.name + ": script error"));
   await current.route("**/*", async route => {
     const request = route.request();
@@ -35,9 +44,37 @@ async function page(owner = false, scheme = "light") {
       incidents.push("unexpected origin"); await route.abort(); return;
     }
     if (!owner && url.pathname.startsWith("/api/")) incidents.push("guest requested private path");
+    if (holdScripts && url.pathname.endsWith(".js")) {
+      held = true;
+      await barrier.promise;
+    }
     await route.continue();
   });
-  await current.goto(owner ? localOrigin : publicOrigin);
+  if (!holdScripts) await current.goto(owner ? localOrigin : publicOrigin);
+  else {
+    assert(!owner);
+    try {
+      await current.setViewportSize({width:320,height:680});
+      await current.goto(publicOrigin, {waitUntil:"commit"});
+      const loading = current.locator(".guest-loading");
+      await loading.getByRole("heading", {name:"正在载入访客空间"}).waitFor();
+      await current.waitForFunction(() => [...document.styleSheets].some(sheet => sheet.href?.endsWith(".css")));
+      await current.waitForFunction(() => [...document.images].every(image => image.complete));
+      assert(held);
+      assert.equal(await current.locator("input,textarea,form").count(), 0);
+      assert.match(await loading.getByRole("status").innerText(), /同一地址/);
+      assert(await loading.evaluate(el => el.getBoundingClientRect().width <= innerWidth &&
+        document.documentElement.scrollWidth <= innerWidth));
+      await shot(current, "remote-loading-" + scheme);
+    } finally {
+      barrier.resolve();
+    }
+    await current.getByLabel("安全码", {exact:true}).waitFor();
+    assert.equal(await current.locator(".guest-loading").count(), 0);
+    assert(packed.length, "Expected a gzip-compressed visitor script");
+    console.log("PASS 320px", scheme, "static welcome, no early form, compressed scripts and React takeover");
+    await current.setViewportSize({width:1366,height:930});
+  }
   return current;
 }
 async function shot(p, name, region) {
@@ -68,6 +105,78 @@ async function code(panel) {
 async function enter(p,value) {
   await p.getByLabel("安全码", {exact:true}).fill(value);
   await button(p,"进入访客空间").click();
+}
+async function checkDocumentChange(tab, sample) {
+  // Hold a real submission in transit while another tab of the same browser edits.
+  // No fake 409. The server must compare the version at the time the command runs.
+  const writer = await tab.context().newPage();
+  writer.setDefaultTimeout(11000);
+  writer.on("pageerror", () => incidents.push("second tab script error"));
+  await writer.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.origin === publicOrigin && !url.pathname.startsWith("/api/")) return route.continue();
+    incidents.push("unexpected editor request");
+    return route.abort();
+  });
+  const sent = Promise.withResolvers(), resume = Promise.withResolvers();
+  const question = "海棠项目的负责人是谁？";
+  const edit = sample.replace("林夏", "周宁");
+  const ask = publicOrigin + "/visit/ask";
+  const held = async route => {
+    sent.resolve(route.request().headers()["x-agentdemo-revision"]);
+    await resume.promise;
+    await route.continue();
+  };
+  const attempts = [];
+  const count = req => { if (req.url() === ask) attempts.push(req.method()); };
+  try {
+    await writer.goto(publicOrigin);
+    await writer.getByText("已应用",{exact:true}).waitFor();
+    const doc = writer.getByLabel("资料正文");
+    assert.equal(await doc.inputValue(), sample);
+    await tab.route(ask, held, {times:1});
+    tab.on("request", count);
+    const input = tab.getByLabel("输入问题");
+    await input.fill(question);
+    const conflict = tab.waitForResponse(r => r.url() === ask);
+    await input.press("Enter");
+    let timer;
+    try {
+      const started = new Promise((_,reject) => {
+        timer = setTimeout(() => reject(Error("Pending guest question was never issued")),6500);
+      });
+      assert.match(await Promise.race([sent.promise,started]), /^\d+$/);
+      await doc.fill(edit);
+      writer.once("dialog",d=>d.accept());
+      await button(writer,"使用资料").click();
+      await writer.getByText("已应用",{exact:true}).waitFor();
+    } finally { clearTimeout(timer); resume.resolve(); }
+    const reply = await conflict;
+    assert.equal(reply.status(),409);
+    assert.equal((await reply.json()).code,"text_changed");
+    await tab.getByRole("alert").filter({hasText:"另一个页面已修改资料"}).waitFor();
+    const source = tab.getByLabel("资料正文");
+    await tab.waitForFunction(value => [...document.querySelectorAll("textarea")].some(el=>el.value===value),edit);
+    assert.equal(await input.inputValue(),question);
+    assert.equal(await source.inputValue(),edit);
+    assert.equal(await tab.locator(".guest-answer").count(),0);
+    assert.deepEqual(attempts,["POST"]);
+    await layout(tab,1366,".guest-shell");
+    await shot(tab,"remote-review");
+    // A deliberate correction and a new question remain possible after review.
+    await input.fill("");
+    await source.fill(sample);
+    tab.once("dialog",d=>d.accept());
+    await button(tab,"使用资料").click();
+    await tab.getByText("已应用",{exact:true}).waitFor();
+    assert.deepEqual(attempts,["POST"]);
+    console.log("PASS two browser tabs, real stale document conflict, preserved question, no automatic resubmit");
+  } finally {
+    resume.resolve();
+    tab.off("request",count);
+    await tab.unroute(ask,held);
+    await writer.close();
+  }
 }
 async function interruptExit(guest) {
   // Delay a relay failure until Chrome proves that the page hid the material.
@@ -102,21 +211,25 @@ async function assertRevoked(p) {
     await p.waitForTimeout(75);
   }
 }
-// Simulate only the connector responses. No quick-tunnel command may reach a service here.
+// Simulate both managed providers. The Python harness also refuses any public start.
 async function checkTransport(host, panel) {
   const path = localOrigin + "/api/auth/local/remote/*";
   const setup = button(panel,"设置远程访问");
   const start = button(panel,"开启远程访问");
   const received = [];
-  const status = {state:"off", connector:"ready", guests:0};
+  const status = {state:"off", connector:"ready", openssh:"ready", guests:0};
+  const checks = [];
   const control = async route => {
     const request = route.request();
     const action = new URL(request.url()).pathname.split("/").at(-1);
     if (action === "start") {
       received.push(request.postDataJSON());
       status.state = "error";
-      status.message = "Cloudflare 暂时限制申请临时地址（429）。";
-    } else if (action !== "status") {
+      status.message = request.postDataJSON().mode === "quick"
+        ? "Cloudflare 暂时限制申请临时地址（429）。" : "连接 localhost.run 超时。";
+    } else if (action === "status") {
+      if (request.postDataJSON().refresh) checks.push(status.openssh);
+    } else {
       incidents.push("unexpected connector action");
       return route.abort();
     }
@@ -147,7 +260,43 @@ async function checkTransport(host, panel) {
     await toggle.click();
     assert.equal(await transport.inputValue(),"auto");
     assert(!await consent.isChecked() && await start.isDisabled());
-    assert.deepEqual(received,[{confirmed:true, mode:"quick", transport:"http2", minutes:15, model_id:"local"}]);
+    const first = {confirmed:true, mode:"quick", transport:"http2", minutes:15, model_id:"local"};
+    assert.deepEqual(received,[first]);
+    await button(panel,"收起设置").click();
+    const switchProvider = button(panel,"改用 localhost.run");
+    await switchProvider.waitFor();
+    await layout(host,320,".remote-access");
+    await host.setViewportSize({width:1366,height:930});
+    await shot(host,"remote-limit",panel);
+    await switchProvider.click();
+    const ssh = panel.getByRole("radio", {name:"localhost.run 临时地址", exact:true});
+    assert(await ssh.isChecked());
+    assert(!await consent.isChecked() && await start.isDisabled());
+    assert.equal(await details.count(),0);
+    assert.match(await panel.innerText(), /会话 Cookie.*日志/);
+    assert.deepEqual(received,[first]);
+    await layout(host,1366,".remote-access");
+    await shot(host,"remote-localhost-run",panel);
+    await layout(host,320,".remote-access");
+    await consent.check();
+    status.openssh = "missing";
+    await button(panel,"刷新状态").click();
+    await panel.getByText(/可选功能/).waitFor();
+    assert(!await consent.isChecked() && await start.isDisabled());
+    status.openssh = "ready";
+    await button(panel,"刷新状态").click();
+    await panel.getByText(/可选功能/).waitFor({state:"hidden"});
+    assert.deepEqual(checks,["missing","ready"]);
+    assert(!await consent.isChecked() && await start.isDisabled());
+    assert.deepEqual(received,[first]);
+    await consent.check();
+    await start.click();
+    await panel.getByRole("alert").filter({hasText:"localhost.run 超时"}).waitFor();
+    assert.equal(await switchProvider.count(),0);
+    await setup.click();
+    assert(await panel.getByRole("radio", {name:"Cloudflare 临时地址"}).isChecked());
+    assert(!await consent.isChecked() && await start.isDisabled());
+    assert.deepEqual(received,[first,{confirmed:true,mode:"localhost_run",minutes:15,model_id:"local"}]);
     await button(panel,"收起设置").click();
   } finally {
     await host.unroute(path,control);
@@ -156,6 +305,7 @@ async function checkTransport(host, panel) {
   await button(panel,"刷新状态").click();
   await panel.getByText("已关闭", {exact:true}).waitFor();
   console.log("PASS mock connector, TCP consent reset, one explicit request, no retry or saved choice after 429");
+  console.log("PASS mock localhost.run opt-in, missing feature, consent revoked and Cloudflare default restored");
 }
 async function choose(panel, model) {
   const start = button(panel,"设置远程访问");
@@ -212,7 +362,7 @@ try {
   await companion.close();
   console.log("PASS owner activity indicator, second window refresh and close keep access open without exposing codes");
   console.log("PASS verified local panel, explicit consent, independent port, hidden code and small screen");
-  const one = await page();
+  const one = await page(false, "light", true);
   await one.getByLabel("安全码", {exact:true}).waitFor();
   await layout(one,320,".guest-gate");
   await shot(one,"remote-gate-mobile");
@@ -222,7 +372,7 @@ try {
   await one.getByText("先添加一份资料").waitFor();
   const cookies = await one.context().cookies(publicOrigin);
   assert(cookies.some(c=>c.name.startsWith("__Host-")&&c.httpOnly&&c.secure&&c.sameSite==="Strict"));
-  const another = await page(false,"dark");
+  const another = await page(false,"dark",true);
   await enter(another,first);
   await another.getByRole("alert").filter({hasText:"安全码无效"}).waitFor();
   await button(panel,"换一个安全码").click();
@@ -237,6 +387,7 @@ try {
   });
   await button(one,"使用资料").click();
   await one.getByText("已应用",{exact:true}).waitFor();
+  await checkDocumentChange(one,sample);
   await button(one,"查看知识图谱").click();
   await one.locator(".guest-map").getByText("林夏",{exact:true}).first().waitFor();
   const q = one.getByLabel("输入问题");
@@ -266,8 +417,18 @@ try {
   await q.waitFor();
   await one.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
   assert.equal(await q.inputValue(),"海棠项目的负责人是谁？");
+  const nextAnswer = one.waitForResponse(response => response.url() === publicOrigin + "/visit/ask");
   await q.press("Enter");
   await one.locator(".guest-answer").last().getByText(/林夏/).first().waitFor();
+  const response = await nextAnswer;
+  const prior = await response.request().headerValue("x-agentdemo-known-turns");
+  assert.match(prior || "",/^[1-9][0-9]{0,11}$/);
+  const {turns} = await response.json();
+  assert.equal(turns.length,2);
+  assert.deepEqual(turns[0],{serial:Number(prior)});
+  assert.match(turns[1].answer,/林夏/);
+  await one.locator(".guest-answer").first().getByText(/北区机房/).first().waitFor();
+  console.log("PASS second answer retains first via terminal record reference, reload restores both");
   await one.reload();
   await one.locator(".guest-answer").first().getByText(/北区机房/).first().waitFor();
   await one.locator(".guest-answer").last().getByText(/林夏/).first().waitFor();
@@ -296,11 +457,31 @@ try {
   assert.equal(long.length,12000);
   await notes.fill(long);
   another.once("dialog",d=>d.accept());
+  const ack = another.waitForResponse(r=>r.url()===publicOrigin+"/visit/text");
   await button(another,"使用资料").click();
+  const written = await ack;
+  assert.equal(written.request().headers()["x-agentdemo-compact"],"1");
+  assert.equal((await written.json()).text_accepted,true);
+  assert(!("text" in await written.json()) && (await written.body()).length < 1024);
+  assert.equal(written.headers()["content-encoding"],undefined);
   await button(another,"查看知识图谱").click();
   await another.locator(".guest-map").getByText("二十万元",{exact:true}).first().waitFor();
   await another.locator(".guest-map").getByText("林夏",{exact:true}).first().waitFor();
   console.log("PASS 12,000 character source, end-to-end graph evidence and oversized edit preserving the draft");
+  const updated = another.waitForResponse(async r=>r.url()===publicOrigin+"/visit/state"
+    && r.status()===200 && (await r.json()).text_unchanged===true);
+  const askLong = another.getByLabel("输入问题");
+  await askLong.fill("海棠项目的预算是多少？");
+  await askLong.press("Enter");
+  await another.locator(".guest-answer").last().getByText(/二十万元/).first().waitFor();
+  const conversation = await updated;
+  assert(!("text" in await conversation.json()) && (await conversation.body()).length < 4096);
+  assert.equal(conversation.headers()["content-encoding"],undefined);
+  assert.equal(await notes.inputValue(),long);
+  await another.reload();
+  await another.locator(".guest-answer").last().getByText(/二十万元/).first().waitFor();
+  assert.equal(await notes.inputValue(),long);
+  console.log("PASS compact document acknowledgement and changed turns only, full text restored on reload");
   await interruptExit(another);
   await button(another,"重试退出").click();
   await another.getByText(/你已退出/).waitFor();

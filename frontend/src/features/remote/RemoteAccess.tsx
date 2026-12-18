@@ -2,7 +2,7 @@ import { Check, ChevronDown, Copy, Eye, EyeOff, Globe2, LoaderCircle, RefreshCw,
 import { useEffect, useId, useRef, useState } from "react";
 import { onDevice } from "../workspace/LocalAccess";
 import { useWorkspace } from "../workspace/Workspace";
-import { ForwardTarget, ModelDestination, RemoteSetup, transportLabels } from "./RemoteSetup";
+import { ForwardTarget, localhostRunPrivacy, ModelDestination, RemoteSetup, transportLabels } from "./RemoteSetup";
 import type { RemoteAccessState, RemoteCommand } from "./remoteAccessApi";
 import { hasExpired, useRemoteAccess } from "./useRemoteAccess";
 import "./remoteAccess.css";
@@ -81,9 +81,11 @@ function ShareDetails({status, busy, submit}: {
   }
   return <div className="remote-sharing">
     {status.mode === "custom" ? <>
-      <p>本机访客入口已监听。请自行检查公共域名和隧道的公网连通性。</p>
+      <p>本机访客入口已监听，请检查公网连通性。临时域名变更后，请关闭本次分享，填入新网址并重新开启。</p>
       {status.port && <ForwardTarget port={String(status.port)} />}
-    </> : <p>访客数据会经过 Cloudflare。临时地址刚开启时可能需要稍等再刷新。请提醒访客核对网址，看到「进入访客空间」后再输入安全码。</p>}
+      <p>分享结束时，请另行停止外部转发。</p>
+    </> : <p>{status.mode === "localhost_run" ? localhostRunPrivacy : "访客数据会经过 Cloudflare。"}
+      临时地址可能需要几分钟才生效。请先发地址，等访客核对网址并看到「进入访客空间」后再发安全码。安全码过期时，点「换一个安全码」即可。</p>}
     <ModelDestination model={catalog?.models.find(model => model.id === status.model_id)} local={status.model_id === "local"} />
     {url && <div className="remote-item">
       <strong>访客地址</strong>
@@ -123,7 +125,8 @@ function ShareDetails({status, busy, submit}: {
 function Manager() {
   const {identity, catalog} = useWorkspace();
   const remote = identity?.remote;
-  const [expanded, setExpanded] = useState(false);
+  const [setupMode, setSetupMode] = useState<"quick" | "localhost_run" | null>(null);
+  const expanded = setupMode !== null;
   const sharing = remote?.activity === "active" || remote?.activity === "starting";
   const {status, now, run, pending, checkError, error} = useRemoteAccess(expanded || sharing, remote?.report);
   const unverified = !!checkError;
@@ -131,6 +134,9 @@ function Manager() {
   const id = useId();
   const state = status?.state;
   const observed = useRef(remote?.activity);
+  useEffect(() => {
+    if (status?.share_id) setSetupMode(null);
+  }, [status?.share_id]);
   useEffect(() => {
     if (!remote?.focus) return;
     title.current?.focus({preventScroll: true});
@@ -151,10 +157,15 @@ function Manager() {
   const summary = unverified ? "状态待核对" : expired ? "已到期，正在核对" :
     state ? labels[state] : "正在读取状态…";
   const canConfigure = status && !status.share_id && (state === "off" || state === "error");
+  const rateLimited = state === "error" && status?.message?.includes("429") && status.message.includes("Cloudflare");
+  function showSetup(mode: "quick" | "localhost_run" | null) {
+    setSetupMode(mode);
+    if (mode) void run({action: "status"}, true);
+  }
   async function submit(command: RemoteCommand) {
     const response = await run(command);
     if (response && command.action !== "status") {
-      if (command.action === "start" || command.action === "stop") setExpanded(false);
+      if (command.action === "start" || command.action === "stop") setSetupMode(null);
       if (document.activeElement === document.body) title.current?.focus();
     }
   }
@@ -170,7 +181,7 @@ function Manager() {
         onClick={() => void submit({action: "stop", share_id: status.share_id!})}>
         <Square size={14} aria-hidden="true" />{pending === "stop" ? "正在关闭…" : "关闭远程访问"}
       </button>}
-      <button type="button" className="text-link" onClick={() => void submit({action: "status"})}
+      <button type="button" className="text-link" onClick={() => void submit({action: "status", refresh: true})}
         disabled={busy || pending === "status"}>
         <RefreshCw size={14} aria-hidden="true" />刷新状态
       </button>
@@ -190,6 +201,7 @@ function Manager() {
       <div className="remote-until">
         <strong>已连接 {status.guests} / 5 位访客</strong>
         {status.mode === "quick" && <span>连接方式 · {transportLabels[status.transport ?? "auto"]}</span>}
+        {status.mode === "localhost_run" && <span>连接方式 · localhost.run（OpenSSH）</span>}
         {expires && <span><time dateTime={expires}>{time(expires)}</time> 自动关闭</span>}
       </div>
       {pending === "invite" && <p role="status">正在更换安全码…</p>}
@@ -199,14 +211,17 @@ function Manager() {
       <p>关闭后所有访客会断开。锁定工作区、切换账号或从托盘退出应用也会停止访问。</p>
     </>}
     {canConfigure && <>
-      <button type="button" className="secondary-action" aria-expanded={expanded} disabled={busy}
-        onClick={() => {
-          setExpanded(!expanded);
-          if (!expanded) void run({action: "status"}, true);
-        }}>
-        <ChevronDown size={16} aria-hidden="true"/>{expanded ? "收起设置" : "设置远程访问"}
-      </button>
-      {expanded && <RemoteSetup connector={status.connector} models={catalog?.models ?? []}
+      <div className="remote-actions">
+        <button type="button" className="secondary-action" aria-expanded={expanded} disabled={busy}
+          onClick={() => showSetup(expanded ? null : "quick")}>
+          <ChevronDown size={16} aria-hidden="true"/>{expanded ? "收起设置" : "设置远程访问"}
+        </button>
+        {!expanded && !unverified && rateLimited &&
+          <button type="button" className="secondary-action" disabled={busy}
+            onClick={() => showSetup("localhost_run")}>改用 localhost.run</button>}
+      </div>
+      {setupMode && <RemoteSetup initialMode={setupMode} connector={status.connector}
+        openssh={status.openssh} models={catalog?.models ?? []}
         busy={busy || unverified} pending={pending} submit={submit} />}
     </>}
   </section>;

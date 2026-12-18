@@ -58,6 +58,7 @@ export function Gate({ checking, message, retry, enter, busy }: Props) {
           <label htmlFor="guest-code">安全码</label>
           <div className="guest-code">
             <input id="guest-code" ref={input} value={code} autoComplete="off" placeholder="粘贴或输入安全码"
+              aria-describedby="guest-privacy"
               readOnly={busy} type={shown ? "text" : "password"} maxLength={64} spellCheck={false}
               onChange={e => setCode(e.currentTarget.value)} />
             <button type="button" aria-label={shown ? "隐藏安全码" : "显示安全码"}
@@ -74,7 +75,7 @@ export function Gate({ checking, message, retry, enter, busy }: Props) {
         </form>
         <div className="guest-notice">
           <ShieldCheck size={18} />
-          <p>这里只能使用自己的临时对话和资料。邀请人的主机和隧道服务会处理内容，请勿输入敏感信息。</p>
+          <p id="guest-privacy">这里只能使用自己的临时对话和资料。邀请人的主机会处理内容。隧道服务商可读取安全码、会话 Cookie 和提交内容，并可能保留日志。请勿输入敏感信息。</p>
         </div>
       </>}
     </section>

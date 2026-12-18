@@ -100,7 +100,6 @@ def test_relay(host, upstream):
                     "connection",
                     "transfer-encoding",
                     "content-length",
-                    "accept-encoding",
                 }
             }
             headers["x-forwarded-proto"] = "https"
@@ -111,8 +110,15 @@ def test_relay(host, upstream):
                         f"http://127.0.0.1:{room.port}" + scope["raw_path"].decode("ascii"),
                         headers=headers,
                         content=await incoming.body(),
-                    )
+                    ),
+                    stream=True,
                 )
+                # Keep the browser's content negotiation and the upstream wire format together.
+                # A normal httpx response has already inflated gzip, leaving the original header.
+                try:
+                    payload = b"".join([chunk async for chunk in result.aiter_raw()])
+                finally:
+                    await result.aclose()
                 forwarded = {
                     k: v
                     for k, v in result.headers.items()
@@ -126,7 +132,7 @@ def test_relay(host, upstream):
                     }
                 }
                 response = Response(
-                    result.content, status_code=result.status_code, headers=forwarded
+                    payload, status_code=result.status_code, headers=forwarded
                 )
             except httpx.HTTPError:
                 response = Response(status_code=502)
@@ -257,6 +263,20 @@ async def exercise(root, browser_env, caddy):
     from app.remote.service import RemoteService
     from app.services.local_access import LocalAccess
 
+    class OfflineService(RemoteService):
+        # Also fence the API in case a UI regression attempts to use a managed provider.
+        async def install(self):
+            raise RuntimeError("Downloads forbidden in offline tests")
+
+        async def start(self, config, owner=None):
+            if (
+                config.mode != "custom"
+                or config.origin != f"https://visit.example.test:{https}"
+                or config.port != visitor
+            ):
+                raise RuntimeError("Only this test's loopback relay is allowed")
+            return await super().start(config, owner)
+
     config = Config()
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     await asyncio.to_thread(command.upgrade, config, "head")
@@ -265,7 +285,7 @@ async def exercise(root, browser_env, caddy):
         port = local[0].getsockname()[1]
         https = front[0].getsockname()[1]
         app = create_local_app()
-        remote = RemoteService(root, WEB / "dist", (port, https))
+        remote = OfflineService(root, WEB / "dist", (port, https))
         app.state.remote = remote
         app.state.local_access = LocalAccess(TestIdentity(port), port, on_lock=remote.revoke)
         owner = WorkspaceServer(browser_config(app))

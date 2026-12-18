@@ -1,18 +1,20 @@
 """The visitor listener is a separate ASGI application, never a proxy to the desktop."""
 
 import asyncio
+import gzip
 import json
 import math
 from pathlib import Path
 import re
 import time
+from typing import Literal
 
 from fastapi import HTTPException
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response
 
 from app.remote.answers import ask, relationships
-from app.remote.visits import Visit, Visitor, admitted, digest, stamp
+from app.remote.visits import MAX_TURNS, Visit, Visitor, admitted, digest, stamp
 
 COOKIE = "__Host-AgentDemoVisitor"
 HEADERS = {
@@ -35,6 +37,9 @@ TYPES = {
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
 }
+_CODING = re.compile(
+    r"([!#$%&'*+.^_`|~a-zA-Z0-9-]+)(?:[ \t]*;[ \t]*[qQ]=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?"
+)
 MAX_REQUEST = 64 * 1024
 SHAPES = {
     "join": {"code"},
@@ -69,11 +74,61 @@ def visitor_files(root: Path) -> dict[str, tuple[bytes, str]]:
     return content
 
 
+def _asset_response(data: bytes, mime: str, packed: bytes, encodings: list[str]) -> Response:
+    """Negotiate only prebuilt assets. Explicit codings override '*' (RFC 9110 §12.5.3)."""
+    weights: dict[str, float] = {}
+    valid = True
+    for field in encodings:
+        for item in field.split(","):
+            item = item.strip(" \t")
+            if not item:
+                continue
+            match = _CODING.fullmatch(item)
+            if not match:
+                valid = False
+                continue
+            name = match[1].lower()
+            if name == "x-gzip":
+                name = "gzip"
+            if name in ("gzip", "identity", "*"):
+                # A later duplicate must never undo an explicit refusal.
+                weights[name] = min(weights.get(name, 1.0), float(match[2] or "1"))
+
+    wildcard = weights.get("*")
+    identity_q = weights.get("identity", 0 if wildcard == 0 else None)
+    gzip_q = weights.get("gzip", wildcard or 0)
+    prefer_gzip = len(packed) < len(data) and gzip_q >= (identity_q or 0)
+    headers = {"Vary": "Accept-Encoding"}
+    if valid and gzip_q > 0 and (identity_q == 0 or prefer_gzip):
+        headers["Content-Encoding"] = "gzip"
+        return Response(packed, media_type=mime, headers=headers)
+    if identity_q == 0:
+        return Response(status_code=406, headers=headers)
+    return Response(data, media_type=mime, headers=headers)
+
+
 def bad() -> HTTPException:
     return HTTPException(400, "请求格式不正确。")
 
 
-async def body(request: Request, action: str) -> dict:
+def current_visitor(request: Request, visit: Visit) -> Visitor | None:
+    token = request.cookies.get(COOKIE, "")
+    if re.fullmatch(r"[\w-]{43}", token, re.ASCII):
+        return visit.visitors.get(digest(token))
+    return None
+
+
+def body_timeout(request: Request, visit: Visit, action: str) -> int:
+    # A slow upload may take longer than an ordinary command. Only a current visitor
+    # in their own tab can occupy a connection for longer. Recheck after reading.
+    if action == "text":
+        guest = current_visitor(request, visit)
+        if guest and request.headers.getlist("x-agentdemo-viewer") == [guest.viewer]:
+            return 30
+    return 8
+
+
+async def body(request: Request, action: str, *, seconds: int) -> dict:
     if request.headers.getlist("content-type") != ["application/json"]:
         raise bad()
     if request.headers.get("content-encoding") is not None:
@@ -84,7 +139,7 @@ async def body(request: Request, action: str) -> dict:
     ):
         raise HTTPException(413, "请求过大，请缩短内容。")
     parts = bytearray()
-    async with asyncio.timeout(8):
+    async with asyncio.timeout(seconds):
         async for part in request.stream():
             if len(parts) + len(part) > MAX_REQUEST:
                 raise HTTPException(413, "请求过大，请缩短内容。")
@@ -102,16 +157,47 @@ async def body(request: Request, action: str) -> dict:
         raise bad() from None
 
 
-def snapshot(visit: Visit, guest: Visitor, *, with_text=False):
+def known_turns(guest: Visitor, fields: list[str], version: int | None) -> frozenset[int]:
+    """Only reuse terminal turns known *before* applying the current command."""
+    if version is None or version > guest.revision or len(fields) != 1:
+        return frozenset()
+    parts = fields[0].split(",", MAX_TURNS)
+    if (
+        len(parts) > MAX_TURNS
+        or len(set(parts)) != len(parts)
+        or not all(re.fullmatch(r"[1-9][0-9]{0,11}", part) for part in parts)
+    ):
+        return frozenset()
+    requested = {int(part) for part in parts}
+    return frozenset(
+        turn["serial"]
+        for turn in guest.history
+        if turn.get("serial") in requested and turn["state"] in {"done", "error", "stopped"}
+    )
+
+
+def snapshot(
+    visit: Visit,
+    guest: Visitor,
+    *,
+    with_text=False,
+    known: frozenset[int] = frozenset(),
+    text_status: Literal["text_accepted", "text_unchanged"] | None = None,
+):
     data = {
         "viewer": guest.viewer,
         "expires_at": stamp(visit.expires),
         "local": visit.model.key == "local",
         "external": visit.model.key != "local" and not visit.model.settings.primary.loopback,
-        "turns": guest.history,
+        "turns": [
+            {"serial": turn["serial"]} if turn.get("serial") in known else turn
+            for turn in guest.history
+        ],
         "revision": guest.revision,
     }
-    if with_text:
+    if text_status:
+        data[text_status] = True
+    elif with_text:
         data["text"] = guest.text
     return JSONResponse(data)
 
@@ -120,6 +206,11 @@ class VisitorGateway:
     def __init__(self, visit: Visit, root: Path):
         self.visit = visit
         self.assets = visitor_files(root)
+        self._gzip = {
+            path: gzip.compress(data, compresslevel=6, mtime=0)
+            for path, (data, _) in self.assets.items()
+            if path.endswith((".js", ".css", ".svg"))
+        }
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -163,6 +254,10 @@ class VisitorGateway:
             raise HTTPException(404, "页面不存在。")
         if request.method == "GET" and path in self.assets:
             content, media_type = self.assets[path]
+            if path in self._gzip:
+                return _asset_response(
+                    content, media_type, self._gzip[path], headers.getlist("accept-encoding")
+                )
             return Response(content, media_type=media_type)
         action = path.removeprefix("/visit/")
         if request.method != "POST" or not path.startswith("/visit/") or action not in SHAPES:
@@ -173,16 +268,11 @@ class VisitorGateway:
             or headers.get("sec-fetch-site", "same-origin") != "same-origin"
         ):
             raise HTTPException(403, "请使用当前访客页面操作。")
-        values = await body(request, action)
+        values = await body(request, action, seconds=body_timeout(request, visit, action))
         visit.prune()
         if not visit.active:
             raise HTTPException(410, "本次访问已结束。")
-        token = request.cookies.get(COOKIE, "")
-        guest = (
-            visit.visitors.get(digest(token))
-            if re.fullmatch(r"[\w-]{43}", token, re.ASCII)
-            else None
-        )
+        guest = current_visitor(request, visit)
         if action == "join":
             if guest:
                 raise HTTPException(409, "这个浏览器已进入访客空间，请刷新页面。")
@@ -208,18 +298,46 @@ class VisitorGateway:
         if (viewers or action != "state") and viewers != [guest.viewer]:
             raise HTTPException(401, "访客身份已变化，请重新打开页面。")
         if action == "leave":
-            visit.forget(token)
+            visit.forget(request.cookies[COOKIE])
             response = Response(status_code=204)
             response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="strict")
             return response
         if not admitted(guest.requests, 300):
             raise HTTPException(429, "请求过多，请稍后重试。")
+        compact = viewers == [guest.viewer] and headers.getlist("x-agentdemo-compact") == ["1"]
+        versions = headers.getlist("x-agentdemo-revision")
+        version = (
+            int(versions[0])
+            if len(versions) == 1 and re.fullmatch(r"(?:0|[1-9][0-9]{0,11})", versions[0])
+            else None
+        )
+        known = (
+            known_turns(guest, headers.getlist("x-agentdemo-known-turns"), version)
+            if viewers
+            else frozenset()
+        )
         if action != "state":
+            # Older clients omit the version. Once supplied it must describe the
+            # document in this tab. An answer-only update must not block commands.
+            if versions and action in {"ask", "map", "text", "clear"}:
+                if version is None:
+                    raise bad()
+                if not guest.text_revision <= version <= guest.revision:
+                    return JSONResponse(
+                        {
+                            "code": "text_changed",
+                            "detail": "另一个页面已修改资料。请核对最新内容后重试。",
+                        },
+                        status_code=409,
+                    )
             guest.last_use = time.time()
-        elif viewers and headers.getlist("x-agentdemo-revision") == [str(guest.revision)]:
-            # Polls without changes need not resend the entire document and conversation.
-            # Always validate the cookie, tab identity and expiry first.
-            return Response(status_code=204)
+        elif viewers:
+            if version == guest.revision:
+                return Response(status_code=204)
+            # Only the current cookie and tab may claim a synchronized document.
+            # Missing, conflicting or future revisions always get a full snapshot.
+            if compact and version is not None and guest.text_revision <= version < guest.revision:
+                return snapshot(visit, guest, known=known, text_status="text_unchanged")
         if action == "ask":
             question = values["question"].strip()
             if not 1 <= len(question) <= 2000 or not re.fullmatch("[0-9a-f]{32}", values["id"]):
@@ -232,10 +350,13 @@ class VisitorGateway:
                 raise HTTPException(413, "资料最多可用 12,000 字。")
             if guest.generating:
                 raise HTTPException(409, "请等当前回答结束或先停止生成。")
-            guest.text = values["text"].strip()
-            guest.revision += 1
+            guest.set_text(values["text"].strip())
+            # The submitting browser can reuse exactly what it sent. A change in
+            # normalization (such as leading whitespace) requires the actual text.
+            if compact and guest.text == values["text"]:
+                return snapshot(visit, guest, known=known, text_status="text_accepted")
         elif action == "map":
             return JSONResponse({"sources": relationships(guest.text)})
         elif action == "clear":
             guest.clear()
-        return snapshot(visit, guest, with_text=action in {"state", "text", "clear"})
+        return snapshot(visit, guest, known=known, with_text=action in {"state", "text", "clear"})

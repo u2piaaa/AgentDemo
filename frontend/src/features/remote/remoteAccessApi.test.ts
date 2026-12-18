@@ -22,10 +22,12 @@ afterEach(() => {
 it("uses only same-origin authenticated local POSTs and keeps parameters out of URLs", async () => {
   const commands: RemoteCommand[] = [
     {action: "status"},
+    {action: "status", refresh: true},
     {action: "install", confirmed: true},
     {action: "cancel-install"},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local"},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local", transport: "http2"},
+    {action: "start", confirmed: true, mode: "localhost_run", minutes: 60, model_id: "local"},
     {action: "start", confirmed: true, mode: "custom", minutes: 60, model_id: "chosen",
       origin: "https://guest.example.org", port: 17837},
     {action: "invite", share_id: "current"},
@@ -100,7 +102,7 @@ it("requires a bare HTTPS origin and a separate high port for custom forwarding"
     "https://example.org:65536", "https://..org", "https://a_b.org", "https://example.org:08443"]) {
     expect(publicOrigin(value)).toBeNull();
   }
-  for (const port of ["1023", "65536", "5173", "8000", "1e4", "1732.5", ""]) expect(validPort(port)).toBe(false);
+  for (const port of ["1023", "65536", "5173", "5432", "8000", "1e4", "1732.5", ""]) expect(validPort(port)).toBe(false);
   for (const port of ["1024", "17837", "65535"]) expect(validPort(port)).toBe(true);
 });
 
@@ -114,6 +116,20 @@ it("recognizes the requested quick tunnel transports, older responses and idle n
   }
   for (const state of [{...live, transport: "tcp"}, {...live, transport: true},
     {...live, mode: "custom", transport: "http2"}]) {
+    fetchMock.mockResolvedValueOnce(Response.json(state));
+    await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
+  }
+});
+
+it("accepts localhost.run status without exposing a code, and rejects incompatible transports or OpenSSH states", async () => {
+  const live = {...off, state: "active", mode: "localhost_run", model_id: "local", share_id: "fixture",
+    url: "https://generated.example.test", port: 31337, expires_at: "2031-01-01T10:15:00Z", transport: null};
+  for (const openssh of [undefined, "ready", "missing", "unsupported", "unverified"]) {
+    fetchMock.mockResolvedValueOnce(Response.json({...live, openssh, code: "synthetic"}));
+    await expect(manageRemoteAccess({action: "status"})).resolves.toEqual({...live, openssh});
+  }
+  for (const state of [{...live, transport: "auto"}, {...live, transport: "http2"},
+    {...off, openssh: "storage"}, {...off, openssh: true}]) {
     fetchMock.mockResolvedValueOnce(Response.json(state));
     await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
   }

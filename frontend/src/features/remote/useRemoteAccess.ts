@@ -31,7 +31,9 @@ export function useRemoteAccess(watch: boolean, report?: (state: RemoteActivity)
     const prior = request.current;
     // An explicit stop can also supersede a pending invite for this share.
     const stopping = action === "stop" && prior?.action === "invite";
-    if (session.aborted || (prior && !stopping && (prior.action !== "status" || action === "status"))) return;
+    // A manual recheck supersedes a cached poll, never an owner operation.
+    const checkingAgain = action === "status" && !command.refresh;
+    if (session.aborted || (prior && !stopping && (prior.action !== "status" || checkingAgain))) return;
     prior?.controller.abort();
     const controller = new AbortController();
     request.current = {action, controller};

@@ -37,6 +37,15 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 .guest-notice p, .guest-gate footer { font-size: 13px; color: var(--text-muted); }
 .guest-gate footer { justify-content: center; }
 .guest-gate footer svg { flex: none; }
+/* The static page can be visible before the theme script runs. */
+@media (prefers-color-scheme: dark) {
+  .guest-loading {
+    color-scheme: dark; color: var(--text);
+    --surface: #25252b; --surface-soft: #212126; --primary-soft: #34304d;
+    --line: #33333c; --line-strong: #474752;
+    --text: #f1f1f4; --text-soft: #d3d3db; --text-muted: #aaaab8;
+  }
+}
 .guest-shell { display: flex; height: 100dvh; flex-direction: column; }
 .guest-header { justify-content: space-between; border-bottom: 1px solid var(--line); flex-wrap: wrap;
   padding: 11px clamp(14px, 3vw, 40px); }
@@ -58,6 +67,9 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 .guest-source-stats { font-size: 13px; color: var(--text-muted); margin: 6px 0 13px; justify-content: space-between; }
 .guest-source .guest-error { margin-bottom: 12px; scroll-margin: 10px; }
 .guest-source > button { width: 100%; margin-bottom: 10px; }
+.guest-applied summary { color: var(--primary); padding-block: 11px; }
+.guest-applied p { white-space: pre-wrap; max-height: 26dvh; overflow: auto; padding: 10px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .guest-map { margin: 15px 0 8px; }
 .guest-map h3 { font-size: 16px; margin-bottom: 12px; scroll-margin-block-start: 12px; }
 .guest-map ul { list-style: none; padding: 0; margin: 0; }

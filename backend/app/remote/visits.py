@@ -83,6 +83,12 @@ class Visitor:
     requests: deque = field(default_factory=deque)
     turns: deque = field(default_factory=deque)
     revision: int = 0
+    text_revision: int = 0
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+        self.revision += 1
+        self.text_revision = self.revision
 
     def cancel(self) -> None:
         if self.generating:
@@ -95,8 +101,7 @@ class Visitor:
     def clear(self) -> None:
         self.cancel()
         self.history.clear()
-        self.text = ""
-        self.revision += 1
+        self.set_text("")
 
 
 class Visit:

@@ -324,6 +324,9 @@ async def test_remote_controls_follow_workspace_lock_not_page_lifetime(desktop, 
         assert (await command("start", mode="quick", confirmed=1)).status_code == 422
         assert (await command("install", confirmed=False)).status_code == 422
         assert (await command("status", cookie="ignored")).status_code == 422
+        assert (await command("status", refresh=1)).status_code == 422
+        assert (await command("status", refresh=True)).json()["state"] == "off"
+        assert (await command("start", mode="localhost_run", confirmed=True, port=17837)).status_code == 422
         assert (await command("status?origin=unused")).status_code == 400
         visit = await start(a)
         assert "code" not in (await command("status", b)).json()

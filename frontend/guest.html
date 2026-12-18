@@ -9,7 +9,20 @@
     <title>AgentDemo · 访客空间</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="guest-gate guest-loading">
+        <header class="guest-brand">
+          <img alt="" src="/mark.svg" width="32" height="32" />
+          <strong>AgentDemo</strong>
+          <span>访客空间</span>
+        </header>
+        <section class="guest-welcome" aria-labelledby="loading-title">
+          <h1 id="loading-title">正在载入访客空间</h1>
+          <p role="status">网络较慢时请稍候。若长时间未能载入，请在同一地址刷新页面。</p>
+        </section>
+        <footer>连接经隧道服务转发，请先核对邀请人和网址。</footer>
+      </main>
+    </div>
     <script type="module" src="/src/guest/main.tsx"></script>
   </body>
 </html>

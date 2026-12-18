@@ -1,19 +1,26 @@
 # 外部服务核查与改造
 
-## 2026-12-18 · 2.1.1 的可选访客访问
+## 2026-12-18 · 2.1.2 的可选访客访问
 
 | 由谁开启 | 接收方和用途 | 数据和凭据 |
 | --- | --- | --- |
 | 主人确认下载 | GitHub 发行文件 API 与受限的发行资源主机 | 固定的连接器版本和下载请求，含网络来源。无 GitHub 账号授权，不读取工作区设置。校验 TLS、大小与固定 SHA-256，安装完成后仍需单独开启访问 |
-| 主人选择临时地址 | Cloudflare Quick Tunnels 提供临时 HTTPS 转发 | 隧道和 HTTPS 服务可以处理域名、来源、一次性安全码、会话 Cookie、访客问题和资料。不需要在应用配置 Cloudflare 账号凭据 |
+| 主人选择 Cloudflare 临时地址 | Cloudflare Quick Tunnels 提供临时 HTTPS 转发 | 隧道和 HTTPS 服务可以处理域名、来源、一次性安全码、会话 Cookie、访客问题和资料。不需要在应用配置 Cloudflare 账号凭据 |
+| 主人单独确认 localhost.run | Windows 系统 OpenSSH 向固定主机发起 TCP 22 出站连接，提供临时 HTTPS 地址 | 匿名连接。服务商处理网络来源、地址、访客安全码、Cookie 与访客内容，可能保留日志。无账号、个人 SSH 密钥或模型凭据传给连接器 |
 | 主人选择自管地址 | 用户指定的 HTTPS 网关或隧道 | 同样能够处理通过它的流量。域名、证书、访问日志及关闭操作由部署者掌握 |
 | 主人选择访客模型 | 已配置的一个模型服务 | 当前问题、至多三轮对话和该访客资料中的相关摘录。凭据沿用本机模型适配器，浏览器只持访客 Cookie。默认本地摘录无此调用 |
 
 客户端未开启分享时不会联系隧道服务，也不自动下载连接器。访客问答通过独立 JSON 短请求传输，状态不变时只回复 204。个人工作区 SSE、认证和工具审批流程保持原状。详见[使用范围、流量与回退](remote-access.md)、[连接器实现](../../backend/app/remote/cloudflared.py)及[测试边界](remote-verification.md)。
 
-2.1.1 的可选字段 `transport` 只适用于本机开启临时地址的请求。省略或 `auto` 沿用连接器默认设置。只有 `http2` 会加上固定的 `--protocol http2`。自管隧道不接收这个字段。该设置不新增外部联系方，也不改变访客数据范围。参见[操作与限制](remote-access.md#选择临时地址的连接方式)。
+从 2.1.1 起，可选字段 `transport` 只适用于本机开启 Cloudflare 临时地址的请求。省略或 `auto` 沿用连接器默认设置。只有 `http2` 会加上固定的 `--protocol http2`。自管隧道不接收这个字段。该设置不新增外部联系方，也不改变访客数据范围。参见[操作与限制](remote-access.md#选择临时地址的连接方式)。
 
-临时地址从固定连接器的本机就绪和主机名接口取得。进程若在就绪前退出，应用仅识别[固定版本错误前缀](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L243-L255)，将限流、拒绝、服务不可用和其他启动错误映射到固定提示。其余标准错误输出按块丢弃，不解析地址或向访客发送，不保存日志或上游错误正文。失败后不会自行重试或向其他服务提交数据。
+Cloudflare 临时地址从固定连接器的本机就绪和主机名接口取得。进程若在就绪前退出，应用仅识别[固定版本错误前缀](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L243-L255)，将限流、拒绝、服务不可用和其他启动错误映射到固定提示。其余标准错误输出按块丢弃，不解析地址或向访客发送，不保存日志或上游错误正文。失败后不会自行重试或向其他服务提交数据。
+
+2.1.2 的 `mode: localhost_run` 不接受自选协议、主机、转发端口、密钥或额外参数。系统客户端检查只读取本机组件信息（系统目录、文件保护、所有者、产品名称与重解析点），没有在线证书查询。启动时隔离环境和工作目录，关闭个人配置、身份文件、代理和交互登录。固定公钥按[官网指纹](https://localhost.run/docs/security)与[公开主机文件](https://github.com/localhost-run/agent-skills/blob/7bcc0561abec24cbc3ca580dde24707db78ce650/skills/localhost-run/scripts/known_hosts#L8)核对。临时目录正常退出时移除。异常强制终止后可能留下只含公开主机信息的文件。
+
+按[CLI 文档](https://localhost.run/docs/cli)启用 JSON 事件和 HTTP 代理头。只接收[地址分配事件](https://github.com/localhost-run/agent-skills/blob/7bcc0561abec24cbc3ca580dde24707db78ce650/skills/localhost-run/scripts/tunnel#L274-L288)中的单个合规域名。当前版本仅支持本次实测的十六进制前缀和 `.app.lhr.life` 后缀。服务商更换公钥或地址格式时会拒绝连接。地址变更、连接退出时关闭分享。服务端会[解密 HTTPS](https://localhost.run/docs/http-tunnels)，并[说明保留取证日志](https://localhost.run/blog/2026/hashicorp-ci-compromise/)。未核实其日志字段、保留时间和存储地点。
+
+所有者的状态请求可传 `refresh: true` 立即检查本地文件，默认使用短期缓存。访客可选择精简文本确认和版本同步。仅对固定的 JS、CSS 和 SVG 按 [HTTP 协商规则](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)启用 gzip。动态回复和含会话的接口保持未压缩。正文只在保存时向主机提交，首次恢复或资料发生变化时完整返回。
 
 ## 2026-12-16 · 基线 45a8534
 

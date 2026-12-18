@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, Check, FileUp, Network, NotebookText } from "lucide-react";
-import { describe, readDocument, visit, type Fact } from "./client";
+import { describe, readDocument, type Fact } from "./client";
 
 const sample = "海棠项目的负责人是林夏。海棠项目的预算是二十万元。\n海棠项目的会议地点是青云厅。";
 export const starter = "海棠项目的负责人是谁？";
@@ -35,11 +35,12 @@ function FactRow({ fact, ask }: {fact: Fact; ask: (q: string) => void}) {
 }
 
 type Props = {
-  text: string; viewer?: string; busy: boolean; setSource: (text: string) => Promise<boolean>;
-  ask: (value: string) => void; dismiss: () => void; disconnected: (err: unknown) => void;
+  text: string; busy: boolean; setSource: (text: string) => Promise<boolean>;
+  ask: (value: string) => void; dismiss: () => void;
+  drawMap: (current: () => boolean) => Promise<Fact[] | null>;
 };
 
-export function Source({text, viewer, busy, setSource, ask, dismiss, disconnected}: Props) {
+export function Source({text, busy, setSource, ask, dismiss, drawMap}: Props) {
   const [draft, setDraft] = useState(text);
   const [reading, setReading] = useState(false);
   const [facts, setFacts] = useState<Fact[] | null>(null);
@@ -84,13 +85,12 @@ export function Source({text, viewer, busy, setSource, ask, dismiss, disconnecte
     setFacts(null);
     setProblem("");
     const turn = version.current;
+    const current = () => turn === version.current;
     try {
-      const data = await visit<{sources: Fact[]}>("map", {}, viewer);
-      if (turn === version.current) setFacts(data.sources);
+      const data = await drawMap(current);
+      if (current()) setFacts(data);
     } catch (err) {
-      if (turn !== version.current) return;
-      disconnected(err);
-      setProblem(describe(err));
+      if (current()) setProblem(describe(err));
     } finally { setDrawing(false); }
   }
 
@@ -146,7 +146,10 @@ export function Source({text, viewer, busy, setSource, ask, dismiss, disconnecte
     {text && <button className="guest-show-map" onClick={draw} disabled={blocked || changed}>
       <Network size={17} />{drawing ? "正在提取关系…" : "查看知识图谱"}
     </button>}
-    {changed && text && <p>当前对话仍使用上一次应用的资料。</p>}
+    {changed && text && <details className="guest-applied">
+      <summary>查看当前已应用的资料</summary>
+      <p tabIndex={0}>{text}</p>
+    </details>}
     {facts && !changed && <div className="guest-map" aria-live="polite">
       <h3 ref={result} tabIndex={-1}>知识图谱</h3>
       {facts.length ? <ul>{facts.map((f,i) => <FactRow key={i} fact={f} ask={ask}/>)}</ul> :

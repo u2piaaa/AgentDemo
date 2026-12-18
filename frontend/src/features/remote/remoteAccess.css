@@ -68,6 +68,10 @@
 }
 @media (max-width: 480px) {
   .remote-header { gap: 4px 10px; }
+  .remote-modes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .remote-modes label { width: 100%; overflow-wrap: anywhere; }
+  .remote-modes svg { flex: none; }
+  .remote-until span { overflow-wrap: anywhere; }
   .remote-target, .remote-connector, .remote-item { padding: 12px; }
   .remote-setup > .primary-action { justify-self: stretch; }
   .remote-actions .secondary-action { padding-inline: 9px; }

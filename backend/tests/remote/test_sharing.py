@@ -30,6 +30,7 @@ from app.remote.tunnel import TunnelError
         {"port": 65536},
         {"port": 8000},
         {"port": 5173},
+        {"port": 5432},
         {"port": None},
         {"confirmed": False},
         {"confirmed": 1},
@@ -70,6 +71,7 @@ def test_normalized_origin(custom):
 @pytest.fixture
 async def remote(tmp_path, dist, monkeypatch):
     monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="missing"))
+    monkeypatch.setattr(service, "openssh_status", AsyncMock(return_value="missing"))
     host = RemoteService(tmp_path, dist, (15170, 18000))
     try:
         yield host
@@ -207,6 +209,141 @@ class FakeTunnel:
         assert not released(self.port)
 
 
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"confirmed": False},
+        {"confirmed": "yes"},
+        {"port": 17837},
+        {"origin": "https://visit.example.test"},
+        {"transport": "auto"},
+        {"transport": "http2"},
+        {"forward": "127.0.0.1:8000"},
+        {"ssh": "ssh.exe"},
+        {"key": "untrusted"},
+        {"provider": "custom"},
+        {"command": "other"},
+    ],
+)
+def test_localhost_run_is_not_a_general_ssh_command(changes):
+    payload = {"mode": "localhost_run", "confirmed": True}
+    assert Start.model_validate(Start(**payload).model_dump()) == Start(**payload)
+    with pytest.raises(ValidationError):
+        Start.model_validate(payload | changes)
+
+
+@pytest.mark.parametrize("availability", ["missing", "unverified", "unsupported", "exception"])
+async def test_localhost_run_rechecks_system_feature_before_listening(remote, availability):
+    service.openssh_status.return_value = "ready"
+    assert (await remote.status())["openssh"] == "ready"
+    if availability == "exception":
+        service.openssh_status.side_effect = RuntimeError("private path")
+    else:
+        service.openssh_status.return_value = availability
+    with pytest.raises(HTTPException) as exc:
+        await remote.start(Start(mode="localhost_run", confirmed=True))
+    assert exc.value.status_code == 409 and "OpenSSH" in exc.value.detail
+    assert service.openssh_status.await_count == 2
+    assert not remote.visit and not remote._task
+    status = await remote.status()
+    assert "private path" not in str(status)
+    assert status["openssh"] == ("unverified" if availability == "exception" else availability)
+
+
+async def test_refresh_rechecks_files_without_opening_a_tunnel(remote):
+    first = await remote.status()
+    assert first["openssh"] == first["connector"] == "missing"
+    service.openssh_status.return_value = "ready"
+    service.connector_status.return_value = "ready"
+    assert await remote.status() == first
+    refreshed = await remote.status(refresh=True)
+    assert refreshed["openssh"] == refreshed["connector"] == "ready"
+    assert await remote.status() == refreshed
+    assert service.openssh_status.await_count == service.connector_status.await_count == 2
+    assert refreshed["state"] == "off" and not remote._task and not remote.visit
+
+
+class FakeLocalhostRun(FakeTunnel):
+    def __init__(self, home):
+        super().__init__(home)
+        self.url = "https://aabbccddeeff0011.app.lhr.life"
+
+    async def start(self, port):
+        return await super().start(port, transport=None)
+
+
+@pytest.mark.parametrize(
+    "event", ["cancel", "close", "shutdown", "expiry", "dropped", "untrusted", "quick_domain"]
+)
+async def test_localhost_run_owns_only_visitor_port_and_grants(remote, monkeypatch, event):
+    service.openssh_status.return_value = "ready"
+    tunnel = FakeLocalhostRun(remote.home)
+    monkeypatch.setattr(service, "LocalhostRunTunnel", lambda _: tunnel)
+    info = await remote.start(Start(mode="localhost_run", confirmed=True))
+    assert info["connector"] == "missing" and info["openssh"] == "ready"
+    assert info["state"] == "starting" and not info["url"] and info["transport"] is None
+    await asyncio.wait_for(tunnel.starting.wait(), timeout=2)
+    assert tunnel.port not in (5173, 5432, 8000, *remote.reserved)
+    room = remote.visit
+    if event == "cancel":
+        await remote.stop(info["share_id"])
+    elif event in {"untrusted", "quick_domain"}:
+        if event == "quick_domain":
+            tunnel.url = "https://aabbccddeeff0011.trycloudflare.com"
+        else:
+            tunnel.url += ".example.test"
+        tunnel.go.set()
+        status = await until(remote, "error")
+        assert not status["url"] and tunnel.url not in str(status)
+    else:
+        tunnel.go.set()
+        opened = await until(remote, "active")
+        assert opened["url"] == tunnel.url and opened["mode"] == "localhost_run"
+        assert "code" not in opened and opened["transport"] is None
+        room.join(info["code"])
+        assert (await remote.status())["guests"] == 1
+        pending = (await remote.invite(info["share_id"]))["code"]
+        if event == "dropped":
+            tunnel.running = False
+            assert "断开" in (await until(remote, "error"))["message"]
+        elif event == "expiry":
+            room.deadline = 0
+            await until(remote, "off")
+        elif event == "shutdown":
+            await remote.shutdown()
+        else:
+            await remote.stop(info["share_id"])
+        with pytest.raises(HTTPException):
+            room.join(pending)
+    await remote.shutdown()
+    assert room.closed and not room.visitors and not room.invite_id
+    assert released(tunnel.port) and tunnel.stopped.is_set() and remote.visit is None
+
+
+@pytest.mark.parametrize("reason", ["ssh_connect", "ssh_timeout", "ssh_address", "ssh_unverified"])
+async def test_localhost_run_errors_never_attempt_another_provider(remote, monkeypatch, reason):
+    service.openssh_status.return_value = "ready"
+    service.connector_status.return_value = "ready"
+    tunnel = FakeLocalhostRun(remote.home)
+    attempts = []
+
+    async def fail(port):
+        attempts.append(port)
+        tunnel.port = port
+        raise TunnelError(reason)
+
+    tunnel.start = fail
+    other = AsyncMock()
+    monkeypatch.setattr(service, "QuickTunnel", other)
+    monkeypatch.setattr(service, "LocalhostRunTunnel", lambda _: tunnel)
+    info = await remote.start(Start(mode="localhost_run", confirmed=True))
+    status = await until(remote, "error")
+    other.assert_not_called()
+    assert attempts == [tunnel.port] and tunnel.stopped.is_set()
+    assert status["message"] == service.ISSUES[reason]
+    assert not status["url"] and not status["share_id"] and info["code"] not in str(status)
+
+
 async def test_quick_transport_is_scoped_to_a_single_share(remote, monkeypatch):
     monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
     for options in ({"transport": "http2"}, {}, {"transport": "auto"}):
@@ -231,7 +368,7 @@ async def test_quick_tunnel_owns_only_visitor_port(remote, monkeypatch, event):
     monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
     response = await remote.start(Start(mode="quick", confirmed=True))
     await asyncio.wait_for(tunnel.starting.wait(), timeout=2)
-    assert tunnel.port not in (5173, 8000, *remote.reserved)
+    assert tunnel.port not in (5173, 5432, 8000, *remote.reserved)
     assert (await remote.status())["url"] is None
     if event == "cancel":
         await remote.stop(response["share_id"])
@@ -276,11 +413,15 @@ async def test_quick_provisioning_failure_closes_before_notifying_owner(
         tunnel.port = port
         raise TunnelError(reason)
 
+    alternate = AsyncMock()
+    monkeypatch.setattr(service, "LocalhostRunTunnel", alternate)
+    service.openssh_status.return_value = "ready"
     monkeypatch.setattr(tunnel, "start", reject)
     monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
     monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
     response = await remote.start(Start(mode="quick", confirmed=True, transport=transport))
     status = await until(remote, "error")
+    alternate.assert_not_called()
     assert attempts == [transport] and status["transport"] is None
     assert description in status["message"] and "自管隧道" in status["message"]
     if reason == "quick_rate_limit":

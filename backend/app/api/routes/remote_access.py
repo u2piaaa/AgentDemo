@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request
 
 from app.api.routes.local_access import Changing
-from app.remote.service import Command, Current, Install, RemoteService, Start
+from app.remote.service import Command, Current, Install, RemoteService, Start, Status
 
 router = APIRouter(prefix="/auth/local/remote")
 
@@ -18,8 +18,8 @@ def service(request: Request) -> RemoteService:
 
 
 @router.post("/status")
-async def status(request: Request, access: Changing, payload: Command):
-    return await service(request).status()
+async def status(request: Request, access: Changing, payload: Status):
+    return await service(request).status(refresh=payload.refresh)
 
 
 @router.post("/install")

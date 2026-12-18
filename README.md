@@ -1,6 +1,6 @@
 # AgentDemo
 
-**个人记忆工作区 · 2.1.1**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
+**个人记忆工作区 · 2.1.2**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
 
 把文件、对话和长期记忆放在一起。可以在 Windows 客户端或本机浏览器里提问，按引用核对原文，从知识图谱回到最初的记录。没有模型密钥也可以导入文字、做本地摘录、查看资料之间的关系。
 
@@ -12,7 +12,7 @@
 2. 双击桌面的 **AgentDemo** 或 **AgentDemo 网页版**。两个入口共用一个工作区。Windows 安装版支持免注册进入，可另设启动密码。关窗后仍可从托盘恢复或退出。
 3. 试用 [两份检修日志](examples/README.md) 或在「知识图谱」里点「试画图谱」。需要生成式回答时，从输入框旁的模型菜单打开[模型设置](docs/desktop/model-services.md)。
 
-默认仅监听本机。**工作区设置 → 远程访问** 可以主动邀请其他网络的访客。选择 Cloudflare 临时地址或自管 HTTPS 隧道，选时长和可用的模型，确认后将地址和一次性安全码分开发送。访客只能使用各自的临时内容。不要将隧道指向本机工作区的 5173、8000 或数据库端口。参见[操作与数据边界](docs/desktop/remote-access.md)。
+默认仅监听本机。**工作区设置 → 远程访问** 可以主动邀请其他网络的访客。默认选 Cloudflare。也可手动选 [localhost.run 备用地址](docs/desktop/remote-access.md#用-windows-自带的-openssh-开启备用地址)或使用自管 HTTPS 隧道。核对时长、模型和第三方数据去向，确认开启后分开发送网址和一次性安全码。访客只能使用各自的临时内容。不要将隧道指向本机工作区的 5173、8000 或数据库端口。参见[操作与数据边界](docs/desktop/remote-access.md)。
 
 ## Local setup
 

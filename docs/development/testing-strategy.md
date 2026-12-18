@@ -314,15 +314,39 @@ no longer serves guest data. Never share a personal workspace port.
 
 ## Offline delivery report
 
-### Windows 2.1.1
+### Windows 2.1.2
 
 Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
 `AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
-The transport screenshot uses a browser fixture with a ready connector. The test
-intercepts its local commands, checks an explicit HTTP/2 choice and one start
-request, then simulates a 429. It removes the fixture before testing the real
-loopback guest server. No public tunnel is started. For the previous gallery
-without this screenshot use the [2.1.0 checkout](https://github.com/u2piaaa/AgentDemo/tree/4160c5f2eed6d1618c16c6acd74024db5377aed7).
+The browser fixture intercepts the managed connectors' local commands. It
+selects HTTP/2, simulates a 429, requires separate consent for localhost.run,
+then models a missing and restored OpenSSH feature. The Python test server
+independently rejects downloads and every start except its own loopback relay.
+Chrome checks the 320 px welcome screen in both themes while scripts are
+delayed, verifies gzip on scripts and checks the 12,000-character document
+through submission, a compact update and a complete reload. A second tab
+changes the document while a question is in flight. The test checks for a
+409 response, the preserved draft and no automatic resubmission. A second
+answer reuses the first completed turn, and reloading recovers both.
+No public tunnel is started. Use the [2.1.1 checkout](https://github.com/u2piaaa/AgentDemo/tree/152267c6901d1300889b612d77733119998b60e1) for its previous gallery.
+
+To reproduce the long conversation case, run
+`python -m pytest -q tests/remote/test_guest.py -k 'large_history or history_hints'`
+from the backend directory. The fixture keeps the conversation within the
+last 12 turns, uses three long Chinese passages with the same ticket, and
+compares the body sizes with and without history hints. It also checks
+rollover, a full reload, malformed headers and clearing before reusing a
+request id. The fake clock window is reset after ten questions in this test
+only. Real rate limits stay enabled.
+
+The optional [public check](../desktop/remote-verification.md#真实公网验证) is
+separate. Only after permission from the owner, use synthetic data in a fresh
+isolated directory, a new browser profile and local excerpts. Do not forward
+the personal UI, API or database. Test one provider at a time and stop it
+afterwards. Check the owned process, listener, permissions and revoked browser
+session. Never save live addresses, codes, cookies, credentials or request logs
+in Git. The [Windows connector tests](../../backend/tests/remote/test_localhost_run.py)
+use test processes, synthetic events and local system checks without a relay.
 Use directories with synthetic data under the [cleanup root](../desktop/cache.md).
 Keep final packages and reports in a separate ignored release directory.
 From the checked-out release commit, provide the corresponding directories

@@ -1,5 +1,6 @@
-"""Win32 process lifetime and loopback ownership checks for the optional connector."""
+"""Win32 process lifetime and loopback ownership checks for optional connectors."""
 
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 import ctypes
 from ctypes import wintypes as wt
@@ -15,7 +16,7 @@ from .cloudflared import TunnelError
 
 @contextmanager
 def lock_program(program: Path):
-    """Do not permit writes/replacement between hashing the EXE and CreateProcessW."""
+    """Keep verified files readable and deny changes or replacement until released."""
     import pywintypes
     import win32file
 
@@ -46,7 +47,8 @@ def owns_connection(port: int, peer: int, pid: int) -> bool:
 
 def _environment(folder: Path, windows: str, system: str) -> dict[str, str]:
     env = dict.fromkeys(
-        ("USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"),
+        # Windows OpenSSH requires PROGRAMDATA at startup, including with -F none.
+        ("USERPROFILE", "HOME", "PROGRAMDATA", "APPDATA", "LOCALAPPDATA", "TMP", "TEMP", "TMPDIR"),
         str(folder),
     )
     return dict(
@@ -103,37 +105,52 @@ def _startup_code(stderr: BinaryIO) -> str:
     return "quick_rejected" if status.startswith(b"4") else "quick_unavailable"
 
 
-class _Stderr(Thread):
-    """Drain the pipe even after startup so logging can never block the connector."""
+class _Reader(Thread):
+    """Use one pipe per connector. Drain it even after the parser returns."""
 
-    def __init__(self, fd: int):
-        super().__init__(target=self._drain, args=(fd,), daemon=True)
-        self.code = "quick_setup"
+    def __init__(self, fd: int, consume: Callable[[BinaryIO], None]):
+        super().__init__(target=self._drain, args=(fd, consume), daemon=True)
 
-    def _drain(self, fd: int) -> None:
+    @staticmethod
+    def _drain(fd: int, consume: Callable[[BinaryIO], None]) -> None:
         try:
-            with os.fdopen(fd, "rb", buffering=0) as stderr:
-                self.code = _startup_code(stderr)
-                while stderr.read(16384):
+            with os.fdopen(fd, "rb") as stream:
+                consume(stream)
+                while stream.read1(16384):
                     pass
         except OSError:
             pass
 
 
+class _Stderr(_Reader):
+    def __init__(self, fd: int):
+        super().__init__(fd, self._classify)
+        self.code = "quick_setup"
+
+    def _classify(self, stderr: BinaryIO) -> None:
+        self.code = _startup_code(stderr)
+
+
 class Process:
-    def __init__(self, job, handle, pid: int, stderr: _Stderr):
+    def __init__(self, job, handle, pid: int, reader: _Reader):
         self._job = job
         self._handle = handle
         self.pid = pid
-        self._stderr = stderr
+        self._reader = reader
+        self._stderr = reader if isinstance(reader, _Stderr) else None
 
     def alive(self) -> bool:
         import win32event
 
+        # An SSH forward must keep its registration channel open for address changes.
+        if self._stderr is None and not self._reader.is_alive():
+            return False
         return win32event.WaitForSingleObject(self._handle, 0) == win32event.WAIT_TIMEOUT
 
     def startup_error(self) -> str:
         """After an early exit, give the reader time to consume the final write."""
+        if self._stderr is None:
+            return "ssh_connect"
         self._stderr.join(timeout=1)
         return self._stderr.code
 
@@ -146,10 +163,16 @@ class Process:
             win32event.WaitForSingleObject(self._handle, win32event.INFINITE)
         finally:
             self._handle.Close()
-            self._stderr.join(timeout=1)
+            self._reader.join(timeout=1)
 
 
-def launch(program: Path, args: list[str], folder: Path) -> Process:
+def launch(
+    program: Path,
+    args: list[str],
+    folder: Path,
+    *,
+    stdout: Callable[[BinaryIO], None] | None = None,
+) -> Process:
     """Attach at creation. There is no unowned child between CreateProcess and assignment."""
     import msvcrt
     import pywintypes
@@ -182,8 +205,8 @@ def launch(program: Path, args: list[str], folder: Path) -> Process:
             read, write = os.pipe()
             stack.callback(os.close, write)
             try:
-                stderr = _Stderr(read)
-                stderr.start()
+                reader = _Stderr(read) if stdout is None else _Reader(read, stdout)
+                reader.start()
             except BaseException:
                 os.close(read)
                 raise
@@ -203,8 +226,8 @@ def launch(program: Path, args: list[str], folder: Path) -> Process:
                 lpAttributeList=ctypes.addressof(attributes),
                 dwFlags=subprocess.STARTF_USESTDHANDLES,
                 hStdInput=handles[0],
-                hStdOutput=handles[0],
-                hStdError=handles[1],
+                hStdOutput=handles[0] if stdout is None else handles[1],
+                hStdError=handles[1] if stdout is None else handles[0],
             )
             proc = _ProcessInfo()
             flags = subprocess.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT | 0x80000
@@ -224,7 +247,7 @@ def launch(program: Path, args: list[str], folder: Path) -> Process:
             ):
                 raise TunnelError("launch")
             win32api.CloseHandle(proc.thread)
-            return Process(job, pywintypes.HANDLE(proc.process), proc.pid, stderr)
+            return Process(job, pywintypes.HANDLE(proc.process), proc.pid, reader)
     except Exception:
         job.Close()
         raise TunnelError("launch") from None
