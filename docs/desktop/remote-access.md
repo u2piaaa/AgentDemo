@@ -4,6 +4,12 @@
 
 Windows 安装版默认关闭远程访问，启动时不会安装连接器或建立公网连接。双击「AgentDemo」或「AgentDemo 网页版」，在本机工作区打开 **工作区设置 → 远程访问**。只有经过当前 Windows 身份校验的本机工作区可以操作。用密码登录的普通网页账号和开发服务器没有远程管理权限。
 
+## 等到可以输入安全码
+
+访客可在手机和电脑上打开邀请地址。第一次打开网页、重新载入时都要接收网页资源。请等到输入框出现才粘贴安全码。若码已到期，让邀请人在当前分享中点「换一个安全码」，无需重开分享。手机先点「资料与图谱」，再填入示例或从本机选文件。
+
+2.1.5 缩小了启动脚本。传输仍取决于邀请人的上行、隧道与访客网络。页面不会缓存安全码和资料。不要为了加快访问给隧道加页面缓存。[本机限速与公网实测](remote-verification.md#验证范围和限制)
+
 ## 没有域名或服务器
 
 1. 点「设置远程访问」，选择「Cloudflare 临时地址」。首次使用点「下载并校验 cloudflared」。此操作从 GitHub 官方发行源下载 Windows x64 连接器，完成校验后才放入应用的专用目录。可以[查看进度并取消](#下载进度与取消)。没有成功安装时仍可用本机工作区。
@@ -71,7 +77,7 @@ cloudflared tunnel --config $config ingress rule https://guest.example.org/api/a
 
 ## 从源码单独运行访客入口
 
-已经有 HTTPS 转发服务时，可以只运行访客页。按[开发环境准备](../development/getting-started.md#first-installation)安装 Python 与前端依赖并构建网页。以下命令在项目根目录执行。替换为你控制的独立域名。访客进程本身不需要 PostgreSQL、个人工作区或客户端。
+已经有 HTTPS 转发服务时，可以只运行访客页。按[开发环境准备](../development/getting-started.md#first-installation)安装 Python 与前端依赖。在 `frontend` 目录依次运行 `npm ci` 与 `npm run build`，确认 `dist/index.html` 和 `dist/guest.html` 都已生成。只运行一次 `vite build` 不会生成完整产物。以下命令在项目根目录执行。替换为你控制的独立域名。访客进程本身不需要 PostgreSQL、个人工作区或客户端。
 
 ```sh
 cd backend

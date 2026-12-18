@@ -4,6 +4,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { coldFlow } from "./visitor-start.mjs";
 
 const [local, relay, visitor, pin] = process.argv.slice(2);
 for (const port of [local, relay, visitor]) assert.match(port || "", /^\d{4,5}$/);
@@ -28,13 +29,23 @@ async function page(owner = false, scheme = "light", holdScripts = false) {
   const current = await context.newPage();
   current.setDefaultTimeout(11000);
   const barrier = Promise.withResolvers();
-  const packed = [];
+  const media = new Set();
+  let packed = false;
   let held = false;
   if (holdScripts) current.on("response", res => {
     const path = new URL(res.url()).pathname;
-    const compressed = res.headers()["content-encoding"] === "gzip";
-    if (path.endsWith(".js") && compressed) packed.push(path);
-    if ((path === "/" || path.startsWith("/visit/")) && compressed) incidents.push("Unexpected compression");
+    // The relay itself also produces a synthetic 502 and a 503 after shutdown.
+    if (res.status() === 502 || res.status() === 503) return;
+    const headers = res.headers();
+    if (headers["cache-control"] !== "no-store") incidents.push("Missing visitor no-store");
+    const api = path.startsWith("/visit/");
+    if ((path === "/" || api) && headers["content-encoding"]) incidents.push("Unexpected compression");
+    if (res.status() === 204) return;
+    const expected = api || !res.ok() ? "application/json" : path === "/" ? "text/html" :
+      {js:"text/javascript", css:"text/css", svg:"image/svg+xml"}[path.split(".").at(-1)];
+    if (!expected || headers["content-type"]?.split(";")[0] !== expected) incidents.push("Unexpected visitor media type");
+    else media.add(expected);
+    if (path.endsWith(".js") && headers["content-encoding"] === "gzip") packed = true;
   });
   current.on("pageerror", e => incidents.push(e.name + ": script error"));
   await current.route("**/*", async route => {
@@ -71,8 +82,9 @@ async function page(owner = false, scheme = "light", holdScripts = false) {
     }
     await current.getByLabel("安全码", {exact:true}).waitFor();
     assert.equal(await current.locator(".guest-loading").count(), 0);
-    assert(packed.length, "Expected a gzip-compressed visitor script");
-    console.log("PASS 320px", scheme, "static welcome, no early form, compressed scripts and React takeover");
+    assert(packed, "Expected a gzip-compressed visitor script");
+    assert.deepEqual(media, new Set(["text/html","text/javascript","text/css","image/svg+xml","application/json"]));
+    console.log("PASS 320px", scheme, "static welcome, no early form, compressed scripts, no-store and guest app takeover");
     await current.setViewportSize({width:1366,height:930});
   }
   return current;
@@ -105,6 +117,31 @@ async function code(panel) {
 async function enter(p,value) {
   await p.getByLabel("安全码", {exact:true}).fill(value);
   await button(p,"进入访客空间").click();
+}
+async function checkQuestionKeys(tab, input) {
+  const ask = publicOrigin + "/visit/ask";
+  const attempts = [];
+  const count = req => { if (req.url() === ask) attempts.push(req.method()); };
+  tab.on("request", count);
+  try {
+    const question = await input.inputValue();
+    for (const keys of [{isComposing:true, keyCode:13}, {isComposing:false, keyCode:229}]) {
+      assert(await input.evaluate((el, keys) => {
+        const event = new KeyboardEvent("keydown", {key:"Enter", code:"Enter", bubbles:true, cancelable:true, ...keys});
+        return event.isComposing === keys.isComposing && event.keyCode === keys.keyCode && el.dispatchEvent(event);
+      }, keys), "IME Enter must not submit");
+      assert.equal(await input.inputValue(), question);
+    }
+    await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+    await input.press("Shift+Enter");
+    assert.equal(await input.inputValue(), question + "\n");
+    await input.press("Backspace");
+    assert.equal(await input.inputValue(), question);
+    assert.deepEqual(attempts, []);
+    const [reply] = await Promise.all([tab.waitForResponse(r => r.url() === ask), input.press("Enter")]);
+    assert.deepEqual(attempts, ["POST"]);
+    return reply;
+  } finally { tab.off("request",count); }
 }
 async function checkReload(tab) {
   // Delay dispatch of one real state request. Session checks and all replies
@@ -675,6 +712,11 @@ try {
   await button(panel,"开启远程访问").click();
   await panel.getByText("已开启",{exact:true}).waitFor();
   await shot(host,"remote-open",panel);
+  if (process.env.AGENTDEMO_QA_SLOW_START === "1") {
+    const metrics = await coldFlow({browser, publicOrigin, code:await code(panel)});
+    console.log("PASS limited visitor startup", JSON.stringify(metrics));
+    await button(panel,"换一个安全码").click();
+  }
   const first = await code(panel);
   const companion = await page(true);
   async function unlock() {
@@ -709,6 +751,7 @@ try {
   const another = await page(false,"dark",true);
   await enter(another,first);
   await another.getByRole("alert").filter({hasText:"安全码无效"}).waitFor();
+  assert(!await another.getByLabel("安全码",{exact:true}).inputValue(), "Spent code was not cleared");
   await button(panel,"换一个安全码").click();
   const second = await code(panel);
   assert(first!==second,"Code was reused");
@@ -724,7 +767,7 @@ try {
   await checkDocumentChange(one,sample);
   await button(one,"查看知识图谱").click();
   await one.locator(".guest-map").getByText("林夏",{exact:true}).first().waitFor();
-  const q = one.getByLabel("输入问题");
+  const q = one.getByRole("textbox",{name:"输入问题",exact:true});
   await q.fill("工单 TK-7810 恢复到哪里？");
   await q.press("Enter");
   const answer = one.locator(".guest-answer").last();
@@ -747,14 +790,18 @@ try {
   });
   const useFact = button(one.locator(".guest-map"),"引用提问").first();
   await shot(one,"remote-graph-mobile");
-  await useFact.click();
+  await useFact.press("Enter");
   await q.waitFor();
-  await one.waitForFunction(() => document.activeElement?.tagName === "TEXTAREA");
+  await one.waitForFunction(() => {
+    const editor = document.querySelector(".guest-chat textarea");
+    if (!editor || document.activeElement !== editor) return false;
+    const box = editor.getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight;
+  });
   assert.equal(await q.inputValue(),"海棠项目的负责人是谁？");
-  const nextAnswer = one.waitForResponse(response => response.url() === publicOrigin + "/visit/ask");
-  await q.press("Enter");
+  const response = await checkQuestionKeys(one,q);
   await one.locator(".guest-answer").last().getByText(/林夏/).first().waitFor();
-  const response = await nextAnswer;
+  console.log("PASS keyboard graph citation, visible composer focus, IME and Shift+Enter, one submission");
   const prior = await response.request().headerValue("x-agentdemo-known-turns");
   assert.match(prior || "",/^[1-9][0-9]{0,11}$/);
   const {turns} = await response.json();
@@ -782,7 +829,7 @@ try {
   await another.getByText("已应用",{exact:true}).waitFor();
   await layout(another,1366,".guest-shell");
   await shot(another,"remote-dark");
-  const notes = another.getByLabel("资料正文");
+  const notes = another.getByRole("textbox",{name:"资料正文",exact:true});
   const previous = await notes.inputValue();
   await another.locator('input[type="file"]').setInputFiles({
     name:"large.md",mimeType:"text/markdown",buffer:Buffer.from("甲".repeat(12001)),
@@ -794,6 +841,24 @@ try {
   const long = head + "日常日志。".repeat(2400).slice(0,11999-head.length-tail.length) + "。" + tail;
   assert.equal(long.length,12000);
   await notes.fill(long);
+  await another.getByText("12,000 / 12,000",{exact:true}).waitFor();
+  assert(await notes.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))
+    ?.classList.contains("guest-source-stats")), "Source count must describe the editor");
+  // Capture both real edits before the controlled textarea can undo them.
+  const attempts = await notes.evaluateHandle(el => {
+    el.setSelectionRange(el.value.length,el.value.length);
+    const sizes = [];
+    const count = () => sizes.push(Array.from(el.value).length);
+    el.addEventListener("input", count, true);
+    return () => { el.removeEventListener("input", count, true); return sizes; };
+  });
+  for (const key of ["a","b"]) {
+    await notes.press(key);
+    await another.getByRole("alert").filter({hasText:"12,000"}).waitFor();
+    assert(await notes.inputValue() === long, "Oversized edit replaced the legal draft: " + key);
+  }
+  assert.deepEqual(await attempts.evaluate(stop => stop()), [12001,12001]);
+  await attempts.dispose();
   another.once("dialog",d=>d.accept());
   const ack = another.waitForResponse(r=>r.url()===publicOrigin+"/visit/text");
   await button(another,"使用资料").click();

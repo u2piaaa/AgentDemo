@@ -8,7 +8,7 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     build: {
       rolldownOptions: {
-        input: { index: "index.html", guest: "guest.html" },
+        input: { index: "index.html" },
         output: {
           codeSplitting: {
             groups: [{ name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ }]

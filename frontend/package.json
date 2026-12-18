@@ -1,6 +1,6 @@
 {
   "name": "personal-agent-frontend",
-  "version": "2.1.4",
+  "version": "2.1.5",
   "private": true,
   "type": "module",
   "engines": {
@@ -8,13 +8,14 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && vite build --config vite.guest.config.ts",
     "test": "vitest run",
     "preview": "vite preview"
   },
   "dependencies": {
     "d3-force": "^3.0.1",
     "lucide-react": "^1.93.0",
+    "preact": "11.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

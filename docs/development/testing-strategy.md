@@ -88,8 +88,9 @@ npm audit --audit-level=high
 Use Node 24 LTS (24.15.0 or later in that line). Vitest covers SSE parsing and premature EOF,
 persisted runtime traces, stale stream cancellation, reading position, responsive
 modal controls, Markdown safety, clipboard recovery, task helpers and schedules.
-The build runs `tsc` and `vite build`; the audit blocks high-severity dependency
-findings.
+The build runs `tsc`, then separate Vite builds for the workspace and guest.
+Keep both HTML entries and their assets together. The audit blocks high-severity
+dependency findings.
 
 For local manual checks:
 
@@ -324,6 +325,41 @@ check the original on another browser, close access and confirm the old URL
 no longer serves guest data. Never share a personal workspace port.
 
 ## Offline delivery report
+
+### Visitor startup on a slow link
+
+Use the [Chrome visitor check](#visitor-checks) prerequisites. After building
+both pages with `npm run build`, use the backend directory.
+
+```powershell
+python -B scripts/check_remote.py --slow-start
+python -B scripts/check_remote.py --slow-start --slow-upload --slow-reload
+```
+
+The local HTTPS relay shares one 1,800 byte/s link across the marked page's
+GETs for HTML, JavaScript, styles and icon. It sends the actual encoded bytes in
+chunks of up to 450 bytes. POST responses and the other visitors stay unthrottled
+unless their own checks request a delay. The Caddy example runs separately.
+No tunnel, external account or provider key is needed.
+
+The first visitor starts in an empty 320 × 680 Chrome context. The marker
+`PASS limited visitor startup` reports cumulative milliseconds from navigation,
+including the first paint when available, the time to enter a valid code, local
+file import, first answer, citation, graph, follow-up and exit. The code is
+replaced before subsequent checks. Repeated icon requests and HTTP framing
+may change the browser byte totals. Compare the same browser and network
+settings. Never use a single wall-clock sample as a pass condition.
+
+Each ordinary Chrome run also sums gzip level 6 sizes of every JavaScript
+resource referenced by the visitor HTML, once per path. The 40 KiB regression
+check leaves room above the 22.6 kB reference while catching an accidental
+return of the full shared renderer. This check only runs in the verification
+script. The app does not reject a visitor based on download speed or bundle size.
+
+The owner UI, development server and unit tests still use React. Exercise the
+actual built guest entry for composition, repeated overflowing edits, keyboard
+citation focus, code erasure, browser storage, response types and `no-store`.
+Inspect both light and dark narrow layouts. See [the comparison](../desktop/remote-verification.md#验证范围和限制).
 
 ### Slow visitor uploads
 

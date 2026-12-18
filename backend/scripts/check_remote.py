@@ -7,6 +7,7 @@ import argparse
 import asyncio
 import base64
 from contextlib import asynccontextmanager, chdir
+import gzip
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -85,16 +86,34 @@ def certificate(root):
     return str(cert), str(key), pin
 
 
-async def paced_chunks(payload):
+def check_visitor_scripts(dist):
+    from app.remote.gateway import visitor_files
+
+    # Include every preloaded chunk once, using the same compression as the visitor listener.
+    size = sum(
+        len(gzip.compress(data, compresslevel=6, mtime=0))
+        for path, (data, _) in visitor_files(dist).items()
+        if path.endswith(".js")
+    )
+    print(f"Visitor JavaScript (gzip level 6): {size:,} bytes", flush=True)
+    if size > 40 * 1024:
+        raise RuntimeError("Visitor JavaScript exceeds the 40 KiB gzip budget")
+
+
+async def paced_chunks(payload, bandwidth=None):
     # Real HTTPS reads, including a possible split inside a multi-byte character.
+    bandwidth = bandwidth or asyncio.Lock()
     for start in range(0, len(payload), 450):
         part = payload[start : start + 450]
-        await asyncio.sleep(len(part) / 1800)
+        # Parallel cold-start requests share one link, never holding it across a send.
+        async with bandwidth:
+            await asyncio.sleep(len(part) / 1800)
         yield part
 
 
-def test_relay(host, upstream, slow_reload=False):
+def test_relay(host, upstream, slow_reload=False, slow_start=False):
     revoked, release = asyncio.Event(), asyncio.Event()
+    startup_link = asyncio.Lock()
 
     # The destination can only be this invocation's current visitor socket.
     async def relay(scope, receive, send):
@@ -115,6 +134,7 @@ def test_relay(host, upstream, slow_reload=False):
             }
             headers["x-forwarded-proto"] = "https"
             timing = headers.pop("x-qa-exit", None)
+            cold = headers.pop("x-qa-cold", None) == "1"
             if timing == "wait" and incoming.url.path == "/visit/state":
                 await asyncio.wait_for(revoked.wait(), 7)
             elif timing == "release" and incoming.url.path == "/visit/state":
@@ -151,18 +171,23 @@ def test_relay(host, upstream, slow_reload=False):
                         "content-length",
                     }
                 }
-                if (
-                    slow_reload
-                    and incoming.url.path == "/visit/state"
-                    and result.status_code == 200
-                    and len(payload) >= 75_000
-                ):
-                    forwarded["content-length"] = str(len(payload))
-                    response = StreamingResponse(paced_chunks(payload), headers=forwarded)
-                else:
-                    response = Response(
-                        payload, status_code=result.status_code, headers=forwarded
+                path = incoming.url.path
+                startup = (
+                    slow_start
+                    and cold
+                    and incoming.method == "GET"
+                    and (
+                        path in {"/", "/mark.svg"}
+                        or (path.startswith("/assets/") and path.endswith((".js", ".css")))
                     )
+                )
+                reload_state = slow_reload and path == "/visit/state" and len(payload) >= 75_000
+                if result.status_code == 200 and (startup or reload_state):
+                    forwarded["content-length"] = str(len(payload))
+                    chunks = paced_chunks(payload, startup_link if startup else None)
+                    response = StreamingResponse(chunks, headers=forwarded)
+                else:
+                    response = Response(payload, status_code=result.status_code, headers=forwarded)
             except httpx.HTTPError:
                 response = Response(status_code=502)
         await response(scope, receive, send)
@@ -264,7 +289,7 @@ async def caddy_relay(program, root, front, visitor, cert):
 
 
 @asynccontextmanager
-async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload):
+async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload, slow_start):
     from app.remote.service import VisitorServer
 
     if caddy:
@@ -275,7 +300,7 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_relo
     async with httpx.AsyncClient(trust_env=False) as upstream:
         relay = VisitorServer(
             browser_config(
-                test_relay(remote, upstream, slow_reload),
+                test_relay(remote, upstream, slow_reload, slow_start),
                 lifespan="off",
                 ws="none",
                 ssl_keyfile=key,
@@ -286,7 +311,9 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_relo
             yield
 
 
-async def exercise(root, browser_env, caddy, slow_reload=False, slow_upload=False):
+async def exercise(
+    root, browser_env, caddy, slow_reload=False, slow_upload=False, slow_start=False
+):
     from app.db.database import engine
     from app.local_server import WorkspaceServer, create_local_app, listeners
     from app.remote import service
@@ -329,6 +356,7 @@ async def exercise(root, browser_env, caddy, slow_reload=False, slow_upload=Fals
                 raise RuntimeError("Only this test's loopback relay is allowed")
             return await super().start(config, owner)
 
+    check_visitor_scripts(WEB / "dist")
     config = Config()
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     await asyncio.to_thread(command.upgrade, config, "head")
@@ -347,7 +375,9 @@ async def exercise(root, browser_env, caddy, slow_reload=False, slow_upload=Fals
             async with (
                 offline_connectors(),
                 serving(owner, local),
-                relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload),
+                relay_server(
+                    caddy, root, front, visitor, remote, cert, key, slow_reload, slow_start
+                ),
             ):
                 proc = await asyncio.create_subprocess_exec(
                     "node",
@@ -359,12 +389,14 @@ async def exercise(root, browser_env, caddy, slow_reload=False, slow_upload=Fals
                     env={
                         **browser_env,
                         "AGENTDEMO_QA_DELAY_EXIT": "0" if caddy else "1",
+                        "AGENTDEMO_QA_SLOW_START": "1" if slow_start else "0",
                         "AGENTDEMO_QA_SLOW_RELOAD": "1" if slow_reload else "0",
                         "AGENTDEMO_QA_SLOW_UPLOAD": "1" if slow_upload else "0",
                     },
                 )
                 try:
-                    async with asyncio.timeout(250 if slow_reload else 150):
+                    timeout = (250 if slow_reload else 150) + (90 if slow_start else 0)
+                    async with asyncio.timeout(timeout):
                         if await proc.wait():
                             raise RuntimeError("Visitor browser checks failed")
                 finally:
@@ -387,14 +419,23 @@ async def main():
     parser.add_argument("--model-port", type=int, help="Use a loopback Chat Completions endpoint")
     parser.add_argument("--model-id", help="Local test model ID (no credentials)")
     parser.add_argument(
-        "--slow-reload", action="store_true",
+        "--slow-start",
+        action="store_true",
+        help="Share 1,800 bytes per second across one cold visitor page and its static assets",
+    )
+    parser.add_argument(
+        "--slow-reload",
+        action="store_true",
         help="Pace a synthetic visitor reload at 1,800 bytes per second on the loopback relay",
     )
     parser.add_argument(
-        "--slow-upload", action="store_true",
+        "--slow-upload",
+        action="store_true",
         help="Delay and drop synthetic receipts in Chrome after successful local uploads",
     )
     args = parser.parse_args()
+    if args.slow_start and args.caddy:
+        parser.error("--slow-start uses the built-in HTTPS relay. Run --caddy separately.")
     if args.slow_reload and args.caddy:
         parser.error("--slow-reload uses the built-in HTTPS relay. Run --caddy separately.")
     caddy = args.caddy.resolve(strict=True) if args.caddy else None
@@ -404,6 +445,11 @@ async def main():
     sys.path[:0] = [str(BACKEND), str(BACKEND.parent)]
     from desktop.cache_paths import cache_dir
 
+    limits = {
+        "slow_start": args.slow_start,
+        "slow_reload": args.slow_reload,
+        "slow_upload": args.slow_upload,
+    }
     temporary = cache_dir("browser")
     temporary.mkdir(parents=True, exist_ok=True)
     async with scratch_database() as url:
@@ -420,12 +466,10 @@ async def main():
                         WEB_SEARCH_BASE_URL="",
                         LLM_OPTIONS='{"temperature":0,"max_output_tokens":128}',
                     )
-                    await exercise(root, env, caddy, args.slow_reload, args.slow_upload)
+                    await exercise(root, env, caddy, **limits)
                 else:
                     with fixture_model(root) as model:
-                        await exercise(
-                            root, prepare(root, url, model), caddy, args.slow_reload, args.slow_upload
-                        )
+                        await exercise(root, prepare(root, url, model), caddy, **limits)
 
 
 if __name__ == "__main__":

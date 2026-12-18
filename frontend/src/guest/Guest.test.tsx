@@ -481,7 +481,14 @@ it("rejects an oversized replacement paste as a whole and keeps all 12,000 Unico
   type("资料正文", next);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByText("12,000 / 12,000")).toBeTruthy();
+  expect(screen.getByRole("textbox", {name: "资料正文", description: /12,000 \/ 12,000/})).toBe(editor);
   expect(editor.value.endsWith("🌱尾")).toBe(true);
+  for (const extra of ["甲", "🌿"]) {
+    fireEvent.input(editor, {target: {value: next + extra}});
+    expect(editor.value === next).toBe(true);
+    expect(screen.getByRole("alert").textContent).toMatch(/12,000/);
+  }
+  expect(paths()).toEqual(["/visit/state"]);
   await click("使用资料");
   expect(body(1).text === next).toBe(true);
 });

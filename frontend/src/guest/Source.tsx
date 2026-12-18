@@ -133,7 +133,13 @@ export function Source({text, busy, setSource, ask, dismiss, drawMap}: Props) {
         }
       }}
       onChange={e => {
-        if (allows(e.currentTarget.value)) { setDraft(e.currentTarget.value); setProblem(""); }
+        if (!allows(e.currentTarget.value)) {
+          // Repeated invalid input may keep the same error and skip a render.
+          e.currentTarget.value = draft;
+          return;
+        }
+        setDraft(e.currentTarget.value);
+        setProblem("");
       }}/>
     <div id={help} className="guest-source-stats"><span>{changed ? "尚未应用" : text ? "已应用" : "未添加"}</span>
       <span>{Array.from(draft).length.toLocaleString("zh-CN")} / 12,000</span></div>
