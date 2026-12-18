@@ -100,6 +100,10 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+      - name: Check the offline guide and verification report scripts
+        run: |
+          node --check qa/desktop-guide.mjs
+          node --check qa/reliability-report.mjs
       - name: Audit frontend dependencies
         run: npm audit --audit-level=high
 
@@ -112,6 +116,13 @@ jobs:
         with:
           version: "0.13.16"
           enable-cache: false
+      - name: Parse the optional interactive desktop check
+        run: |
+          $tokens = $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path -LiteralPath desktop/Check-Window.ps1).Path, [ref]$tokens, [ref]$errors
+          )
+          if ($errors.Count) { throw ($errors.Message -join [Environment]::NewLine) }
       - name: Check loopback shutdown on the exact Windows desktop Python
         run: |
           $pin = Select-String -LiteralPath desktop/prepare_runtime.py -Pattern '^PYTHON = "(\d+\.\d+\.\d+)"$'
