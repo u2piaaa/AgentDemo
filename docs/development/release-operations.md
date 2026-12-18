@@ -26,21 +26,23 @@ install the checked update, and verify the live executable and assets.
 
 ## Install and migrate
 
-Use Python 3.12 and Node 24 LTS (24.15.0 or later in that line). Run the full gate first in the test checkout
+On Windows use CPython 3.14.11 for the application and Chrome checks. It includes the
+[Windows socket cleanup fix](https://github.com/python/cpython/pull/161392). Use Node 24 LTS
+(24.15.0 or later in that line). Run the full gate first in the test checkout
 with an isolated database. Do not set test database variables in the stable
 terminal. Verify the target and ensure the backup restores into a separate
 database before modifying stable data. Keep the baseline counts locally.
 
 ```powershell
 # Stable checkout root
-uv sync --project mcp/fetch --locked --python 3.12
+uv sync --project mcp/fetch --locked --python 3.14.11
 cd frontend
 npm ci
 npm test
 npm run build
 npm audit --audit-level=high
 cd ../backend
-uv sync --locked --extra dev --python 3.12
+uv sync --locked --extra dev --python 3.14.11
 uv pip check
 uv run --locked --extra dev alembic current
 uv run --locked --extra dev alembic upgrade head

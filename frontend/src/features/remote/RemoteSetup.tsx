@@ -1,7 +1,9 @@
 import { Download, Globe2, LoaderCircle, Network } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import type { Model } from "../workspace/types";
-import { durations, publicOrigin, validPort, type Duration, type RemoteAccessState, type RemoteCommand } from "./remoteAccessApi";
+import { durations, publicOrigin, validPort, type Duration, type QuickTransport, type RemoteAccessState, type RemoteCommand } from "./remoteAccessApi";
+
+export const transportLabels: Record<QuickTransport, string> = {auto: "自动", http2: "仅 TCP（HTTP/2）"};
 
 export function ModelDestination({ model, local }: { model?: Model; local: boolean }) {
   if (local) return <p>本地摘录从访客自己的文字中查找原文，不调用对话模型。</p>;
@@ -53,6 +55,7 @@ function Connector({connector, submit}: Pick<SetupProps, "connector" | "submit">
 export function RemoteSetup({connector, models, busy, pending, submit}: SetupProps) {
   const id = useId();
   const [mode, setMode] = useState<"quick" | "custom">("quick");
+  const [transport, setTransport] = useState<QuickTransport>("auto");
   const [minutes, setMinutes] = useState<Duration>(15);
   const [modelId, setModelId] = useState("local");
   const [address, setAddress] = useState("");
@@ -63,7 +66,7 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
   // A catalog refresh may change the host or model behind the same ID.
   // Any change, including switching back, requires a fresh acknowledgement.
   const scope = useMemo(() => Symbol(), [
-    mode, minutes, modelId, model?.name, model?.host, model?.provider, origin, port,
+    mode, transport, minutes, modelId, model?.name, model?.host, model?.provider, origin, port,
   ]);
   const confirmed = consent === scope;
   const ready = (mode === "quick" ? connector === "ready" : !!origin && validPort(port)) &&
@@ -71,7 +74,7 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
   const launch = () => {
     if (!confirmed || !ready || busy) return;
     const common = {action: "start", minutes, model_id: modelId, confirmed: true} as const;
-    if (mode === "quick") submit({...common, mode});
+    if (mode === "quick") submit(transport === "auto" ? {...common, mode} : {...common, mode, transport});
     else if (origin) submit({...common, mode, origin, port: Number(port)});
   };
   return <fieldset className="remote-setup" disabled={busy}>
@@ -82,13 +85,27 @@ export function RemoteSetup({connector, models, busy, pending, submit}: SetupPro
         <Globe2 size={16} aria-hidden="true"/>Cloudflare 临时地址
       </label>
       <label>
-        <input type="radio" name={id} checked={mode === "custom"} onChange={() => setMode("custom")}/>
+        <input type="radio" name={id} checked={mode === "custom"} onChange={() => {
+          setMode("custom");
+          setTransport("auto");
+        }}/>
         <Network size={16} aria-hidden="true"/>自管隧道
       </label>
     </div>
     {mode === "quick" ? <>
       <p>Cloudflare 会中转访客的安全码、会话和内容。临时地址每次开启都会变化，仅供临时使用，不保证持续可用。</p>
       <Connector connector={connector} submit={submit} />
+      {connector === "ready" && <details className="remote-transport">
+        <summary>连接方式 <strong>{transportLabels[transport]}</strong></summary>
+        <select aria-label="连接方式" aria-describedby={id + "-transport"} value={transport}
+          onChange={e => setTransport(e.currentTarget.value === "http2" ? "http2" : "auto")}>
+          <option value="auto">{transportLabels.auto}</option>
+          <option value="http2">{transportLabels.http2}</option>
+        </select>
+        <small id={id + "-transport"}>
+          通常保持自动。若 UDP 受限且允许向 Cloudflare 发起 TCP 7844 出站连接，可选「仅 TCP」。收到 429 请稍后再试，切换协议无法解除限流。
+        </small>
+      </details>}
     </> : <>
       <p>使用你的 HTTPS 域名和隧道服务。访客数据会经过你配置的转发服务，应用只启动本机访客入口。</p>
       <div className="remote-fields">

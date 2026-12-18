@@ -13,7 +13,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $RepoRoot 'backend'
 $python = Join-Path $backend '.venv\Scripts\python.exe'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-    throw 'Backend is not installed. Run uv sync --locked --extra dev from backend.'
+    throw 'Backend is not installed. Run uv sync --locked --extra dev --python 3.14.11 from backend.'
 }
 if (-not (Test-Path -LiteralPath (Join-Path $RepoRoot 'frontend\dist\index.html') -PathType Leaf)) {
     throw 'Frontend is not built. Run npm ci and npm run build from frontend.'

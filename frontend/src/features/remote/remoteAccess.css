@@ -17,6 +17,14 @@
   display: grid; grid-template-columns: minmax(0, 1fr);
 }
 .remote-modes { gap: 4px 18px; }
+.remote-transport summary {
+  width: fit-content; min-height: 44px; padding: 10px 0; font-size: 14px;
+  line-height: 1.6; color: var(--primary);
+}
+.remote-transport summary strong { margin-left: 6px; font-weight: 550; color: var(--text); }
+.remote-transport[open] summary strong { display: none; }
+.remote-transport select { display: block; width: min(100%, 16rem); }
+.remote-transport small { display: block; margin: 6px 0 8px; line-height: 1.7; color: var(--text-soft); }
 .remote-modes label, .remote-consent {
   display: inline-flex; gap: 8px; align-items: center; font-weight: 550;
   min-height: 44px; cursor: pointer; width: fit-content;

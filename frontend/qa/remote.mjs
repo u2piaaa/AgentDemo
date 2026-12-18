@@ -102,6 +102,61 @@ async function assertRevoked(p) {
     await p.waitForTimeout(75);
   }
 }
+// Simulate only the connector responses. No quick-tunnel command may reach a service here.
+async function checkTransport(host, panel) {
+  const path = localOrigin + "/api/auth/local/remote/*";
+  const setup = button(panel,"设置远程访问");
+  const start = button(panel,"开启远程访问");
+  const received = [];
+  const status = {state:"off", connector:"ready", guests:0};
+  const control = async route => {
+    const request = route.request();
+    const action = new URL(request.url()).pathname.split("/").at(-1);
+    if (action === "start") {
+      received.push(request.postDataJSON());
+      status.state = "error";
+      status.message = "Cloudflare 暂时限制申请临时地址（429）。";
+    } else if (action !== "status") {
+      incidents.push("unexpected connector action");
+      return route.abort();
+    }
+    await route.fulfill({json:status});
+  };
+  await host.route(path,control);
+  try {
+    await setup.click();
+    const details = panel.locator(".remote-transport");
+    const toggle = details.locator("summary");
+    await toggle.waitFor();
+    assert(!await details.evaluate(el => el.open));
+    await toggle.click();
+    const transport = panel.getByRole("combobox",{name:"连接方式"});
+    const consent = panel.getByRole("checkbox");
+    assert.equal(await transport.inputValue(),"auto");
+    await consent.check();
+    await transport.selectOption("http2");
+    assert(!await consent.isChecked() && await start.isDisabled());
+    await layout(host,1366,".remote-access");
+    await shot(host,"remote-transport",panel);
+    await layout(host,320,".remote-access");
+    assert.deepEqual(received,[]);
+    await consent.check();
+    await start.click();
+    await panel.getByRole("alert").filter({hasText:"429"}).waitFor();
+    await setup.click();
+    await toggle.click();
+    assert.equal(await transport.inputValue(),"auto");
+    assert(!await consent.isChecked() && await start.isDisabled());
+    assert.deepEqual(received,[{confirmed:true, mode:"quick", transport:"http2", minutes:15, model_id:"local"}]);
+    await button(panel,"收起设置").click();
+  } finally {
+    await host.unroute(path,control);
+    await host.setViewportSize({width:1366,height:930});
+  }
+  await button(panel,"刷新状态").click();
+  await panel.getByText("已关闭", {exact:true}).waitFor();
+  console.log("PASS mock connector, TCP consent reset, one explicit request, no retry or saved choice after 429");
+}
 async function choose(panel, model) {
   const start = button(panel,"设置远程访问");
   if (await start.isVisible()) await start.click();
@@ -127,6 +182,7 @@ try {
   await button(host,"保存启动密码").click();
   await button(identity,"立即锁定").waitFor();
   await button(panel,"设置远程访问").waitFor();
+  await checkTransport(host, panel);
   await choose(panel, "local");
   await layout(host, 1366, ".remote-access");
   await shot(host,"remote-setup",panel);

@@ -26,7 +26,7 @@
 在 `backend/` 下可先跑静态检查和无需数据库的配置、文档与记忆提取用例。
 
 ```console
-uv sync --locked --extra dev --python 3.12
+uv sync --locked --extra dev --python 3.14.11
 uv run --locked --extra dev ruff check app tests scripts
 uv run --locked --extra dev pytest -q tests/test_repository_layout.py tests/test_memory_extract.py
 ```

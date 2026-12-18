@@ -1,5 +1,17 @@
 # Windows 客户端与网页共用工作区 · 实施记录
 
+## 2026-12-18 · 2.1.1 网络连接选项和关闭处理
+
+起点 [4160c5f](https://github.com/u2piaaa/AgentDemo/commit/4160c5f2eed6d1618c16c6acd74024db5377aed7) 已分别核对 [test 第 90 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50274365736)、[run 第 91 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50275328115) 的五个作业和检出提交。2.1.0 已提供独立的访客入口。继续验证时发现两类会影响真实用户的连接问题。
+
+1. **有限的连接时间**　连接器工作组核对了 [默认连接方式](https://github.com/cloudflare/cloudflared/blob/2026.12.2/connection/protocol.go#L109-L130)、[地址轮换](https://github.com/cloudflare/cloudflared/blob/2026.12.2/supervisor/tunnel.go#L187-L205)和[握手超时](https://github.com/cloudflare/cloudflared/blob/2026.12.2/quic/constants.go#L5-L8)。在网络允许 TCP 却持续丢弃 UDP 的情况下，默认连接器可能来不及在 35 秒内改用 HTTP/2。此处是根据源码识别的风险，未在受限公网实测。保留默认设置和时限，按[官方参数](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)只在用户主动选择时使用固定参数 `--protocol http2`。不允许自定义命令参数，也不自动再次申请。
+2. **授权与错误反馈**　界面工作组将选择放在已校验连接器的折叠设置中，切换后清除原确认。状态栏只展示选择。主任务在 Chrome 里验证正常宽度和 320 像素布局、更改选择、再次确认和 429 后重开。另用真实连接器和本机模拟控制服务核对两个选项与三种错误，拒绝时各自只有一次请求。地址申请先于连接边缘服务器，无法用此选项解除 429 限制。
+3. **停止分享时的异常**　初版 2.1.1 在真实 Caddy 和 Qwen 联测中通过了页面断言，但服务端出现一次 `LocalProtocolError`，按失败处理。连接器工作组与主任务各自用内存传输复现。套接字已开始关闭时，Windows 仍可能提交已完成的读取。[Uvicorn 0.58.0](https://github.com/Kludex/uvicorn/issues/3256) 可能尝试再发送一次响应。原始日志无法判断具体是空闲到期还是主动停止。修正访客入口后又发现请求体迟报错误时有两种重复响应路径，一并阻止。仍可用的连接照常接收 400 或访问撤销的 410。保留原来的后台错误判定与停止时限。重新打包后按修正版核对文件。
+4. **开发环境差异**　复核工作组区分了上述问题和 Windows 3.12.8 的套接字重置。Windows 源码、应用和 Chrome 测试统一推荐通过验证的 3.14.11。Linux 兼容性矩阵与独立 Fetch 环境保持原要求。参见[开发指南](../development/getting-started.md)和[上游修复](https://github.com/python/cpython/pull/161392)。
+5. **复查与回退**　主任务进行导出构建、真机验证、依赖与隐私检查、版本管理及交付。关联模式用独立的合成账号、数据库和含中文与空格的路径复查。首次预演的外部清理脚本用 UTF-8 读本机编码路径，核实进程、目录和端口后已单独停止该测试库，修正测试脚本后从新副本复测。应用自身只读取所需的端口字节。没有数据库迁移或新增外部服务。关闭访问便可恢复仅本机使用。要退回 2.1.0 请先从托盘退出，再按[安装与恢复说明](architecture.md#验证与恢复)处理。
+
+[本次验收及未实证项目](verification.md) · [实际使用](remote-access.md) · [独立检查命令](../development/testing-strategy.md#visitor-checks)
+
 ## 2026-12-18 · 2.1.0 访客访问与仓库调整
 
 基于 [5d4b8db](https://github.com/u2piaaa/AgentDemo/commit/5d4b8db8a2ae992aa961a2047cd819e7f4b14bf2)，开始时已核对 [test](https://github.com/u2piaaa/AgentDemo/actions/runs/50222293192) 和 [run](https://github.com/u2piaaa/AgentDemo/actions/runs/50223017663) 的五项 Quality 作业。目标是让有无服务器的用户都可按需开放访客网页，同时降低下载源码后找到入口、配置与验证流程的难度。

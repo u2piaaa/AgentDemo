@@ -23,6 +23,8 @@ ENTRY_POINTS = (
     "scripts/Start-AgentDemo.ps1",
     "backend/app/local_server.py",
     "backend/scripts/share_visitors.py",
+    "backend/scripts/check_connector.py",
+    "backend/scripts/check_remote.py",
     "config/README.md",
     "desktop/Build-Windows.ps1",
     "desktop/NOTICE.md",

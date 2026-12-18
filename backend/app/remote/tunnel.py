@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import socket
 import tempfile
+from typing import Literal
 
 from . import cloudflared_windows as windows
 from .cloudflared import (
@@ -28,11 +29,14 @@ __all__ = [
     "CONNECTOR_SHA256",
     "CONNECTOR_URL",
     "CONNECTOR_VERSION",
+    "QuickTransport",
     "QuickTunnel",
     "TunnelError",
     "connector_status",
     "install_connector",
 ]
+
+QuickTransport = Literal["auto", "http2"]
 
 _LOCAL = "127.0.0.1"
 _RESERVED = {5173, 8000}
@@ -90,12 +94,13 @@ def _probe(pid: int, port: int, current: str | None) -> str | None:
     return f"https://{match[1]}"
 
 
-def _arguments(port: int, metrics: int) -> list[str]:
+def _arguments(port: int, metrics: int, transport: QuickTransport) -> list[str]:
     return [
         "tunnel",
         "--no-autoupdate",
         "--loglevel",
         "error",
+        *(["--protocol", "http2"] if transport == "http2" else []),
         "--metrics",
         f"{_LOCAL}:{metrics}",
         "--url",
@@ -120,14 +125,16 @@ class QuickTunnel:
     def running(self) -> bool:
         return self._url is not None
 
-    async def start(self, port: int) -> str:
+    async def start(self, port: int, *, transport: QuickTransport = "auto") -> str:
         if type(port) is not int or not 1024 <= port <= 65535 or port in _RESERVED:
             raise TunnelError("invalid_port")
+        if type(transport) is not str or transport not in ("auto", "http2"):
+            raise TunnelError("invalid_transport")
         if self._task and not self._task.done():
             raise TunnelError("busy")
         self._stop = asyncio.Event()
         ready = asyncio.get_running_loop().create_future()
-        task = self._task = asyncio.create_task(self._run(port, ready))
+        task = self._task = asyncio.create_task(self._run(port, ready, transport))
         try:
             await asyncio.wait({ready, task}, return_when=asyncio.FIRST_COMPLETED)
         except asyncio.CancelledError:
@@ -145,7 +152,7 @@ class QuickTunnel:
         if self._task:
             await asyncio.shield(self._task)
 
-    async def _run(self, port: int, ready: asyncio.Future) -> str:
+    async def _run(self, port: int, ready: asyncio.Future, transport: QuickTransport) -> str:
         process = folder = None
         try:
             async with asyncio.timeout(_START_SECONDS) as deadline:
@@ -158,7 +165,7 @@ class QuickTunnel:
                         return "disconnected"
                     folder = Path(tempfile.mkdtemp(prefix="session-", dir=program.parent))
                     metrics = _metrics_port(port)
-                    process = windows.launch(program, _arguments(port, metrics), folder)
+                    process = windows.launch(program, _arguments(port, metrics, transport), folder)
 
                 while process.alive() and not self._stop.is_set():
                     address = await asyncio.to_thread(_probe, process.pid, metrics, self._url)

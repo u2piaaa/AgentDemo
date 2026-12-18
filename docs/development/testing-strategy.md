@@ -12,12 +12,14 @@ the default app connection points to an unused loopback port. Tests with
 explicit template files and the separately selected `-m live` suite keep their
 own configuration. No live model or tunnel is part of CI.
 
-Run all backend tests from the backend directory:
+On Windows, use **CPython 3.14.11** for backend tests and
+[Chrome checks](#built-workspace-in-chrome) to match the installer.
+Run these commands in PowerShell.
 
 ```powershell
 # From the repository root
 Set-Location -LiteralPath .\backend
-uv sync --locked --extra dev --python 3.12
+uv sync --locked --extra dev --python 3.14.11
 .\.venv\Scripts\python.exe -m pytest
 .\.venv\Scripts\python.exe -m pytest --cov=app --cov-report=term-missing --cov-fail-under=80
 .\.venv\Scripts\python.exe -m ruff check app tests scripts
@@ -30,10 +32,12 @@ visible after switching execution contexts. Use the project configuration in
 `backend/pyproject.toml`. Do not compare those figures directly with earlier
 thread-only measurements. The minimum coverage gate remains 80%.
 
-CI installs from `backend/uv.lock` with `--locked` and checks Python 3.11,
-3.12 and 3.14. The lockfile includes the development extra; CI audits installed
-third-party packages and excludes only this editable local project. Audit
-network errors fail the gate rather than reporting a clean result.
+On Linux, CI uses Python 3.11, 3.12 and 3.14. In `backend` it runs
+`uv sync --locked --extra dev` against [the backend lock](../../backend/uv.lock).
+The Chrome jobs use Linux with Python 3.12. Fetch has a
+[separate lock](../../mcp/fetch/uv.lock) and requires Python 3.11.5 or later.
+CI audits installed third-party packages and excludes only the editable local
+project. Audit network errors fail the gate.
 
 Useful targeted suites:
 
@@ -101,9 +105,8 @@ replace an already-running server. See [Release operations](release-operations.m
 
 ## Built workspace in Chrome
 
-Run `npm ci` and `npm run build` from `frontend` first. The Python 3.12 CI job
-and local Windows checks use the same harness. Set `TEST_DATABASE_URL` to a
-dedicated PostgreSQL test database on loopback. Its name must contain `test`,
+Run `npm ci` and `npm run build` from `frontend` first. Set `TEST_DATABASE_URL`
+to a dedicated PostgreSQL test database on loopback. Its name must contain `test`,
 its URL must have no query overrides, and its login must be able to create
 a database and enable pgvector in it. Use a disposable development cluster,
 never the regular app login for this purpose. Install Chrome and Node 24.
@@ -115,25 +118,33 @@ worktree's directory. See [cache maintenance](../desktop/cache.md) before cleari
 The test cluster, personal data, retained screenshots and release packages
 remain separate.
 
+On Windows, run the independent socket check first, then the browser test.
+Both commands use the Python version bundled with the installer.
+
 ```powershell
+# From the repository root
+uv run --no-project --python 3.14.11 python -IB desktop/check_shutdown.py
 cd backend
-uv run --locked --extra dev python scripts/check_workspace.py
-```
-
-For Windows, use the same CPython 3.14.11 as the installer. We also ran
-3.12.8 locally. Closing Chrome on that interpreter can interrupt socket cleanup
-after all page assertions have completed. The [3.12 event loop](https://github.com/python/cpython/blob/3.12/Lib/asyncio/proactor_events.py)
-does not handle connection loss at that point in the same way as the
-[3.14 event loop](https://github.com/python/cpython/blob/3.14/Lib/asyncio/proactor_events.py).
-The browser driver counts uncaught loop callbacks and Uvicorn server errors,
-including graceful shutdown timeouts. It preserves their diagnostics and
-fails even if every browser case printed PASS. Reproduce a reset independently
-on Windows with `python -IB desktop/check_shutdown.py` from the repository root.
-
-```powershell
-# From backend on Windows
 uv run --python 3.14.11 --locked --extra dev python scripts/check_workspace.py
 ```
+
+On Linux, run `uv run --locked --extra dev python scripts/check_workspace.py`
+from `backend` with the CI browser environment.
+
+**Why the Windows version matters.** On CPython 3.12.8, we observed
+`WinError 10054` during socket cleanup even when all Chrome assertions passed.
+If the peer resets a connection during `shutdown()`, the
+[3.12.8 Proactor implementation](https://github.com/python/cpython/blob/v3.12.8/Lib/asyncio/proactor_events.py#L154-L172)
+can skip closing the socket and detaching it from the server. This can delay
+server shutdown. [CPython 3.14.11](https://github.com/python/cpython/blob/v3.14.11/Lib/asyncio/proactor_events.py#L156-L179)
+includes the [upstream fix](https://github.com/python/cpython/pull/161392).
+Our [earlier checks](../agent/modernization.md) also recorded successful runs
+on 3.12.8, so a single browser pass cannot rule out this cleanup failure.
+
+The browser driver preserves the diagnostics and counts unhandled event-loop
+callbacks and Uvicorn errors, including graceful shutdown timeouts. Any such
+error fails the run even if every page check printed PASS. The
+[driver tests](../../backend/tests/test_browser_checks.py) exercise both paths.
 
 The driver creates and migrates a fresh randomly named database, serves the
 built UI and API together, then drops only that database. A local model fixture
@@ -156,20 +167,22 @@ ID, a memory correction across two spaces, a question about tool availability,
 a failed Fetch after search, and the same empty page fetched directly. Only the
 response with an actual snippet may create a searchable episode.
 
-To repeat the browser cases with a verified local encoder, add
-`--encoder-dir <path-to-bge-small-zh-v1.5-q8>` to the command above. Use
-the directory containing the installed `model.onnx` and `tokenizer.json`.
+To repeat the browser cases with a verified local encoder, include
+`--extra local-memory` alongside `--extra dev` in the `uv run` command and pass
+`--encoder-dir <path-to-bge-small-zh-v1.5-q8>` after `scripts/check_workspace.py`.
+Use the directory containing the installed `model.onnx` and `tokenizer.json`.
 The application checks both hashes and runs an embedding before Chrome starts.
-The browser receives only an enabled flag. This option requires no download
-or remote API. The ordinary CI job works without these assets. See the
+The browser receives only an enabled flag. Once the optional packages and model
+files are installed, the encoder runs offline. The ordinary CI job works
+without these assets. See the
 [2.0.1 verification record](../desktop/reliability.md) for boundaries and results.
 
-On Windows the build includes CPython 3.14.11. The build host's interpreter can
-differ. CI reads the desktop pin from `desktop/prepare_runtime.py` and runs
-`desktop/check_shutdown.py` on Windows with that version. The packaging command
-runs it again with the actual bundled interpreter. The test injects a socket
-reset at transport shutdown on a real local socket pair and checks that the
-handle is closed. The same test reproduced the cleanup failure on 3.12.16.
+Windows CI reads the desktop version from [the runtime builder](../../desktop/prepare_runtime.py)
+and runs [the socket check](../../desktop/check_shutdown.py) with that version.
+Packaging repeats it with the bundled interpreter, which may differ from the
+build host's Python. The check injects a reset during shutdown on a real local
+socket pair and verifies that the handle closes. This check reproduced the
+cleanup failure on 3.12.16.
 
 The reload check only proceeds when the second approval has a durable ID.
 After the reload it checks that same ID, tool arguments and call counts. For
@@ -204,7 +217,7 @@ llama-server.exe --host 127.0.0.1 --port 8091 --no-webui --jinja --reasoning off
 
 ```powershell
 cd backend
-uv run --locked --extra dev python scripts/check_workspace.py --model-port 8091 --model-id Qwen3-1.7B
+uv run --python 3.14.11 --locked --extra dev python scripts/check_workspace.py --model-port 8091 --model-id Qwen3-1.7B
 ```
 
 A successful run validates tool selection, the first approval before any data
@@ -228,18 +241,19 @@ Chrome setup as for the workspace check. The database account must be able to
 create a scratch database. OpenSSL is required to issue a one-day test certificate.
 
 ```powershell
-uv run --locked --extra dev pytest -q tests/test_repository_layout.py tests/remote tests/test_local_access.py tests/test_remote_tunnel.py tests/test_remote_tunnel_download.py
-uv run --locked --extra dev python scripts/check_remote.py
-```
-
-On Windows, use the installer interpreter for the Chrome check. The
-3.12.8 Proactor reset described above also occurred on the HTTPS visitor
-flow. Page assertions passed, then the background-error guard correctly
-failed the run. The same scenarios completed with no loop failures on 3.14.11.
-
-```powershell
+# Windows
+uv run --python 3.14.11 --locked --extra dev pytest -q tests/test_repository_layout.py tests/remote tests/test_local_access.py tests/test_remote_tunnel.py tests/test_remote_tunnel_download.py
 uv run --python 3.14.11 --locked --extra dev python scripts/check_remote.py
 ```
+
+On Linux, omit `--python 3.14.11` from both commands to use the environment
+prepared above. CI runs `uv run --locked --extra dev python scripts/check_remote.py`
+on Linux with Python 3.12.
+
+On Windows, the [3.12.8 socket reset](#built-workspace-in-chrome) also
+occurred in the local HTTPS visitor test. All page assertions passed, but the
+driver failed the run on the event-loop errors. The same scenarios completed
+without those errors on 3.14.11.
 
 Both the owner and relay preserve the active Uvicorn error handler. Constructing
 a second server with Uvicorn's default logging configuration used to remove
@@ -268,8 +282,29 @@ certificate management and the admin port. It does not change DNS or install a r
 certificate. Use a separate trusted model process as shown in the preceding section.
 
 ```powershell
-uv run --locked --extra dev python scripts/check_remote.py --caddy D:\tools\caddy.exe --model-port 8091 --model-id Qwen3-1.7B
+uv run --python 3.14.11 --locked --extra dev python scripts/check_remote.py --caddy D:\tools\caddy.exe --model-port 8091 --model-id Qwen3-1.7B
 ```
+
+The optional [Windows connector check](../../backend/scripts/check_connector.py) uses
+the [exact pinned executable](../desktop/remote-access.md#下载故障与回退) you have
+already obtained. Set `$connector` to its local path and run from `backend/`.
+
+```powershell
+uv run --python 3.14.11 --locked --extra dev python -I -B scripts/check_connector.py $connector
+```
+
+It checks the hash before launching, reserves an empty origin on loopback
+and points address provisioning at a local HTTP test server. Each case
+rejects the request before any tunnel can be established. Expect one POST
+for each combination of auto or HTTP/2 and 429, 403 or 503. This tests
+command arguments, process cleanup and error recognition. It cannot attest
+to a public connection. There is no connector download in the check.
+
+[Visitor shutdown tests](../../backend/tests/remote/test_visitor_shutdown.py) exercise
+the configured HTTP protocol with an in-memory transport. They cover completed
+reads delivered after close, invalid body handling and delivery of a 410 response
+on a connection that is still open. Run the Chrome checks separately to exercise
+real sockets, relay shutdown and page behavior.
 
 For the source console, build the frontend and follow the [operator instructions](../desktop/remote-access.md#从源码单独运行访客入口).
 For a manual off-machine check, first obtain approval and use only synthetic
@@ -279,10 +314,15 @@ no longer serves guest data. Never share a personal workspace port.
 
 ## Offline delivery report
 
-### Windows 2.1.0
+### Windows 2.1.1
 
 Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
 `AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
+The transport screenshot uses a browser fixture with a ready connector. The test
+intercepts its local commands, checks an explicit HTTP/2 choice and one start
+request, then simulates a 429. It removes the fixture before testing the real
+loopback guest server. No public tunnel is started. For the previous gallery
+without this screenshot use the [2.1.0 checkout](https://github.com/u2piaaa/AgentDemo/tree/4160c5f2eed6d1618c16c6acd74024db5377aed7).
 Use directories with synthetic data under the [cleanup root](../desktop/cache.md).
 Keep final packages and reports in a separate ignored release directory.
 From the checked-out release commit, provide the corresponding directories

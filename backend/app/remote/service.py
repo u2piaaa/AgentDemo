@@ -7,13 +7,21 @@ import time
 from typing import Literal
 
 from fastapi import HTTPException
+import h11
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 import uvicorn
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from app.core.config import get_settings
 from app.core.loopback import listeners
 from app.remote.gateway import VisitorGateway
-from app.remote.tunnel import QuickTunnel, TunnelError, connector_status, install_connector
+from app.remote.tunnel import (
+    QuickTransport,
+    QuickTunnel,
+    TunnelError,
+    connector_status,
+    install_connector,
+)
 from app.remote.visits import Visit, public_origin, stamp
 from app.services.workspace_turn import targets
 
@@ -29,11 +37,12 @@ ISSUES = {
     "invalid_port": "无法确认转发端口属于当前访客服务。",
     "busy": "连接器正在使用，请稍后重试。",
     "launch": "连接器未能启动，请检查本机网络和程序权限。",
-    "quick_rate_limit": "Cloudflare 暂时限制申请临时地址（429）。本次未开启，请稍后重试或选择自管隧道。",
+    "quick_rate_limit": "Cloudflare 暂时限制申请临时地址（429）。切换协议无法解除限制，请稍后重试或选择自管隧道。",
     "quick_rejected": "Cloudflare 拒绝了临时地址申请。本次未开启，请核对网络策略或选择自管隧道。",
     "quick_unavailable": "暂时无法从 Cloudflare 申请临时地址。请检查网络，稍后重试或选择自管隧道。",
     "quick_setup": "连接器在建立隧道前退出。本次未开启，请检查网络和连接器版本，或选择自管隧道。",
-    "timeout": "未能及时建立隧道。请确认网络允许连接 Cloudflare 的 7844 端口，或选择自管隧道。",
+    "timeout": "连接超时。请检查本机网络能否访问 Cloudflare 的 7844 端口。若网络策略允许，可尝试 TCP（HTTP/2）或选择自管隧道。",
+    "timeout_http2": "TCP 连接超时。请确认网络允许向 Cloudflare 的 TCP 7844 端口发起出站连接，或选择自管隧道。",
     "disconnected": "隧道已断开，本次访问已结束。请重新开启并分享新地址。",
 }
 
@@ -59,6 +68,8 @@ class Current(Command):
 
 class Start(Install):
     mode: Literal["custom", "quick"]
+    # Omit the default on serialization so a custom command can round-trip without this key.
+    transport: QuickTransport = Field(default="auto", exclude_if=lambda value: value == "auto")
     minutes: Literal[15, 60, 240, 480] = 15
     model_id: str = Field(default="local", max_length=80)
     origin: str | None = None
@@ -74,6 +85,8 @@ class Start(Install):
     @model_validator(mode="after")
     def validate_mode(self):
         if self.mode == "custom":
+            if "transport" in self.model_fields_set:
+                raise ValueError("自管隧道不接受临时地址的连接方式。")
             if self.port is None or not self.origin or self.port in {5173, 8000}:
                 raise ValueError("需要独立的转发端口和公开域名。")
             self.origin = public_origin(self.origin)
@@ -82,7 +95,50 @@ class Start(Install):
         return self
 
 
+class VisitorHTTPProtocol(H11Protocol):
+    def data_received(self, data: bytes) -> None:
+        # A completed Proactor read can arrive after close() and before connection_lost().
+        # Uvicorn has already closed h11 on shutdown or keep-alive timeout (uvicorn#3256).
+        if self.transport.is_closing():
+            return
+        super().data_received(data)
+
+    def send_400_response(self, msg: str) -> None:
+        # Disconnect the request before the parser replies. Its ASGI task can be queued
+        # ahead of connection_lost(), or still be waiting for the rest of the body.
+        if self.cycle is not None and not self.cycle.response_complete:
+            self.cycle.disconnected = True
+            self.cycle.message_event.set()
+        # A route can finish before a reader detects a broken request body.
+        # In that case a second HTTP response is invalid even on an open socket.
+        if self.conn.our_state not in (h11.IDLE, h11.SEND_RESPONSE):
+            self.transport.close()
+            return
+        super().send_400_response(msg)
+
+
 class VisitorServer(uvicorn.Server):
+    @classmethod
+    def for_gateway(cls, gateway: VisitorGateway):
+        return cls(
+            uvicorn.Config(
+                gateway,
+                host="127.0.0.1",
+                proxy_headers=False,
+                lifespan="off",
+                http=VisitorHTTPProtocol,
+                ws="none",
+                interface="asgi3",
+                log_config=None,
+                access_log=False,
+                server_header=False,
+                timeout_keep_alive=3,
+                timeout_graceful_shutdown=2,
+                limit_concurrency=48,
+                h11_max_incomplete_event_size=16384,
+            )
+        )
+
     async def serve(self, sockets=None):
         # A background Task must not propagate SystemExit to the desktop event loop.
         try:
@@ -151,6 +207,7 @@ class RemoteService:
             "download": self._progress if self.state == "installing" else None,
             "share_id": visit.share_id if visit else None,
             "mode": visit.mode if visit else None,
+            "transport": visit.transport if visit else None,
             "url": visit.origin if visit else None,
             "port": visit.port if visit else None,
             "model_id": visit.model.key if visit else None,
@@ -221,7 +278,7 @@ class RemoteService:
             if status != "ready":
                 raise HTTPException(409, ISSUES[status])
         self._available()
-        visit = Visit(config.mode, config.minutes, model)
+        visit = Visit(config.mode, config.minutes, model, transport=config.transport)
         try:
             gateway = VisitorGateway(visit, self.dist)
         except (OSError, ValueError):
@@ -245,7 +302,10 @@ class RemoteService:
                     note = "本次远程访问已到期。"
         except TunnelError as exc:
             self._checked = 0
-            final, note = "error", ISSUES.get(exc.code, ISSUES["launch"])
+            reason = exc.code
+            if reason == "timeout" and visit.transport == "http2":
+                reason = "timeout_http2"
+            final, note = "error", ISSUES.get(reason, ISSUES["launch"])
         except OSError:
             final, note = "error", "端口不可用，请更换本机转发端口或检查端口占用。"
         except Exception:
@@ -256,24 +316,7 @@ class RemoteService:
             self.state, self.message = final, note
 
     async def _run(self, visit, config, gateway, sockets):
-        server = VisitorServer(
-            uvicorn.Config(
-                gateway,
-                host="127.0.0.1",
-                proxy_headers=False,
-                lifespan="off",
-                http="h11",
-                ws="none",
-                interface="asgi3",
-                log_config=None,
-                access_log=False,
-                server_header=False,
-                timeout_keep_alive=3,
-                timeout_graceful_shutdown=2,
-                limit_concurrency=48,
-                h11_max_incomplete_event_size=16384,
-            )
-        )
+        server = VisitorServer.for_gateway(gateway)
         tunnel = None
         runner = asyncio.create_task(server.serve(sockets=sockets))
         try:
@@ -284,7 +327,9 @@ class RemoteService:
                     await asyncio.sleep(0.02)
             if config.mode == "quick":
                 tunnel = QuickTunnel(self.home)
-                url = await first_or_stop(tunnel.start(visit.port), self._stop)
+                url = await first_or_stop(
+                    tunnel.start(visit.port, transport=config.transport), self._stop
+                )
                 if not url:
                     return
                 origin = public_origin(url)

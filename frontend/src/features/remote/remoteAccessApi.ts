@@ -1,11 +1,13 @@
 export const durations = [15, 60, 240, 480] as const;
 export type Duration = typeof durations[number];
 export type RemoteActivity = "off" | "starting" | "active";
+export type QuickTransport = "auto" | "http2";
 export type RemoteCommand =
   | { action: "status" | "cancel-install" }
   | { action: "install"; confirmed: true }
   | ({ action: "start"; confirmed: true; minutes: Duration; model_id: string } &
-    ({ mode: "quick" } | { mode: "custom"; origin: string; port: number }))
+    ({ mode: "quick"; transport?: QuickTransport } |
+      { mode: "custom"; origin: string; port: number; transport?: never }))
   | { action: "invite" | "stop"; share_id: string };
 
 export type RemoteAccessState = {
@@ -13,6 +15,7 @@ export type RemoteAccessState = {
   connector: "missing" | "ready" | "unverified" | "unsupported" | "storage";
   share_id: string | null;
   mode: "quick" | "custom" | null;
+  transport?: QuickTransport | null;
   url: string | null;
   port: number | null;
   expires_at: string | null;
@@ -61,6 +64,7 @@ export function parseRemoteAccess(data: unknown, action: RemoteCommand["action"]
   if (!result || !["off", "installing", "starting", "active", "error"].includes(result.state) ||
       !["missing", "ready", "unverified", "unsupported", "storage"].includes(result.connector) ||
       !Number.isInteger(result.guests) || result.guests < 0 ||
+      (result.transport != null && (result.mode !== "quick" || !["auto", "http2"].includes(result.transport))) ||
       (result.share_id != null && typeof result.share_id !== "string") ||
       (result.invite_id != null && typeof result.invite_id !== "string") ||
       (result.message != null && typeof result.message !== "string") ||

@@ -102,8 +102,9 @@ class Visitor:
 class Visit:
     """Single-loop changes have no await between checking a code and consuming it."""
 
-    def __init__(self, mode: str, minutes: int, model: "ModelTarget"):
+    def __init__(self, mode: str, minutes: int, model: "ModelTarget", *, transport: str = "auto"):
         self.mode = mode
+        self.transport = transport if mode == "quick" else None
         self.share_id = secrets.token_hex(16)
         self.origin: str | None = None
         self.port: int | None = None

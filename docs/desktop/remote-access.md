@@ -15,6 +15,14 @@ Windows 安装版默认关闭远程访问，启动时不会安装连接器或建
 
 [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) 用于临时试用。每次生成新地址，没有可用性保证，并发在途请求最多 200 个，不支持 SSE。访客页面使用有界的短请求读取回答进度。原本机流式聊天、工具审批与执行记录保持不变。正式部署请使用你控制的独立 HTTPS 域名和隧道。
 
+## 选择临时地址的连接方式
+
+连接器校验通过后，在「Cloudflare 临时地址」下展开「连接方式」。默认「自动」先尝试 QUIC，在满足连接器的回退条件时可改用 HTTP/2。网络限制 UDP 且管理员允许向 Cloudflare 的 TCP 7844 端口发起出站连接时，可直接选「仅 TCP（HTTP/2）」。无需开放本机入站端口。请遵守所在网络的访问策略。
+
+这个选择只影响本机连接器到 Cloudflare 的传输，访客仍使用同样的 HTTPS 和一次性安全码。切换后需重新勾选确认。状态栏显示本次选择，自动模式下不推断实际协商的协议。关闭设置重新打开时恢复「自动」。程序不会因失败自动申请新地址。
+
+**申请地址出现 429 时请等服务恢复。** 地址申请在隧道建连之前完成，切换连接方式无法解除限流。若已经有专用域名和可用的 HTTPS 转发服务，可改用下方的自管入口。参见[连接器协议说明](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)和[地址申请顺序](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L143-L225)。
+
 ## 已经有 HTTPS 隧道
 
 1. 准备**专用子域名**，例如 `https://guest.example.org`。不要与其它网站、同源脚本、Service Worker、个人工作区或管理界面共享这个来源。只填写 HTTPS 来源，不附路径、参数、账号、片段。需要时可指定公网 HTTPS 端口。

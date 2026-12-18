@@ -34,6 +34,9 @@ from app.remote.tunnel import TunnelError
         {"confirmed": False},
         {"confirmed": 1},
         {"mode": "quick"},
+        {"transport": "auto"},
+        {"transport": "http2"},
+        {"transport": None},
         {"minutes": 1},
         {"minutes": 15.0},
         {"command": "other"},
@@ -43,6 +46,14 @@ from app.remote.tunnel import TunnelError
 def test_only_explicit_and_bounded_settings(custom, changes):
     with pytest.raises(ValidationError):
         Start.model_validate(custom.model_dump() | changes)
+
+
+@pytest.mark.parametrize(
+    "transport", [None, False, 1, ["http2"], "quic", "HTTP2", "http2 --url http://example.test"]
+)
+def test_quick_rejects_other_transports(transport):
+    with pytest.raises(ValidationError):
+        Start(mode="quick", confirmed=True, transport=transport)
 
 
 def test_normalized_origin(custom):
@@ -95,6 +106,7 @@ async def test_custom_listener_and_credential_lifetime(remote, custom):
     assert first["state"] == "starting" and first["code"]
     opened = await until(remote, "active")
     assert opened["url"] == config.origin and opened["port"] == config.port
+    assert first["transport"] is opened["transport"] is None
     assert "code" not in opened and not released(config.port)
     with pytest.raises(HTTPException):
         await remote.start(config)
@@ -180,7 +192,8 @@ class FakeTunnel:
         self.stopped = asyncio.Event()
         self.url = "https://controlled-test.trycloudflare.com"
 
-    async def start(self, port):
+    async def start(self, port, *, transport):
+        self.transport = transport
         self.starting.set()
         self.port = port
         assert not released(port)
@@ -192,6 +205,23 @@ class FakeTunnel:
         self.stopped.set()
         self.running = False
         assert not released(self.port)
+
+
+async def test_quick_transport_is_scoped_to_a_single_share(remote, monkeypatch):
+    monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
+    for options in ({"transport": "http2"}, {}, {"transport": "auto"}):
+        tunnel = FakeTunnel(remote.home)
+        monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
+        expected = options.get("transport", "auto")
+        first = await remote.start(Start(mode="quick", confirmed=True, **options))
+        assert first["transport"] == expected and first["url"] is None
+        await asyncio.wait_for(tunnel.starting.wait(), timeout=2)
+        assert tunnel.transport == expected
+        tunnel.go.set()
+        assert (await until(remote, "active"))["transport"] == expected
+        assert (await remote.invite(first["share_id"]))["transport"] == expected
+        assert (await remote.stop(first["share_id"]))["transport"] is None
+        assert released(tunnel.port)
 
 
 @pytest.mark.parametrize("event", ["close", "cancel", "dropped", "wrong_host", "shutdown"])
@@ -224,29 +254,39 @@ async def test_quick_tunnel_owns_only_visitor_port(remote, monkeypatch, event):
 
 
 @pytest.mark.parametrize(
-    ("reason", "description"),
+    ("reason", "transport", "description"),
     [
-        ("quick_rate_limit", "429"),
-        ("quick_rejected", "拒绝"),
-        ("quick_unavailable", "暂时无法"),
-        ("quick_setup", "建立隧道前退出"),
+        ("quick_rate_limit", "auto", "429"),
+        ("quick_rate_limit", "http2", "429"),
+        ("quick_rejected", "auto", "拒绝"),
+        ("quick_unavailable", "auto", "暂时无法"),
+        ("quick_setup", "auto", "建立隧道前退出"),
+        ("timeout", "auto", "尝试 TCP"),
+        ("timeout", "http2", "TCP 7844"),
     ],
 )
 async def test_quick_provisioning_failure_closes_before_notifying_owner(
-    remote, custom, monkeypatch, reason, description
+    remote, custom, monkeypatch, reason, transport, description
 ):
     tunnel = FakeTunnel(remote.home)
+    attempts = []
 
-    async def reject(port):
+    async def reject(port, *, transport):
+        attempts.append(transport)
         tunnel.port = port
         raise TunnelError(reason)
 
     monkeypatch.setattr(tunnel, "start", reject)
     monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
     monkeypatch.setattr(service, "QuickTunnel", lambda _: tunnel)
-    response = await remote.start(Start(mode="quick", confirmed=True))
+    response = await remote.start(Start(mode="quick", confirmed=True, transport=transport))
     status = await until(remote, "error")
+    assert attempts == [transport] and status["transport"] is None
     assert description in status["message"] and "自管隧道" in status["message"]
+    if reason == "quick_rate_limit":
+        assert "切换协议无法解除限制" in status["message"]
+    if transport == "http2":
+        assert "尝试 TCP" not in status["message"]
     assert tunnel.stopped.is_set() and released(tunnel.port)
     assert not status["share_id"] and not status["url"] and not status["invite_id"]
     assert "code" not in status and response["code"] not in str(status)

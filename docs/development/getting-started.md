@@ -4,10 +4,18 @@
 
 ## Local Setup
 
-On Windows use PowerShell, [uv](https://docs.astral.sh/uv/getting-started/installation/),
-Python 3.12, Node 24 LTS (24.15.0 or later in that line), and PostgreSQL 16 with pgvector. CI also checks the
-backend on Python 3.11 and 3.14. The separate Fetch environment requires at
-least Python 3.11.5. Run commands from the checkout root unless noted.
+**On Windows, use CPython 3.14.11** for development and Chrome checks.
+This is the version verified in the installer. It includes the
+[Windows socket cleanup fix](https://github.com/python/cpython/pull/161392)
+for a connection reset we saw on 3.12.8. See the
+[browser checks](testing-strategy.md#built-workspace-in-chrome) for details.
+
+The commands below use PowerShell, [uv](https://docs.astral.sh/uv/getting-started/installation/),
+Node 24 LTS (24.15.0 or later in that line) and PostgreSQL 16 with pgvector.
+Run them from the checkout root unless noted. The [backend](../../backend/pyproject.toml)
+requires Python 3.11 or later. Linux CI tests 3.11, 3.12 and 3.14.
+The optional [Fetch server](../../mcp/fetch/pyproject.toml) uses its own
+environment and requires Python 3.11.5 or later.
 
 **Updating an existing installation** requires a verified database and
 configuration backup before migration. Follow [release operations](../development/release-operations.md).
@@ -18,9 +26,11 @@ Never reinitialize the existing cluster or overwrite an existing `.env`.
 1. Use a local PostgreSQL database named `agent_demo` with a dedicated login.
    Have a database administrator enable `CREATE EXTENSION IF NOT EXISTS vector`
    inside that database. Keep the connection limited to the local host.
-2. For a self-contained Windows installation, place PostgreSQL binaries under
-   `.local\postgres\pgsql` with pgvector installed. Only when creating a **new**
-   empty cluster, run the following. Choose a strong password at the prompt.
+2. For a self-contained Windows source installation, place a full PostgreSQL 16
+   distribution with pgvector under `.local\postgres\pgsql`. The commands use
+   `createuser` and `createdb`, which are absent from the slim client runtime
+   in the desktop installer. Only when creating a **new** empty cluster, run the
+   following. Choose a strong password at the prompt.
    Skip this block when using an existing database service.
 
 ```powershell
@@ -32,11 +42,14 @@ $bin = '.\.local\postgres\pgsql\bin'
 & "$bin\psql.exe" -h 127.0.0.1 -U cluster_admin -d agent_demo -c "CREATE EXTENSION IF NOT EXISTS vector"
 ```
 
-3. Install locked dependencies and create the local settings file once.
+3. Install the locked backend dependencies and create the local settings file
+   once. The Windows launcher uses the interpreter in `backend/.venv`. Check
+   its version before starting the workspace.
 
 ```powershell
 cd backend
-uv sync --locked --extra dev --python 3.12
+uv sync --locked --extra dev --python 3.14.11
+.\.venv\Scripts\python.exe --version
 if (-not (Test-Path -LiteralPath .env)) { Copy-Item -LiteralPath .env.example -Destination .env }
 cd ..
 ```
@@ -45,8 +58,10 @@ cd ..
    the dedicated application login. Percent-encode reserved characters in
    credentials. Leave model keys empty for local text retrieval. If you are
    skipping MCP, set `MCP_CLIENT_ENABLED=false` to skip discovery of the optional
-   Fetch server. To use it, run `uv sync --project mcp/fetch --locked --python 3.12`
-   from the root, set `MCP_CLIENT_ENABLED=true`, restart and follow [MCP connections](../reference/components.md#mcp-connections).
+   Fetch server. To use it on Windows, run
+   `uv sync --project mcp/fetch --locked --python 3.14.11` from the root,
+   set `MCP_CLIENT_ENABLED=true` and follow [MCP connections](../reference/components.md#mcp-connections).
+   Restart the workspace if it was already running.
 
 5. Migrate, build and start from the checkout root.
 
@@ -60,6 +75,11 @@ cd ..
 .\Start-AgentDemo.ps1 -Check
 .\Start-AgentDemo.ps1
 ```
+
+For optional local vector search, include `--extra local-memory` alongside
+`--extra dev` when syncing the backend and follow the
+[encoder setup](../reference/components.md#rag-and-memory). The standard
+source setup supports keyword search without the encoder.
 
 ### Daily use
 
@@ -207,10 +227,12 @@ npm run build
 npm audit --audit-level=high
 ```
 
-After building, set `TEST_DATABASE_URL` to a dedicated loopback test database
-with permission to create a disposable test database, then run
-`uv run --locked --extra dev python scripts/check_workspace.py` from `backend`.
-This requires Chrome and Node 24. See [verification](../memory-workspace/verification.md).
+After building, follow the [Chrome setup](testing-strategy.md#built-workspace-in-chrome)
+to configure a dedicated loopback `TEST_DATABASE_URL` with permission to create
+a disposable test database. On Windows, run
+`uv run --python 3.14.11 --locked --extra dev python scripts/check_workspace.py`
+from `backend`. This requires Chrome and Node 24. See
+[verification](../memory-workspace/verification.md).
 
 Lightweight documentation check:
 

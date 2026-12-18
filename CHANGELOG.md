@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2.1.1
+
+- 临时地址支持在[连接方式](docs/desktop/remote-access.md#选择临时地址的连接方式)中选择「仅 TCP（HTTP/2）」。适用于 UDP 受限且允许向 Cloudflare 发起 TCP 7844 出站连接的网络。默认仍为自动，每次更改都需重新确认。
+- 区分申请地址时的 429 和连接超时。更改协议无法解除限流，程序不会自动再申请。自管隧道与访客数据范围保持不变。
+- [Windows 源码指南](docs/development/getting-started.md)与浏览器验收统一推荐安装版使用的 CPython 3.14.11。插件、模型和数据库均无需迁移。
+
 ## 2.1.0
 
 - Windows 本机工作区新增可选的[远程访问](docs/desktop/remote-access.md)。支持临时地址和已配置的 HTTPS 隧道。一次性安全码进入独立访客页，临时对话、摘录和图谱不写入个人资料库。

@@ -81,6 +81,7 @@ it("does not present management controls at a public origin", async () => {
 it("does not download a connector or select the owner's default external service implicitly", async () => {
   api.mockResolvedValue({...off, connector: "missing"});
   await openSettings();
+  expect(document.querySelector(".remote-transport")).toBeNull();
   expect((screen.getByLabelText("访客模型") as HTMLSelectElement).value).toBe("local");
   expect((screen.getByLabelText("访问时长") as HTMLSelectElement).value).toBe("15");
   expect(api.mock.calls.every(([request]) => request.action === "status")).toBe(true);
@@ -189,10 +190,11 @@ it("requires a new decision if a service changes model under the same ID or sett
   expect(button("开启远程访问").disabled).toBe(true);
 });
 
-it("drops the unused invitation on a service rate limit and never retries sharing silently", async () => {
+it.each(["auto", "http2"] as const)("drops the unused invitation after rate limiting in %s mode without retrying", async transport => {
   await openSettings();
+  if (transport === "http2") fireEvent.change(transportControl(), {target: {value: transport}});
   consent();
-  api.mockResolvedValueOnce({...active, state: "starting", url: null, code})
+  api.mockResolvedValueOnce({...active, state: "starting", transport, url: null, code})
     .mockResolvedValue({...off, state: "error", message: "Cloudflare 暂时限制申请临时地址（429）。"});
   await click("开启远程访问");
   await tick();
@@ -203,6 +205,8 @@ it("drops the unused invitation on a service rate limit and never retries sharin
   await tick(60000);
   expect(api.mock.calls.filter(([c]) => c.action === "start")).toHaveLength(1);
   await click("设置远程访问");
+  expect(transportControl().value).toBe("auto");
+  expect(button("开启远程访问").disabled).toBe(true);
   fireEvent.click(screen.getByRole("radio", {name: "自管隧道"}));
   fireEvent.change(screen.getByLabelText("公开网址"), {target: {value: "https://guest.example.org"}});
   expect(button("开启远程访问").disabled).toBe(true);
@@ -429,4 +433,75 @@ it("recovers the stop button when an idle status check predates a start in anoth
   await tick(3100);
   expect(screen.queryByRole("button", {name: "关闭远程访问"})).toBeTruthy();
   expect(api.mock.calls.every(([cmd]) => cmd.action === "status")).toBe(true);
+});
+
+function transportControl() {
+  const details = document.querySelector<HTMLDetailsElement>(".remote-transport");
+  expect(details).toBeTruthy();
+  expect(details!.open).toBe(false);
+  expect(details!.querySelector("summary")?.textContent).toContain("自动");
+  fireEvent.click(details!.querySelector("summary")!);
+  return screen.getByRole("combobox", {name: "连接方式"}) as HTMLSelectElement;
+}
+
+it("makes TCP an explicit temporary choice and shows the confirmed method during startup and sharing", async () => {
+  await openSettings();
+  const transport = transportControl();
+  expect(transport.value).toBe("auto");
+  expect(screen.getByText(/UDP.*TCP.*7844/).textContent).toContain("429");
+  consent();
+  fireEvent.change(transport, {target: {value: "http2"}});
+  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+  expect(button("开启远程访问").disabled).toBe(true);
+  expect(api.mock.calls.every(([cmd]) => cmd.action === "status")).toBe(true);
+  consent();
+  const tcp = {...active, transport: "http2"} as const;
+  api.mockResolvedValueOnce({...tcp, state: "starting", url: null, code}).mockResolvedValue(tcp);
+  await click("开启远程访问");
+  expect(api.mock.calls.at(-1)?.[0]).toStrictEqual({
+    action: "start", mode: "quick", minutes: 15, confirmed: true, model_id: "local", transport: "http2",
+  });
+  expect(screen.getByText("连接方式 · 仅 TCP（HTTP/2）")).toBeTruthy();
+  await tick();
+  expect(screen.getByText("已开启")).toBeTruthy();
+  expect(screen.getByText("连接方式 · 仅 TCP（HTTP/2）")).toBeTruthy();
+  expect(JSON.stringify([location.href, localStorage, sessionStorage])).not.toContain("http2");
+  api.mockResolvedValue(off);
+  await click("关闭远程访问");
+  await click("设置远程访问");
+  expect(transportControl().value).toBe("auto");
+  expect(button("开启远程访问").disabled).toBe(true);
+  expect(api.mock.calls.filter(([cmd]) => cmd.action === "start")).toHaveLength(1);
+});
+
+it("revokes consent again when switching back to automatic and omits the option for older connectors", async () => {
+  await openSettings();
+  const transport = transportControl();
+  fireEvent.change(transport, {target: {value: "http2"}});
+  consent();
+  fireEvent.change(transport, {target: {value: "auto"}});
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  api.mockResolvedValue(active);
+  await click("开启远程访问");
+  expect(api.mock.calls.at(-1)?.[0]).not.toHaveProperty("transport");
+  expect(screen.getByText("连接方式 · 自动")).toBeTruthy();
+});
+
+it("never sends a quick tunnel transport when switching to a custom origin", async () => {
+  await openSettings();
+  fireEvent.change(transportControl(), {target: {value: "http2"}});
+  consent();
+  fireEvent.click(screen.getByRole("radio", {name: "自管隧道"}));
+  expect(screen.queryByLabelText("连接方式")).toBeNull();
+  fireEvent.change(screen.getByLabelText("公开网址"), {target: {value: "https://visit.example.test"}});
+  expect(button("开启远程访问").disabled).toBe(true);
+  consent();
+  api.mockResolvedValue({...active, mode: "custom", port: 17837, url: "https://visit.example.test"});
+  await click("开启远程访问");
+  expect(api.mock.calls.at(-1)?.[0]).toStrictEqual({
+    action: "start", mode: "custom", minutes: 15, confirmed: true, model_id: "local",
+    origin: "https://visit.example.test", port: 17837,
+  });
+  expect(screen.queryByText(/连接方式/)).toBeNull();
 });

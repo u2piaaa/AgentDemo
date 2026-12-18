@@ -2,7 +2,7 @@ import { Check, ChevronDown, Copy, Eye, EyeOff, Globe2, LoaderCircle, RefreshCw,
 import { useEffect, useId, useRef, useState } from "react";
 import { onDevice } from "../workspace/LocalAccess";
 import { useWorkspace } from "../workspace/Workspace";
-import { ForwardTarget, ModelDestination, RemoteSetup } from "./RemoteSetup";
+import { ForwardTarget, ModelDestination, RemoteSetup, transportLabels } from "./RemoteSetup";
 import type { RemoteAccessState, RemoteCommand } from "./remoteAccessApi";
 import { hasExpired, useRemoteAccess } from "./useRemoteAccess";
 import "./remoteAccess.css";
@@ -189,6 +189,7 @@ function Manager() {
     {status?.share_id && !unverified && !expired && <>
       <div className="remote-until">
         <strong>已连接 {status.guests} / 5 位访客</strong>
+        {status.mode === "quick" && <span>连接方式 · {transportLabels[status.transport ?? "auto"]}</span>}
         {expires && <span><time dateTime={expires}>{time(expires)}</time> 自动关闭</span>}
       </div>
       {pending === "invite" && <p role="status">正在更换安全码…</p>}

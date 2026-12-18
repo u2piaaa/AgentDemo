@@ -40,6 +40,7 @@ const sections = record.split(/^## /m).slice(1);
 assert.equal(sections.length, headings.length);
 const evidence = [
   [
+    ["remote-transport", "临时地址的连接方式。这里模拟已校验的连接器，展示选择仅 TCP 后需要重新确认"],
     ["remote-setup", "本机设置中的自管 HTTPS 地址、独立端口、访问时长和模型选项"],
     ["remote-open", "只把访客端口交给隧道，地址与安全码分开发送"],
   ],

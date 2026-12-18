@@ -25,6 +25,7 @@ it("uses only same-origin authenticated local POSTs and keeps parameters out of 
     {action: "install", confirmed: true},
     {action: "cancel-install"},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local"},
+    {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local", transport: "http2"},
     {action: "start", confirmed: true, mode: "custom", minutes: 60, model_id: "chosen",
       origin: "https://guest.example.org", port: 17837},
     {action: "invite", share_id: "current"},
@@ -101,4 +102,19 @@ it("requires a bare HTTPS origin and a separate high port for custom forwarding"
   }
   for (const port of ["1023", "65536", "5173", "8000", "1e4", "1732.5", ""]) expect(validPort(port)).toBe(false);
   for (const port of ["1024", "17837", "65535"]) expect(validPort(port)).toBe(true);
+});
+
+it("recognizes the requested quick tunnel transports, older responses and idle nulls", async () => {
+  const live = {...off, state: "active", mode: "quick", model_id: "local", share_id: "fixture",
+    url: "https://guest.example.org", port: 31337, expires_at: "2031-01-01T10:15:00Z"};
+  for (const state of [live, {...off, transport: null}, {...live, transport: "auto"},
+    {...live, transport: "http2"}, {...live, mode: "custom", transport: null}]) {
+    fetchMock.mockResolvedValueOnce(Response.json(state));
+    await expect(manageRemoteAccess({action: "status"})).resolves.toEqual(state);
+  }
+  for (const state of [{...live, transport: "tcp"}, {...live, transport: true},
+    {...live, mode: "custom", transport: "http2"}]) {
+    fetchMock.mockResolvedValueOnce(Response.json(state));
+    await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
+  }
 });

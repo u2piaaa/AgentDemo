@@ -53,6 +53,7 @@ class FakeProcess:
 @pytest.fixture
 def process(program, monkeypatch):
     proc = FakeProcess()
+    proc.protocol_args = []
     proc.launched = asyncio.Event()
 
     def launch(executable, args, folder):
@@ -62,6 +63,7 @@ def process(program, monkeypatch):
             "--no-autoupdate",
             "--loglevel",
             "error",
+            *proc.protocol_args,
             "--metrics",
             "127.0.0.1:45678",
             "--url",
@@ -95,6 +97,13 @@ def process(program, monkeypatch):
 async def test_port_is_strictly_an_allowed_integer(tmp_path, process, port):
     with pytest.raises(TunnelError, match="^invalid_port$"):
         await QuickTunnel(tmp_path).start(port)
+    assert not process.launched.is_set()
+
+
+@pytest.mark.parametrize("transport", [None, 1, False, ["http2"], "quic", "http2 --token private"])
+async def test_connector_rejects_untrusted_arguments_without_launch(tmp_path, process, transport):
+    with pytest.raises(TunnelError, match="^invalid_transport$"):
+        await QuickTunnel(tmp_path).start(PORT, transport=transport)
     assert not process.launched.is_set()
 
 
@@ -377,10 +386,13 @@ def test_windows_lock_blocks_replacement_and_modification(program):
         assert program.read_bytes() == PROGRAM
 
 
-async def test_start_waits_for_availability_before_publishing(tmp_path, process):
+@pytest.mark.parametrize("transport", ["auto", "http2"])
+async def test_start_waits_for_availability_before_publishing(tmp_path, process, transport):
+    if transport == "http2":
+        process.protocol_args = ["--protocol", "http2"]
     process.ready = False
     connection = QuickTunnel(tmp_path)
-    task = asyncio.create_task(connection.start(PORT))
+    task = asyncio.create_task(connection.start(PORT, transport=transport))
     await asyncio.wait_for(process.launched.wait(), timeout=2)
     try:
         await asyncio.sleep(0.02)
@@ -389,3 +401,4 @@ async def test_start_waits_for_availability_before_publishing(tmp_path, process)
         assert await asyncio.wait_for(task, timeout=2) == "https://" + HOST
     finally:
         await connection.stop()
+    assert process.closed == 1
