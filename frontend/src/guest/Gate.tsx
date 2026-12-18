@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { Progress } from "./recovery";
 import { ArrowRight, Eye, EyeOff, KeyRound, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 
 export function Brand() {
@@ -11,6 +12,8 @@ export function Brand() {
 
 type Props = {
   checking: boolean;
+  progress?: Progress | null;
+  cancel?: () => void;
   message: string;
   busy: boolean;
   retry?: () => void;
@@ -30,7 +33,20 @@ export function ExitNotice({busy, retry}: {busy: boolean; retry: () => void}) {
   </main>;
 }
 
-export function Gate({ checking, message, retry, enter, busy }: Props) {
+export function SyncProgress({value}: {value: Progress}) {
+  const {received, total, verifying} = value;
+  const bytes = (amount: number) => Math.max(1, Math.ceil(amount / 1024));
+  return <div className="guest-sync">
+    <span role="status">{verifying ? "正在核对访问权限和资料版本" :
+      received ? "正在接收资料和对话" : "正在连接邀请人的工作区…"}</span>
+    {!verifying && received > 0 && <>
+      <span>{total ? `${bytes(received)} / ${bytes(total)} KiB` : `已接收 ${bytes(received)} KiB`}</span>
+      {total && <progress max={total} value={received} aria-label="接收进度" />}
+    </>}
+  </div>;
+}
+
+export function Gate({ checking, message, retry, enter, busy, progress, cancel }: Props) {
   const [shown, setShown] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const [code, setCode] = useState("");
@@ -43,8 +59,11 @@ export function Gate({ checking, message, retry, enter, busy }: Props) {
     <header><Brand /></header>
     <section className="guest-welcome" aria-labelledby="gate-title">
       <div className="guest-invite-symbol"><KeyRound size={28} /></div>
-      <h1 id="gate-title">{checking ? "正在确认访问状态" : "进入访客空间"}</h1>
-      {checking ? <p role="status">正在连接邀请人的工作区…</p> : <>
+      <h1 id="gate-title">{checking ? progress?.received ? "正在恢复访客空间" : "正在确认访问状态" : "进入访客空间"}</h1>
+      {checking ? <>
+        <SyncProgress value={progress ?? {received: 0}}/>
+        {progress && cancel && <button type="button" className="guest-retry" onClick={cancel}>取消恢复</button>}
+      </> : <>
         <p>向邀请人索取一次性安全码。每个安全码可在一个浏览器中使用，10 分钟内有效。</p>
         <form onSubmit={event => {
           event.preventDefault();

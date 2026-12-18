@@ -106,6 +106,47 @@ async function enter(p,value) {
   await p.getByLabel("安全码", {exact:true}).fill(value);
   await button(p,"进入访客空间").click();
 }
+async function checkReload(tab) {
+  // Delay dispatch of one real state request. Session checks and all replies
+  // still pass through this page's origin guard and the real HTTPS relay.
+  const endpoint = publicOrigin + "/visit/state";
+  const gate = Promise.withResolvers();
+  let held = false;
+  const isCheck = req => req.headers()["x-agentdemo-check"] === "1";
+  const hold = async route => {
+    if (!held && !isCheck(route.request())) {
+      held = true;
+      await gate.promise;
+    }
+    await route.fallback();
+  };
+  const proof = () => tab.waitForResponse(res => res.url() === endpoint && isCheck(res.request()));
+  await tab.route(endpoint,hold);
+  let first, completion;
+  try {
+    const [reply] = await Promise.all([proof(),tab.reload()]);
+    assert(held);
+    assert.equal(reply.status(),200);
+    first = await reply.json();
+    assert.deepEqual(Object.keys(first).sort(),["check","expires_at","revision","text_revision","viewer"]);
+    assert.equal(first.check,true);
+    assert.equal(await reply.request().headerValue("x-agentdemo-viewer"),null);
+    assert.equal(await tab.locator("form,input,textarea,.guest-answer").count(),0);
+    assert(!/北区机房|林夏|海棠项目/.test(await tab.locator("body").innerText()));
+    assert(await button(tab,"取消恢复").isVisible());
+    await layout(tab,320,".guest-gate");
+    await shot(tab,"remote-recovery-mobile");
+    completion = proof();
+  } finally {
+    gate.resolve();
+    await tab.unroute(endpoint,hold);
+  }
+  const final = await completion;
+  assert.equal(final.status(),200);
+  assert.equal(await final.request().headerValue("x-agentdemo-viewer"),first.viewer);
+  assert.deepEqual(await final.json(),first);
+  console.log("PASS slow reload keeps content hidden, checks permission during and after transfer on 320px");
+}
 async function checkDocumentChange(tab, sample) {
   // Hold a real submission in transit while another tab of the same browser edits.
   // No fake 409. The server must compare the version at the time the command runs.
@@ -178,6 +219,64 @@ async function checkDocumentChange(tab, sample) {
     await writer.close();
   }
 }
+async function checkSlowReload(tab) {
+  // Only --slow-reload uses this fixture. The Python HTTPS test relay paces the
+  // large state body, leaving the independent session checks unthrottled.
+  tab.once("dialog", dialog => dialog.accept());
+  await button(tab,"清空").click();
+  await tab.getByText("先添加一份资料").waitFor();
+  const text = ["甲","乙","丙"].map((letter,i) =>
+    "工单 TK-7810 第" + i + "段，北区机房，" + letter.repeat(360) + "。").join("");
+  const source = text + "每日记录。".repeat(2500).slice(0,12000-text.length);
+  await tab.getByLabel("资料正文").fill(source);
+  await button(tab,"使用资料").click();
+  await tab.getByText("已应用",{exact:true}).waitFor();
+  const ask = tab.getByLabel("输入问题");
+  const answers = tab.locator(".guest-answer");
+  for (let i=0; i<8; i++) {
+    await ask.fill("第" + (i+1) + "轮 TK-7810 在哪里？");
+    await ask.press("Enter");
+    await answers.nth(i).getByText(/北区机房/).first().waitFor();
+    assert((await answers.nth(i).innerText()).length > 900);
+  }
+  const before = await answers.allTextContents();
+  const checks = [];
+  const collect = reply => {
+    if (reply.url() === publicOrigin+"/visit/state" && reply.request().headers()["x-agentdemo-check"] === "1")
+      checks.push(reply);
+  };
+  tab.on("response",collect);
+  const start = Date.now();
+  try {
+    await tab.setViewportSize({width:320,height:680});
+    await tab.reload();
+    const meter = tab.getByRole("progressbar",{name:"接收进度"});
+    await meter.waitFor();
+    await tab.waitForFunction(() => document.querySelector(".guest-sync progress")?.value >= 17000,
+      undefined,{timeout:25000});
+    const total = await meter.evaluate(el => el.max);
+    assert(total >= 75000);
+    assert.equal(await tab.locator(".guest-shell,form,textarea").count(),0);
+    assert(!/北区机房|TK-7810/.test(await tab.locator("body").innerText()));
+    await layout(tab,320,".guest-gate");
+    await shot(tab,"remote-transfer-mobile");
+    await answers.nth(7).waitFor({timeout:90000});
+    assert.deepEqual(await answers.allTextContents(),before);
+    assert.equal(await tab.getByLabel("资料正文").inputValue(),source);
+    assert.equal(await tab.evaluate(()=>localStorage.length+sessionStorage.length),0);
+    const elapsed = Date.now() - start;
+    assert(elapsed > 36000 && checks.length >= 6);
+    for (const reply of checks) {
+      assert.equal(reply.status(),200);
+      assert((await reply.body()).length < 256);
+      assert.equal((await reply.json()).check,true);
+    }
+    console.log("PASS paced HTTPS reload",total,"bytes",elapsed,"ms",checks.length,"checks");
+  } finally {
+    tab.off("response",collect);
+    await tab.setViewportSize({width:1366,height:900});
+  }
+}
 async function interruptExit(guest) {
   // Delay a relay failure until Chrome proves that the page hid the material.
   const gate = Promise.withResolvers();
@@ -196,7 +295,7 @@ async function interruptExit(guest) {
     gate.resolve();
   }
   await guest.getByRole("alert").filter({hasText:"未能确认服务端退出"}).waitFor();
-  assert(!/Relay error|海棠项目/.test(await guest.locator("body").innerText()));
+  assert(!/Relay error|海棠项目|北区机房|TK-7810/.test(await guest.locator("body").innerText()));
   await button(guest,"重试退出").waitFor();
 }
 async function assertRevoked(p) {
@@ -429,13 +528,17 @@ try {
   assert.match(turns[1].answer,/林夏/);
   await one.locator(".guest-answer").first().getByText(/北区机房/).first().waitFor();
   console.log("PASS second answer retains first via terminal record reference, reload restores both");
-  await one.reload();
+  await checkReload(one);
   await one.locator(".guest-answer").first().getByText(/北区机房/).first().waitFor();
   await one.locator(".guest-answer").last().getByText(/林夏/).first().waitFor();
   assert.equal(await one.evaluate(()=>localStorage.length+sessionStorage.length),0);
   const unchanged = await one.waitForResponse(response =>
     response.url() === publicOrigin + "/visit/state" && response.status() === 204);
-  assert(!(await unchanged.body()).length);
+  // Chrome may discard the DevTools resource for HTTP 204. Verify the
+  // completed transfer itself, including its zero-byte response body.
+  assert.equal(await unchanged.finished(),null);
+  assert.equal((await unchanged.request().sizes()).responseBodySize,0);
+  assert.equal(Number(unchanged.headers()["content-length"] ?? "0"),0);
   await another.reload();
   await another.getByText("先添加一份资料").waitFor();
   assert.equal(await another.getByLabel("资料正文").inputValue(),"");
@@ -482,6 +585,7 @@ try {
   await another.locator(".guest-answer").last().getByText(/二十万元/).first().waitFor();
   assert.equal(await notes.inputValue(),long);
   console.log("PASS compact document acknowledgement and changed turns only, full text restored on reload");
+  if (process.env.AGENTDEMO_QA_SLOW_RELOAD === "1") await checkSlowReload(another);
   await interruptExit(another);
   await button(another,"重试退出").click();
   await another.getByText(/你已退出/).waitFor();

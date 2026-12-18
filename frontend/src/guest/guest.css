@@ -32,10 +32,23 @@ input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: 1
 .guest-welcome .guest-action { min-height: 49px; margin-top: 6px; }
 .guest-welcome form > button { width: 100%; }
 .guest-retry { color: var(--primary); margin-top: 8px; }
+.guest-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; color: var(--text-soft); }
+.guest-sync span + span { color: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.guest-sync progress { appearance: none; width: 100%; height: 6px; margin-block: 5px;
+  border: 0; border-radius: 8px; overflow: hidden; background: var(--surface-muted); }
+.guest-sync progress::-webkit-progress-bar { background: var(--surface-muted); }
+.guest-sync progress::-moz-progress-bar { background: var(--primary); border-radius: 8px; }
+.guest-sync progress::-webkit-progress-value { background: var(--primary); border-radius: 8px; }
+@media (forced-colors: active) {
+  .guest-sync progress { appearance: auto; }
+}
+.guest-sync-bar { padding: 6px 14px; background: var(--sidebar); border-bottom: 1px solid var(--line); }
+.guest-sync-bar .guest-sync { justify-content: center; font-size: 13px; }
+.guest-sync-bar progress { flex: 1 1 75px; max-width: 180px; }
 .guest-notice { display: flex; gap: 9px; padding-top: 20px; border-top: 1px solid var(--line); }
 .guest-notice svg { flex-shrink: 0; margin-top: 1px; color: var(--success); }
 .guest-notice p, .guest-gate footer { font-size: 13px; color: var(--text-muted); }
-.guest-gate footer { justify-content: center; }
+.guest-gate footer { justify-content: center; text-wrap: balance; }
 .guest-gate footer svg { flex: none; }
 /* The static page can be visible before the theme script runs. */
 @media (prefers-color-scheme: dark) {

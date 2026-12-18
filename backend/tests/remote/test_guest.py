@@ -9,10 +9,11 @@ from fastapi import HTTPException
 from app.core.config import Settings
 from app.remote import answers
 from app.remote.gateway import COOKIE, VisitorGateway, visitor_files
-from app.remote.visits import IDLE_TTL, MAX_VISITORS, digest
+from app.remote.visits import IDLE_TTL, MAX_VISITORS, digest, stamp
 from app.services.workspace_turn import targets
 
 ORIGIN = "https://visit.example.test"
+CHECK = {"X-AgentDemo-Check": "1"}
 HEADERS = {
     "Origin": ORIGIN,
     "Sec-Fetch-Site": "same-origin",
@@ -321,6 +322,137 @@ async def test_unchanged_state_is_empty_but_always_rechecks_the_visitor(room, di
         fresh = await client.post("/visit/state", headers=revision, json={})
         assert fresh.status_code == 200 and fresh.json()["text"] == ""
         assert fresh.json()["viewer"] != original
+
+
+async def test_state_check_returns_only_current_metadata_even_for_matching_revisions(room, dist):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        viewer = client.headers.pop("x-agentdemo-viewer")
+        guest = next(iter(room.visitors.values()))
+        room.invite()  # Neither the invitation nor its metadata belongs in this reply.
+
+        async def check(revision, text_revision, *, since=None):
+            touched = guest.last_use
+            headers = {
+                **CHECK,
+                "x-agentdemo-revision": str(revision if since is None else since),
+                "x-agentdemo-compact": "1",
+                "x-agentdemo-known-turns": "2",
+                "accept-encoding": "gzip",
+            }
+            result = await client.post("/visit/state", headers=headers, json={})
+            assert result.status_code == 200
+            assert result.json() == {
+                "check": True,
+                "viewer": viewer,
+                "revision": revision,
+                "text_revision": text_revision,
+                "expires_at": stamp(room.expires),
+            }
+            assert result.headers["cache-control"] == "no-store"
+            assert "content-encoding" not in result.headers and "set-cookie" not in result.headers
+            assert len(result.content) < 256 and guest.last_use == touched
+
+        await check(0, 0)  # A cold reload has a cookie and no viewer header.
+        client.headers["x-agentdemo-viewer"] = viewer
+        await client.post("/visit/text", json={"text": "海棠项目负责人是林夏。".ljust(12000, "甲")})
+        await check(1, 1)
+        await client.post("/visit/ask", json={"id": "1" * 32, "question": "海棠项目负责人是谁？"})
+        await check(2, 1)
+        assert (await client.post("/visit/state", json={})).json()["turns"]
+        del client.headers["x-agentdemo-viewer"]
+        await check(2, 1, since=0)  # Full document and history must stay out of a cold check.
+        client.headers["x-agentdemo-viewer"] = viewer
+        await client.post("/visit/clear", json={})
+        await check(3, 3, since=2)
+
+
+async def test_state_check_requires_current_cookie_and_optional_viewer(room, dist):
+    async with browser(room, dist) as client:
+        assert (await client.post("/visit/state", headers=CHECK, json={})).status_code == 401
+        await join(client, room)
+        original = client.headers["x-agentdemo-viewer"]
+        assert (await client.post("/visit/leave", json={})).status_code == 204
+        await join(client, room)
+        viewer = client.headers["x-agentdemo-viewer"]
+        duplicate = [*CHECK.items(), ("x-agentdemo-viewer", viewer), ("x-agentdemo-viewer", viewer)]
+        for headers in ({**CHECK, "x-agentdemo-viewer": original}, duplicate):
+            denied = await client.post("/visit/state", headers=headers, json={})
+            assert denied.status_code == 401 and viewer not in denied.text
+        guest = next(iter(room.visitors.values()))
+        guest.last_use -= IDLE_TTL + 1
+        assert (await client.post("/visit/state", headers=CHECK, json={})).status_code == 401
+        assert not room.visitors
+
+
+@pytest.mark.parametrize("change", ["expire", "revoke", "leave"])
+async def test_state_check_revalidates_after_reading_body(room, dist, change):
+    async with browser(room, dist) as client:
+        await join(client, room)
+
+        async def interrupted():
+            yield b"{"
+            if change == "leave":
+                room.forget(client.cookies[COOKIE])
+            elif change == "expire":
+                room.deadline = time.monotonic() - 1
+            else:
+                room.close()
+            yield b"}"
+
+        reply = await client.post(
+            "/visit/state",
+            headers={**CHECK, "content-type": "application/json"},
+            content=interrupted(),
+        )
+        assert reply.status_code == (401 if change == "leave" else 410)
+        assert "viewer" not in reply.json() and reply.headers["cache-control"] == "no-store"
+
+
+async def test_state_check_keeps_origin_body_and_shared_request_limit(room, dist):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+        for field in ({"origin": "null"}, {"x-forwarded-proto": "http"}, {"host": "other.test"}):
+            invalid = await client.post("/visit/state", headers={**CHECK, **field}, json={})
+            assert invalid.status_code == 403
+        bad = await client.post("/visit/state", headers=CHECK, json={"check": "1"})
+        assert bad.status_code == 400 and not guest.requests
+        guest.requests.extend([time.monotonic()] * 299)
+        assert (await client.post("/visit/state", headers=CHECK, json={})).status_code == 200
+        for headers in ({}, CHECK):
+            limited = await client.post("/visit/state", headers=headers, json={})
+            assert limited.status_code == 429 and "viewer" not in limited.json()
+
+
+async def test_state_check_rejects_duplicate_invalid_or_misplaced_headers_before_actions(
+    room, dist
+):
+    async with browser(room, dist) as client:
+        payload = {"code": room.invite()}
+        denied = await client.post("/visit/join", headers=CHECK, json=payload)
+        assert denied.status_code == 400 and not room.visitors
+        joined = await client.post("/visit/join", json=payload)
+        client.headers["x-agentdemo-viewer"] = joined.json()["viewer"]
+        guest = next(iter(room.visitors.values()))
+        guest.set_text("保留原文")
+        touched = guest.last_use
+        for values in (["1", "1"], ["1", "0"], ["1, 1"], ["true"], ["0"], [""]):
+            headers = [("x-agentdemo-check", value) for value in values]
+            result = await client.post("/visit/state", headers=headers, json={})
+            assert result.status_code == 400 and "保留原文" not in result.text
+        for action, data in (
+            ("ask", {"id": "1" * 32, "question": "查找原文"}),
+            ("text", {"text": "新资料"}),
+            ("clear", {}),
+            ("stop", {}),
+            ("map", {}),
+            ("leave", {}),
+        ):
+            result = await client.post("/visit/" + action, headers=CHECK, json=data)
+            assert result.status_code == 400
+        assert guest.text == "保留原文" and not guest.history and guest.last_use == touched
+        assert not guest.requests and not guest.turns and len(room.visitors) == 1
 
 
 @pytest.mark.parametrize(

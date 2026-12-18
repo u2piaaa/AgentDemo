@@ -2,16 +2,27 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GuestApp } from "./GuestApp";
-import type { Snapshot, Turn } from "./client";
+import type { SessionCheck, Snapshot, Turn } from "./client";
 
 const request = vi.fn<typeof fetch>();
+const originalViewer = "a".repeat(32);
+const nextViewer = "b".repeat(32);
 const base: Snapshot = {
-  expires_at: "2031-01-01T11:00:00Z", local: false, external: false, turns: [], revision: 0, text: "",
+  viewer: originalViewer, expires_at: "2031-01-01T11:00:00Z", local: false, external: false, turns: [], revision: 0, text: "",
 };
 const turn: Turn = {
   id: "f".repeat(32), question: "谁负责海棠项目？", answer: "林夏。", state: "done", sources: [],
 };
-const ok = (data: Partial<Snapshot> = {}) => Response.json({...base, ...data});
+const proofs = new WeakMap<Response, SessionCheck>();
+function ok(data: Partial<Snapshot> = {}) {
+  const snapshot = {...base, ...data};
+  const response = Response.json(snapshot);
+  const {viewer, revision, expires_at, turns, text} = snapshot;
+  if (viewer && (text || turns.length)) {
+    proofs.set(response, {check: true, viewer, revision, text_revision: text ? revision : 0, expires_at});
+  }
+  return response;
+}
 const rejected = (status = 401) => Response.json({detail: "本次访问已经失效。"}, {status});
 const body = (index: number) => JSON.parse(String(request.mock.calls[index][1]?.body));
 const paths = () => request.mock.calls.map(([path]) => path);
@@ -32,7 +43,25 @@ beforeEach(() => {
   history.replaceState(null, "");
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2031-01-01T10:00:00Z"));
-  vi.stubGlobal("fetch", request.mockReset());
+  request.mockReset();
+  // Keep the action queue and its ordering assertions separate from the final
+  // check of a cold restore. A stalled poll must not receive a stale proof.
+  let proof: SessionCheck | undefined;
+  const fetchGuest: typeof fetch = async (path, init) => {
+    const headers = new Headers(init?.headers);
+    const viewer = headers.get("X-AgentDemo-Viewer");
+    if (path === "/visit/state" && headers.get("X-AgentDemo-Check") === "1") {
+      const current = proof;
+      proof = undefined;
+      if (!current) return rejected(503);
+      if (init?.method !== "POST" || init.body !== "{}") return rejected(400);
+      return viewer === current.viewer ? Response.json(current) : rejected();
+    }
+    const response = await request(path, init);
+    if (path === "/visit/state" && !viewer) proof = proofs.get(response);
+    return response;
+  };
+  vi.stubGlobal("fetch", fetchGuest);
 });
 
 afterEach(() => {
@@ -59,8 +88,8 @@ it("forgets an unsubmitted, revealed code when returning from the browser cache"
 it("ignores a late map authentication error from a guest who has already left", async () => {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => {finish = resolve;});
-  const next = {text: "新资料", viewer: "second"};
-  request.mockResolvedValueOnce(ok({text: "旧资料", viewer: "first"})).mockReturnValueOnce(pending)
+  const next = {text: "新资料", viewer: nextViewer};
+  request.mockResolvedValueOnce(ok({text: "旧资料", viewer: originalViewer})).mockReturnValueOnce(pending)
     .mockResolvedValueOnce(new Response(null, {status: 204})).mockResolvedValueOnce(ok(next))
     .mockResolvedValueOnce(ok(next));
   vi.spyOn(window, "confirm").mockReturnValue(true);
@@ -76,7 +105,7 @@ it("ignores a late map authentication error from a guest who has already left", 
   expect(screen.queryByLabelText("安全码")).toBeNull();
   expect(field("资料正文").value).toBe("新资料");
   await tick(5500);
-  expect(viewers()).toEqual([null, "first", "first", null, "second"]);
+  expect(viewers()).toEqual([null, originalViewer, originalViewer, null, nextViewer]);
 });
 
 it("retries an unchanged question with the same turn id when the response is lost", async () => {
@@ -175,7 +204,7 @@ it("rechecks the guest session after a failed exchange without replaying the inv
 
 it("recovers an existing session and leaves Chinese IME composition and Shift+Enter alone", async () => {
   const current: Turn = {...turn, state: "working", answer: ""};
-  const viewer = "restored";
+  const viewer = originalViewer;
   request.mockResolvedValueOnce(ok({viewer, text: "原资料"}))
     .mockResolvedValueOnce(ok({viewer, turns: [current], text: undefined, revision: 1}))
     .mockResolvedValueOnce(ok({viewer, turns: [{...turn, state: "stopped"}], text: undefined, revision: 2}));
@@ -203,7 +232,7 @@ it("recovers an existing session and leaves Chinese IME composition and Shift+En
 it("holds a local file in the editor until applied and lets a graph suggestion populate a draft", async () => {
   const text = "青山项目的负责人是测试员。";
   const links = [{kind: "project", label: "青山"}, {kind: "person", label: "测试员"}];
-  const viewer = "local-guest";
+  const viewer = originalViewer;
   request.mockResolvedValueOnce(ok({local: true, viewer})).mockResolvedValueOnce(ok({local: true, viewer, text, revision: 1}))
     .mockResolvedValueOnce(Response.json({sources: [{phrase: text, kind: "负责人", links}]}));
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -308,15 +337,15 @@ it("locks promptly when the host ends access during generation", async () => {
 });
 
 it("binds destructive actions to the displayed viewer and locks on a replaced guest cookie", async () => {
-  request.mockResolvedValueOnce(ok({text: "旧资料", viewer: "tab-one"})).mockResolvedValueOnce(rejected())
-    .mockResolvedValueOnce(ok({text: "新资料", viewer: "tab-two"}))
-    .mockResolvedValueOnce(ok({text: "新资料", viewer: "tab-two"}));
+  request.mockResolvedValueOnce(ok({text: "旧资料", viewer: originalViewer})).mockResolvedValueOnce(rejected())
+    .mockResolvedValueOnce(ok({text: "新资料", viewer: nextViewer}))
+    .mockResolvedValueOnce(ok({text: "新资料", viewer: nextViewer}));
   vi.spyOn(window, "confirm").mockReturnValue(true);
   await open();
   await click("清空");
   expect(paths()).toEqual(["/visit/state", "/visit/clear"]);
   expect(body(1)).toEqual({});
-  expect(viewers()).toEqual([null, "tab-one"]);
+  expect(viewers()).toEqual([null, originalViewer]);
   expect(field("安全码").value).toBe("");
   expect(screen.queryByLabelText("资料正文")).toBeNull();
   await tick(5500);
@@ -324,13 +353,13 @@ it("binds destructive actions to the displayed viewer and locks on a replaced gu
   await click("重新检查连接");
   await tick(5500);
   expect(paths()).toEqual(["/visit/state", "/visit/clear", "/visit/state", "/visit/state"]);
-  expect(viewers()).toEqual([null, "tab-one", null, "tab-two"]);
+  expect(viewers()).toEqual([null, originalViewer, null, nextViewer]);
   expect(field("资料正文").value).toBe("新资料");
 });
 
 it("does not discard a graph draft selected while the previous question is in flight", async () => {
   const text = "青山项目的负责人是测试员。";
-  const viewer = "graph-guest";
+  const viewer = originalViewer;
   const fact = {phrase: text, kind: "负责人", links: [{kind: "project", label: "青山"}]};
   let finish!: (response: Response) => void;
   request.mockResolvedValueOnce(ok({text, viewer}))
@@ -516,7 +545,7 @@ it("does not overwrite a newer source with a file chosen before a refresh", asyn
 const relayError = () => new Response("<html>synthetic relay diagnostic</html>", {
   status: 502, headers: {"Content-Type": "text/html"},
 });
-const previous = {viewer: "original-tab", text: "临时原文", revision: 2, turns: [turn]};
+const previous = {viewer: originalViewer, text: "临时原文", revision: 2, turns: [turn]};
 function expectHidden() {
   expect(screen.queryByText(turn.answer)).toBeNull();
   expect(screen.queryByLabelText("资料正文")).toBeNull();
@@ -587,7 +616,7 @@ it("retries only the original exit after an offline failure, with no automatic s
 it("retains only a non-sensitive history flag after an unconfirmed exit and never revokes a different session on reload", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   request.mockResolvedValueOnce(ok(previous)).mockRejectedValueOnce(new TypeError("offline"))
-    .mockResolvedValueOnce(rejected(409)).mockResolvedValueOnce(ok({viewer: "replacement"}));
+    .mockResolvedValueOnce(rejected(409)).mockResolvedValueOnce(ok({viewer: nextViewer}));
   await open();
   await click("退出");
   expect(Object.values(history.state ?? {})).toEqual([true]);
@@ -628,8 +657,11 @@ it("bounds disconnection even when the last poll is stalled, without replaying a
 
 it("does not issue a blind sign-out if the original viewer is unavailable", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  request.mockResolvedValueOnce(ok({...previous, viewer: undefined}));
+  // Only an empty legacy snapshot can open without a verifiable viewer.
+  request.mockResolvedValueOnce(ok({viewer: undefined}));
   await open();
+  type("资料正文", previous.text);
+  type("输入问题", turn.question);
   await click("退出");
   await tick(15000);
   expectHidden();
@@ -701,7 +733,7 @@ it("extends the local privacy timeout after an unchanged but authenticated respo
 const sentHeader = (name: string) => request.mock.calls.map(([,init]) => new Headers(init?.headers).get(name));
 
 it("acknowledges the submitted source, advances only a verified revision and receives a cross-tab update", async () => {
-  const viewer = "shared-browser";
+  const viewer = originalViewer;
   const source = "风信子项目的会议地点是青云厅。";
   const current = {...base, viewer, local: true};
   request.mockResolvedValueOnce(ok(current))
@@ -767,7 +799,7 @@ it("keeps drafts on a slow poll and explains how to recover a large change", asy
 });
 
 it("locks at 30 seconds even if the 36-second text upload returns later", async () => {
-  const viewer = "slow-upload";
+  const viewer = originalViewer;
   let finish!: (result: Response) => void;
   request.mockResolvedValueOnce(ok({viewer})).mockReturnValueOnce(new Promise(done => {finish = done;}));
   await open();
@@ -781,6 +813,36 @@ it("locks at 30 seconds even if the 36-second text upload returns later", async 
   await act(async () => {finish(Response.json({...base, viewer, revision: 1, text: undefined, text_accepted: true}));});
   expectHidden();
   expect(paths()).toEqual(["/visit/state", "/visit/text"]);
+});
+
+it("does not let a text acknowledgement renew privacy after sleep suspended the 30-second timer", async () => {
+  const viewer = "cd".repeat(16);
+  let finish!: (response: Response) => void;
+  request.mockResolvedValueOnce(ok({viewer})).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+  await open();
+  type("资料正文", previous.text);
+  await click("使用资料");
+  expect(field("资料正文").value).toBe(previous.text);
+  vi.setSystemTime(Date.now() + 31000);
+  await act(async () => {finish(Response.json({...base, viewer, text: undefined, revision: 1, text_accepted: true}));});
+  expectHidden();
+  expect(screen.getByRole("alert").textContent).toContain("已锁定");
+  expect(paths()).toEqual(["/visit/state", "/visit/text"]);
+});
+
+it("rejects a join that already expired while timers were suspended before showing any workspace content", async () => {
+  let finish!: (response: Response) => void;
+  request.mockResolvedValueOnce(rejected()).mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
+  await open();
+  type("安全码", "one-time-code");
+  await click("进入访客空间");
+  const expires_at = new Date(Date.now() + 1000).toISOString();
+  vi.setSystemTime(Date.now() + 2000);
+  await act(async () => {finish(ok({viewer: "ef".repeat(16), expires_at}));});
+  expectHidden();
+  expect(field("安全码").value).toBe("");
+  expect(screen.getByRole("alert").textContent).toMatch(/结束|到期/);
+  expect(paths()).toEqual(["/visit/state", "/visit/join"]);
 });
 
 const changedDetail = "另一个页面已修改资料。请核对最新内容后重试。";
@@ -929,7 +991,7 @@ it("keeps displayed answers while a model streams, then declares the completed t
 
 it("does not restore a placeholder from an old viewer or carry known turns across reload", async () => {
   const archived = {...turn, serial: 1};
-  const fresh = {...revised, viewer: "new-tab", turns: [{...archived, answer: "另一个访客的内容"}]};
+  const fresh = {...revised, viewer: nextViewer, turns: [{...archived, answer: "另一个访客的内容"}]};
   let finish!: (value: Response) => void;
   request.mockResolvedValueOnce(ok({...previous, turns: [archived]}))
     .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))

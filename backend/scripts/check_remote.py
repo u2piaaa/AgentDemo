@@ -20,7 +20,7 @@ from alembic import command
 from alembic.config import Config
 import httpx
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import Response, StreamingResponse
 
 from check_workspace import (
     BACKEND,
@@ -84,7 +84,15 @@ def certificate(root):
     return str(cert), str(key), pin
 
 
-def test_relay(host, upstream):
+async def paced_chunks(payload):
+    # Real HTTPS reads, including a possible split inside a multi-byte character.
+    for start in range(0, len(payload), 450):
+        part = payload[start : start + 450]
+        await asyncio.sleep(len(part) / 1800)
+        yield part
+
+
+def test_relay(host, upstream, slow_reload=False):
     # The destination can only be this invocation's current visitor socket.
     async def relay(scope, receive, send):
         incoming = Request(scope, receive)
@@ -131,9 +139,18 @@ def test_relay(host, upstream):
                         "content-length",
                     }
                 }
-                response = Response(
-                    payload, status_code=result.status_code, headers=forwarded
-                )
+                if (
+                    slow_reload
+                    and incoming.url.path == "/visit/state"
+                    and result.status_code == 200
+                    and len(payload) >= 75_000
+                ):
+                    forwarded["content-length"] = str(len(payload))
+                    response = StreamingResponse(paced_chunks(payload), headers=forwarded)
+                else:
+                    response = Response(
+                        payload, status_code=result.status_code, headers=forwarded
+                    )
             except httpx.HTTPError:
                 response = Response(status_code=502)
         await response(scope, receive, send)
@@ -235,7 +252,7 @@ async def caddy_relay(program, root, front, visitor, cert):
 
 
 @asynccontextmanager
-async def relay_server(caddy, root, front, visitor, remote, cert, key):
+async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload):
     from app.remote.service import VisitorServer
 
     if caddy:
@@ -246,7 +263,7 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key):
     async with httpx.AsyncClient(trust_env=False) as upstream:
         relay = VisitorServer(
             browser_config(
-                test_relay(remote, upstream),
+                test_relay(remote, upstream, slow_reload),
                 lifespan="off",
                 ws="none",
                 ssl_keyfile=key,
@@ -257,7 +274,7 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key):
             yield
 
 
-async def exercise(root, browser_env, caddy):
+async def exercise(root, browser_env, caddy, slow_reload=False):
     from app.db.database import engine
     from app.local_server import WorkspaceServer, create_local_app, listeners
     from app.remote.service import RemoteService
@@ -294,7 +311,7 @@ async def exercise(root, browser_env, caddy):
         try:
             async with (
                 serving(owner, local),
-                relay_server(caddy, root, front, visitor, remote, cert, key),
+                relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload),
             ):
                 proc = await asyncio.create_subprocess_exec(
                     "node",
@@ -303,10 +320,10 @@ async def exercise(root, browser_env, caddy):
                     str(https),
                     str(visitor),
                     pin,
-                    env=browser_env,
+                    env={**browser_env, "AGENTDEMO_QA_SLOW_RELOAD": "1" if slow_reload else "0"},
                 )
                 try:
-                    async with asyncio.timeout(150):
+                    async with asyncio.timeout(250 if slow_reload else 150):
                         if await proc.wait():
                             raise RuntimeError("Visitor browser checks failed")
                 finally:
@@ -328,7 +345,13 @@ async def main():
     parser.add_argument("--caddy", type=Path, help="Use this trusted Caddy binary on loopback")
     parser.add_argument("--model-port", type=int, help="Use a loopback Chat Completions endpoint")
     parser.add_argument("--model-id", help="Local test model ID (no credentials)")
+    parser.add_argument(
+        "--slow-reload", action="store_true",
+        help="Pace a synthetic visitor reload at 1,800 bytes per second on the loopback relay",
+    )
     args = parser.parse_args()
+    if args.slow_reload and args.caddy:
+        parser.error("--slow-reload uses the built-in HTTPS relay. Run --caddy separately.")
     caddy = args.caddy.resolve(strict=True) if args.caddy else None
     if args.model_port is not None or args.model_id is not None:
         if not (args.model_id and args.model_port and 1024 <= args.model_port <= 65535):
@@ -352,10 +375,10 @@ async def main():
                         WEB_SEARCH_BASE_URL="",
                         LLM_OPTIONS='{"temperature":0,"max_output_tokens":128}',
                     )
-                    await exercise(root, env, caddy)
+                    await exercise(root, env, caddy, args.slow_reload)
                 else:
                     with fixture_model(root) as model:
-                        await exercise(root, prepare(root, url, model), caddy)
+                        await exercise(root, prepare(root, url, model), caddy, args.slow_reload)
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ import { chromium } from "playwright-core";
 import { AxeBuilder } from "@axe-core/playwright";
 
 const [out, visitor, testRun, stableRun] = process.argv.slice(2);
+const paced = process.env.AGENTDEMO_QA_PACED_DIR;
 assert(out && visitor, "Supply the release and synthetic visitor QA screenshot directories");
 assert((!testRun && !stableRun) ||
   (testRun !== stableRun && [testRun, stableRun].every(id => /^\d+$/.test(id ?? ""))));
@@ -51,6 +52,8 @@ const evidence = [
     ["remote-loading-dark", "深色等待页同样不接收安全码。脚本就绪后再继续"],
     ["remote-gate", "访客第一次进入时使用一次性安全码，无需本机账号"],
     ["remote-gate-mobile", "在 320 像素窄屏阅读访问范围并输入安全码"],
+    ["remote-recovery-mobile", "刻意延迟刷新请求。核对访客身份期间可取消恢复，页面不显示旧资料"],
+    ...(paced ? [["remote-transfer-mobile", "本机 HTTPS 限速到每秒 1,800 字节。在深色窄屏上查看恢复进度"]] : []),
     ["remote-dark", "另一位访客在独立的深色页面中使用自己的资料"],
   ],
   [
@@ -74,7 +77,7 @@ function gallery(index) {
   if (!rows.length) return null;
   return h("details", null, h("summary", null, "查看实测画面 · " + rows.length + " 张"),
     rows.map(([name, alt]) => {
-      const png = readFileSync(resolve(visitor, name + ".png"));
+      const png = readFileSync(resolve(name === "remote-transfer-mobile" ? paced : visitor, name + ".png"));
       assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
       return h("figure", {key: name, className: name.endsWith("-mobile") || name.startsWith("remote-loading-") ? "phone" : undefined}, h("figcaption", null, alt),
         h("img", {src: "data:image/png;base64," + png.toString("base64"), alt}));

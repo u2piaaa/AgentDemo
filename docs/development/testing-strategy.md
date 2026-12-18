@@ -306,6 +306,17 @@ reads delivered after close, invalid body handling and delivery of a 410 respons
 on a connection that is still open. Run the Chrome checks separately to exercise
 real sockets, relay shutdown and page behavior.
 
+### Slow visitor reload
+
+Use the same isolated database, build and Chrome prerequisites. In `backend/`
+run `uv run --python 3.14.11 --locked --extra dev python scripts/check_remote.py --slow-reload`.
+The built-in loopback HTTPS relay sends large state replies in 450-byte pieces
+at up to 1,800 bytes per second. It serves a real 12,000-character document
+and eight long answers. The browser checks the progress bar at 320 px,
+absence of private text before completion, authenticated checks, exact restored
+content, empty Web Storage, logout and revocation. Run the Caddy command
+separately. The throttle belongs to the test relay and is absent from the app.
+
 For the source console, build the frontend and follow the [operator instructions](../desktop/remote-access.md#从源码单独运行访客入口).
 For a manual off-machine check, first obtain approval and use only synthetic
 data on a dedicated profile. Confirm the welcome screen, spend a new code,
@@ -314,7 +325,7 @@ no longer serves guest data. Never share a personal workspace port.
 
 ## Offline delivery report
 
-### Windows 2.1.2
+### Windows 2.1.3
 
 Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
 `AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
@@ -328,7 +339,10 @@ through submission, a compact update and a complete reload. A second tab
 changes the document while a question is in flight. The test checks for a
 409 response, the preserved draft and no automatic resubmission. A second
 answer reuses the first completed turn, and reloading recovers both.
-No public tunnel is started. Use the [2.1.1 checkout](https://github.com/u2piaaa/AgentDemo/tree/152267c6901d1300889b612d77733119998b60e1) for its previous gallery.
+Keep the screenshots from the optional slow run separate. To include the
+progress bar in the offline report, point `AGENTDEMO_QA_PACED_DIR` at its
+screenshot directory when running `frontend/qa/reliability-report.mjs`.
+No public tunnel is started. Use the [2.1.2 checkout](https://github.com/u2piaaa/AgentDemo/tree/b61cd33982198d4b69ad0f32baaffbbf193b6cd8) for its previous gallery.
 
 To reproduce the long conversation case, run
 `python -m pytest -q tests/remote/test_guest.py -k 'large_history or history_hints'`

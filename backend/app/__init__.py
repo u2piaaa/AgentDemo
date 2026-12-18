@@ -1,3 +1,3 @@
 __all__ = ["create_app"]
 
-__version__ = "2.1.2"
+__version__ = "2.1.3"

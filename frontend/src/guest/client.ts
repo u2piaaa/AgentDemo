@@ -16,6 +16,15 @@ export type Snapshot = {
   text?: string;
   text_unchanged?: true;
 };
+export type SessionCheck = {
+  check: true;
+  viewer: string;
+  revision: number;
+  text_revision: number;
+  expires_at: string;
+};
+type Recovery = {signal: AbortSignal; progress: (received: number, total?: number) => void};
+type Transfer = {signal: AbortSignal; limit: number; progress?: Recovery["progress"]};
 export type Fact = {
   phrase: string;
   kind: string;
@@ -27,8 +36,11 @@ export class VisitError extends Error {
 }
 
 const invalid = () => new VisitError(0, "无法核对访问状态，请检查当前地址。");
+// The host accepts at most twelve decimal digits as a synchronized version.
+const validRevision = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value < 1e12;
 const validSerial = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value > 0 && value < 1e12;
+  validRevision(value) && value > 0;
 
 function completeTurn(row: Partial<Turn>): row is Turn {
   return typeof row?.id === "string" && typeof row.question === "string" && typeof row.answer === "string"
@@ -56,18 +68,125 @@ function restoreTurns(turns: Partial<Turn>[], known?: ReadonlyMap<number, Turn>)
   });
 }
 
+function contentLength(headers: Headers) {
+  // Fetch exposes decoded bytes. The wire length of a compressed body is not its decoded size.
+  const encoding = headers.get("content-encoding");
+  const raw = headers.get("content-length");
+  if (headers.has("transfer-encoding") || (encoding && encoding.toLowerCase() !== "identity")
+    || !raw || !/^[1-9]\d*$/.test(raw)) return;
+  const total = Number(raw);
+  return Number.isSafeInteger(total) ? total : undefined;
+}
+
+async function readTransfer(response: Response, reader: ReadableStreamDefaultReader<Uint8Array>,
+  guard: () => void, {limit, progress}: Transfer) {
+  const total = contentLength(response.headers);
+  if (total !== undefined && total > limit) throw invalid();
+  const decoder = new TextDecoder("utf-8", {fatal: true});
+  let received = 0, text = "";
+  while (true) {
+    const {value, done} = await reader.read();
+    guard();
+    if (done) break;
+    if (!value.byteLength) continue;
+    received += value.byteLength;
+    if (received > limit || (total !== undefined && received > total)) throw invalid();
+    text += decoder.decode(value, {stream: true});
+    if (response.ok) progress?.(received, total);
+  }
+  if (total !== undefined && received !== total) throw invalid();
+  try { return JSON.parse(text + decoder.decode()); }
+  catch { throw invalid(); }
+}
+
 // This entry deliberately has no dependency on the desktop API or its browser storage.
+async function exchange(action: string, body: Record<string, string>, viewer: string | undefined,
+  headers: Record<string, string>, ms: number, transfer?: Transfer) {
+  const started = Date.now();
+  const timer = AbortSignal.timeout(ms);
+  const signal = transfer ? AbortSignal.any([transfer.signal, timer]) : timer;
+  function guard() {
+    signal.throwIfAborted();
+    // Active-time timers may pause with the page. A late success cannot renew authentication.
+    const elapsed = Date.now() - started;
+    if (elapsed < 0 || elapsed >= ms) throw new DOMException("请求超时", "TimeoutError");
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  async function run() {
+    guard();
+    const response = await fetch("/visit/" + action, {
+      method: "POST", body: JSON.stringify(body), credentials: "same-origin", cache: "no-store", redirect: "error",
+      headers: {"Content-Type": "application/json", "X-AgentDemo-Visitor": "1",
+        ...(viewer ? {"X-AgentDemo-Viewer": viewer} : {}), ...headers},
+      signal,
+    });
+    guard();
+    if (response.status === 204) return {response, result: undefined};
+    if (action === "leave" && response.ok) throw new VisitError(0, "未能确认服务端退出。");
+    if (transfer) reader = response.body?.getReader();
+    if (response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      throw new VisitError(0, "连接暂时中断，请确认邀请人的客户端和隧道仍在运行。");
+    }
+    if (transfer && !reader) throw invalid();
+    const result = reader && transfer ? await readTransfer(response, reader, guard, transfer) : await response.json();
+    guard();
+    return {response, result};
+  }
+  let abort: (() => void) | undefined;
+  try {
+    if (!transfer) return await run();
+    // A suspended fetch or detached response stream may never settle on its own.
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, {once: true});
+    });
+    const reply = await Promise.race([run(), cancelled]);
+    guard();
+    return reply;
+  } catch (error) {
+    if (reader) void reader.cancel().catch(() => {});
+    // Body consumption may only throw AbortError after the response headers arrived.
+    throw signal.aborted ? signal.reason : error;
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+    reader?.releaseLock();
+  }
+}
+
+function proofExpiry(value: unknown) {
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(value)) {
+    throw invalid();
+  }
+  const expires = Date.parse(value);
+  // Date.parse can silently roll impossible days into the next month.
+  if (!Number.isFinite(expires) || new Date(expires).toISOString().slice(0, 19) !== value.slice(0, 19)) throw invalid();
+  return expires;
+}
+
+export async function checkSession(viewer: string | undefined, signal: AbortSignal): Promise<SessionCheck> {
+  const {response, result} = await exchange("state", {}, viewer, {"X-AgentDemo-Check": "1"}, 9000, {signal, limit: 4096});
+  if (!response.ok && typeof result?.detail === "string") throw new VisitError(response.status, result.detail);
+  // A proxy may strip the check header and return a whole snapshot or a 204.
+  if (response.status !== 200 || result?.check !== true || Object.keys(result).length !== 5
+    || typeof result.viewer !== "string" || !/^[0-9a-f]{32}$/.test(result.viewer)
+    || !validRevision(result.revision) || !validRevision(result.text_revision)
+    || result.text_revision > result.revision) throw invalid();
+  const expires = proofExpiry(result.expires_at);
+  if (viewer && result.viewer !== viewer) throw new VisitError(401, "访客身份已变化，请重新打开页面。");
+  if (expires <= Date.now()) throw new VisitError(410, "本次访问已结束。");
+  return result;
+}
+
 export async function visit<T = Snapshot>(
   action: "state" | "join" | "ask" | "stop" | "text" | "map" | "clear" | "leave",
   body: Record<string, string> = {},
   viewer?: string,
   revision?: number,
   shown?: Snapshot | null,
+  recovery?: Recovery,
 ): Promise<T> {
-  // The host accepts at most twelve decimal digits as a synchronized version.
   const usesSource = action === "ask" || action === "map" || action === "text" || action === "clear";
-  const checked = viewer && revision !== undefined && Number.isInteger(revision)
-    && revision >= 0 && revision < 1e12 ? revision : undefined;
+  const checked = viewer && validRevision(revision) ? revision : undefined;
   const since = action === "state" ? checked : undefined;
   // Retain only the completed records declared by this request, never a later UI snapshot.
   const known = new Map<number, Turn>();
@@ -83,30 +202,18 @@ export async function visit<T = Snapshot>(
   // Capture the submitted string before the request can outlive its editor.
   const submitted = action === "text" && viewer ? body.text : undefined;
   const compact = since !== undefined || submitted !== undefined;
-  const transfer = action === "text" || (action === "state" && !viewer);
-  const signal = AbortSignal.timeout(transfer ? 36000 : 9000);
-  const response = await fetch(`/visit/${action}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-    credentials: "same-origin",
-    cache: "no-store",
-    redirect: "error",
-    headers: {"Content-Type": "application/json", "X-AgentDemo-Visitor": "1",
-      ...(viewer ? {"X-AgentDemo-Viewer": viewer} : {}),
-      ...(known.size ? {"X-AgentDemo-Known-Turns": [...known.keys()].join(",")} : {}),
-      ...(version !== undefined ? {"X-AgentDemo-Revision": String(version)} : {}),
-      ...(compact ? {"X-AgentDemo-Compact": "1"} : {})},
-    signal,
-  });
-  if (response.status === 204 && (action === "leave" || since !== undefined)) return undefined as T;
-  if (action === "leave" && response.ok) throw new VisitError(0, "未能确认服务端退出。");
-  if (!response.headers.get("content-type")?.startsWith("application/json")) {
-    throw new VisitError(0, "连接暂时中断，请确认邀请人的客户端和隧道仍在运行。");
+  // Even a fully escaped snapshot of 12 maximum-length answers fits within 2 MiB.
+  const transfer = action === "state" && recovery ? {...recovery, limit: 2 * 1024 * 1024} : undefined;
+  const timeout = transfer ? 180000 : action === "text" || (action === "state" && !viewer) ? 36000 : 9000;
+  const {response, result} = await exchange(action, body, viewer, {
+    ...(known.size ? {"X-AgentDemo-Known-Turns": [...known.keys()].join(",")} : {}),
+    ...(version !== undefined ? {"X-AgentDemo-Revision": String(version)} : {}),
+    ...(compact ? {"X-AgentDemo-Compact": "1"} : {}),
+  }, timeout, transfer);
+  if (response.status === 204) {
+    if (action === "leave" || since !== undefined) return undefined as T;
+    throw invalid();
   }
-  const result = await response.json().catch(error => {
-    // Body consumption may only throw AbortError after the response headers arrived.
-    throw signal.aborted ? signal.reason : error;
-  });
   if (!response.ok) {
     const changed = usesSource && response.status === 409 && result?.code === "text_changed";
     throw new VisitError(response.status, typeof result?.detail === "string"

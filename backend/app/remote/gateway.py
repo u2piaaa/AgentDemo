@@ -268,6 +268,9 @@ class VisitorGateway:
             or headers.get("sec-fetch-site", "same-origin") != "same-origin"
         ):
             raise HTTPException(403, "请使用当前访客页面操作。")
+        checks = headers.getlist("x-agentdemo-check")
+        if checks and (action != "state" or checks != ["1"]):
+            raise bad()
         values = await body(request, action, seconds=body_timeout(request, visit, action))
         visit.prune()
         if not visit.active:
@@ -304,6 +307,17 @@ class VisitorGateway:
             return response
         if not admitted(guest.requests, 300):
             raise HTTPException(429, "请求过多，请稍后重试。")
+        if checks:
+            # Revalidate a slow transfer without resending content or extending idle time.
+            return JSONResponse(
+                {
+                    "check": True,
+                    "viewer": guest.viewer,
+                    "revision": guest.revision,
+                    "text_revision": guest.text_revision,
+                    "expires_at": stamp(visit.expires),
+                }
+            )
         compact = viewers == [guest.viewer] and headers.getlist("x-agentdemo-compact") == ["1"]
         versions = headers.getlist("x-agentdemo-revision")
         version = (

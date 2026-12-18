@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, BookOpen, Check, Clock3, Copy, FileText, LogOut, MessageSquare, Square, Trash2 } from "lucide-react";
-import { Brand, ExitNotice, Gate } from "./Gate";
+import { Brand, ExitNotice, Gate, SyncProgress } from "./Gate";
 import { Source, starter } from "./Source";
+import { disconnectLimit, locked, readState, type Progress } from "./recovery";
 import { describe, sessionError, visit, VisitError, type Fact, type Snapshot, type Turn } from "./client";
 import "../base.css";
 import "./guest.css";
 
 const ended = "本次访问已结束，请向邀请人索取新的访客地址和安全码。";
-const locked = "长时间无法连接，当前页面已锁定。";
 const unresolved = "未能确认上次退出。请让邀请人关闭上次分享，再用新地址和安全码进入。";
-const disconnectLimit = 30000;
 
 function Answer({turn}: {turn: Turn}) {
   const [copied, setCopied] = useState("");
@@ -48,6 +47,9 @@ export function GuestApp() {
   const [leaving, setLeaving] = useState<string | null>(null);
   const preventRestore = useRef(false);
   const [checking, setChecking] = useState(true);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const transfer = useRef<AbortController | null>(null);
+  const retryAfter = useRef(0);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState("");
   const [network, setNetwork] = useState("");
@@ -67,8 +69,16 @@ export function GuestApp() {
 
   useEffect(() => { shown.current = info; }, [info]);
 
+  function cancelTransfer() {
+    transfer.current?.abort();
+    transfer.current = null;
+    setProgress(null);
+  }
+
   function clearSession(message: string) {
     epoch.current++;
+    cancelTransfer();
+    retryAfter.current = 0;
     latest.current = -1;
     fullRevision.current = -1;
     viewer.current = undefined;
@@ -99,7 +109,7 @@ export function GuestApp() {
   }
 
   async function leave(target = viewer.current) {
-    if (busy) return;
+    if (busy && !transfer.current) return;
     markExit(true);
     clearSession(unresolved);
     if (!target) return;
@@ -147,10 +157,23 @@ export function GuestApp() {
   }
 
   async function sync(initial = false) {
+    cancelTransfer();
+    if (initial) setChecking(true);
+    const request = new AbortController();
+    transfer.current = request;
     const task = epoch.current;
+    const current = () => task === epoch.current && request === transfer.current;
     try {
-      const result = await visit<Snapshot | undefined>("state", {}, viewer.current, fullRevision.current, shown.current);
-      if (task !== epoch.current) return;
+      const result = await readState({
+        controller: request,
+        viewer: viewer.current,
+        revision: fullRevision.current,
+        shown: shown.current,
+        lastContact: initial ? Date.now() : lastConnection.current,
+        progress: value => { if (current()) setProgress(value); },
+        confirmed: time => { if (current()) lastConnection.current = time; },
+      });
+      if (!current()) return;
       if (result) applySnapshot(result);
       else {
         lastConnection.current = Date.now();
@@ -158,15 +181,23 @@ export function GuestApp() {
       }
       if (initial) setError("");
     } catch (err) {
-      if (task !== epoch.current) return;
-      if (sessionError(err)) clearSession(err.status === 410 ? ended :
+      if (!current()) return;
+      if (sessionError(err)) clearSession(err.status === 410 ? ended : err.message === locked ? locked :
         initial ? "" : "访问已结束，请向邀请人索取新的安全码。");
-      else if (initial) clearSession(describe(err));
-      else if (err instanceof DOMException && err.name === "TimeoutError") {
+      else if (initial) clearSession(err instanceof DOMException && err.name === "TimeoutError"
+        ? "恢复超时。请检查网络后重新检查连接。" : describe(err));
+      else if (err instanceof VisitError && err.status === 429) {
+        retryAfter.current = Date.now() + 6000;
+        setNetwork("请求较多，6 秒后重试。可关闭不用的访客标签页。");
+      } else if (err instanceof DOMException && err.name === "TimeoutError") {
         setNetwork("同步超时，正在重试。请先复制未发送的草稿，若仍超时可刷新当前页面恢复已保存的资料。");
       } else setNetwork("连接中断，正在重试…");
     } finally {
-      if (task === epoch.current) setChecking(false);
+      if (current()) {
+        transfer.current = null;
+        setProgress(null);
+        setChecking(false);
+      }
     }
   }
 
@@ -182,6 +213,8 @@ export function GuestApp() {
     window.addEventListener("pageshow", resume);
     return () => {
       epoch.current++;
+      transfer.current?.abort();
+      transfer.current = null;
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", resume);
     };
@@ -191,18 +224,21 @@ export function GuestApp() {
     if (!info || busy) return;
     let current = true;
     let timer = 0;
-    const refresh = async () => {
+    function schedule(delay: number) {
+      timer = window.setTimeout(refresh, Math.max(delay, retryAfter.current - Date.now()));
+    }
+    async function refresh() {
       await sync();
-      if (current) timer = window.setTimeout(refresh, working ? 650 : 5500);
-    };
-    timer = window.setTimeout(refresh, working ? 450 : 5500);
+      if (current) schedule(working ? 650 : 5500);
+    }
+    schedule(working ? 450 : 5500);
     return () => { current = false; clearTimeout(timer); };
   }, [!!info, working, busy]);
 
   useEffect(() => {
     if (!info) return;
     // Failed commands can keep postponing the first poll. Only a successful
-    // snapshot or authenticated 204 extends this page's privacy timeout.
+    // snapshot, authenticated 204 or recent check extends this privacy timeout.
     let timer = 0;
     function checkContact() {
       const remaining = lastConnection.current + disconnectLimit - Date.now();
@@ -235,14 +271,29 @@ export function GuestApp() {
     if (task === epoch.current) setBusy(false);
   }
 
+  // A background tab can resume with a fetch callback before its expiry timer.
+  function withinSession(result?: Snapshot) {
+    const now = Date.now();
+    if ((result && Date.parse(result.expires_at) <= now) || (info && Date.parse(info.expires_at) <= now)) {
+      clearSession("本次访问已到期。");
+      return false;
+    }
+    if (info && (now < lastConnection.current || now - lastConnection.current >= disconnectLimit)) {
+      clearSession(locked);
+      return false;
+    }
+    return true;
+  }
+
   async function drawMap(current: () => boolean) {
+    if (!withinSession()) return null;
     const task = epoch.current;
     setConflict("");
     try {
       const data = await visit<{sources: Fact[]}>("map", {}, info?.viewer, info?.sourceRevision);
-      return task === epoch.current ? data.sources : null;
+      return task === epoch.current && withinSession() ? data.sources : null;
     } catch (err) {
-      if (task !== epoch.current || !current()) return null;
+      if (task !== epoch.current || !current() || !withinSession()) return null;
       if (err instanceof VisitError && err.code === "text_changed") {
         await refreshChangedSource(err);
         return null;
@@ -256,20 +307,21 @@ export function GuestApp() {
     action: "join" | "text" | "ask" | "clear" | "stop",
     payload?: Record<string,string>,
   ) {
-    if (busy) return false;
+    if (busy || !withinSession()) return false;
     const id = ++epoch.current;
+    cancelTransfer();
     setBusy(true);
     setError("");
     setConflict("");
     try {
       const result = await visit(action, payload, info?.viewer, info?.sourceRevision, info);
-      if (id !== epoch.current || result.revision < latest.current) return false;
+      if (id !== epoch.current || !withinSession(result) || result.revision < latest.current) return false;
       if (action === "join") markExit(false);
       if (action === "clear") { setQuestion(""); retryTurn.current = null; setGeneration(n => n+1); }
       applySnapshot(result);
       return true;
     } catch (err) {
-      if (id !== epoch.current) return false;
+      if (id !== epoch.current || !withinSession()) return false;
       if (err instanceof VisitError && err.code === "text_changed") {
         if (action === "ask") retryTurn.current = null;
         await refreshChangedSource(err);
@@ -284,8 +336,9 @@ export function GuestApp() {
 
   if (leaving) return <ExitNotice busy={busy} retry={() => void leave(leaving)} />;
   if (!info) return <Gate key={generation} checking={checking} busy={busy} message={error}
+    progress={progress} cancel={() => clearSession("已取消本页恢复。可重新检查连接，或使用新的安全码。")}
     enter={code => void command("join", {code})}
-    retry={preventRestore.current ? undefined : () => { setChecking(true); void sync(true); }} />;
+    retry={preventRestore.current ? undefined : () => void sync(true)} />;
 
   function openQuestion(value?: string) {
     if (value && question.trim() && !window.confirm("用这个问题替换还没发送的文字？")) return;
@@ -317,7 +370,7 @@ export function GuestApp() {
         <button disabled={busy} onClick={() => {
           if (window.confirm("清空这次访问中的全部临时资料和对话？此操作无法撤销。")) void command("clear");
         }}><Trash2 size={17}/>清空</button>
-        <button disabled={busy} onClick={() => {
+        <button disabled={busy && !conflict} onClick={() => {
           if (window.confirm("退出后本页会立即隐藏内容。服务端确认退出后会清空临时资料和对话，再次进入需要新的安全码。")) void leave();
         }}><LogOut size={17}/>退出</button>
       </div>
@@ -327,6 +380,7 @@ export function GuestApp() {
       <button aria-pressed={pane === "source"} onClick={() => setPane("source")}><BookOpen size={16}/>资料与图谱</button>
     </nav>
     {(conflict || network || error) && <p className="guest-error guest-alert" role="alert">{conflict}{network || error}</p>}
+    {progress && <div className="guest-sync-bar"><SyncProgress value={progress} /></div>}
     <main>
       <Source key={generation} text={saved} drawMap={drawMap} busy={busy || working || !!network}
         setSource={text => command("text", {text})} ask={openQuestion} dismiss={() => openQuestion()} />

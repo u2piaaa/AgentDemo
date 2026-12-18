@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { describe as explain, readDocument, sessionError, visit, VisitError, type Snapshot, type Turn } from "./client";
+import { checkSession, describe as explain, readDocument, sessionError, visit, VisitError,
+  type SessionCheck, type Snapshot, type Turn } from "./client";
 
 const request = vi.fn<typeof fetch>();
 beforeEach(() => {vi.stubGlobal("fetch", request.mockReset());});
-afterEach(() => {vi.unstubAllGlobals();});
+afterEach(() => {vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 it("uses same-origin, uncached visitor-only JSON requests for every action", async () => {
   const actions = ["state", "join", "text", "map", "ask", "stop", "clear", "leave"] as const;
@@ -39,6 +40,11 @@ it("distinguishes guest expiry from service failures without exposing server or 
   request.mockResolvedValueOnce(new Response("<html>upstream details</html>", {status: 401}));
   await expect(visit("state")).rejects.toMatchObject({status: 0, message: expect.stringContaining("中断")});
   expect(explain(new TypeError("sensitive address"))).not.toContain("sensitive address");
+});
+
+it("requires the visitor listener's 204 for logout even when the tunnel returns an HTML success page", async () => {
+  request.mockResolvedValueOnce(new Response("<html>external portal</html>", {status: 200}));
+  await expect(visit("leave")).rejects.toMatchObject({status: 0, message: "未能确认服务端退出。"});
 });
 
 it.each([
@@ -220,4 +226,147 @@ it("rejects invalid, unannounced, duplicate, stale and cross-viewer placeholders
   }
   request.mockResolvedValueOnce(Response.json({...version, turns: [{serial: 1}], text: "资料"}));
   await expect(visit("state")).rejects.toBeInstanceOf(VisitError);
+});
+
+const session: SessionCheck = {check: true, viewer: "ab".repeat(16), revision: 4, text_revision: 1,
+  expires_at: "2099-01-01T10:15:00.123456+00:00"};
+const transfer = (signal = new AbortController().signal) => ({signal, progress: vi.fn()});
+const json = {"content-type": "application/json; charset=utf-8"};
+
+it("requests only a fresh lightweight session proof, before and after identifying the viewer", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  for (const identity of [undefined, session.viewer]) {
+    request.mockResolvedValueOnce(Response.json(session));
+    await expect(checkSession(identity, new AbortController().signal)).resolves.toEqual(session);
+    expect(timeout).toHaveBeenLastCalledWith(9000);
+    expect(request).toHaveBeenLastCalledWith("/visit/state", {
+      method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", body: "{}",
+      signal: expect.any(AbortSignal), headers: {"Content-Type": "application/json", "X-AgentDemo-Visitor": "1",
+        "X-AgentDemo-Check": "1", ...(identity && {"X-AgentDemo-Viewer": identity})},
+    });
+  }
+});
+
+it("fails closed on stripped headers, partial replies, invalid identities, versions and expiry times", async () => {
+  const {signal} = new AbortController();
+  for (const response of [
+    Response.json({...version, viewer: session.viewer, text: "完整快照"}),
+    new Response(null, {status: 204}), Response.json(session, {status: 206}),
+    Response.json(session, {status: 202}), new Response("隧道提示页", {status: 401}),
+    ...[{check: 1}, {check: undefined}, {text: "多余字段"}, {turns: []}, {viewer: "g".repeat(32)},
+      {viewer: ""}, {viewer: undefined}, {revision: 1e12}, {revision: "4"}, {text_revision: 4.5},
+      {text_revision: undefined}, {text_revision: -1}, {text_revision: 5}, {expires_at: "2099"},
+      {expires_at: "2099-02-31T00:00:00Z"}, {expires_at: 99999}].map(fields => Response.json({...session, ...fields})),
+  ]) {
+    request.mockResolvedValueOnce(response);
+    await expect(checkSession(undefined, signal)).rejects.toMatchObject({status: 0});
+  }
+  for (const status of [401, 410, 429, 503]) {
+    request.mockResolvedValueOnce(Response.json({detail: "无法访问"}, {status}));
+    await expect(checkSession(session.viewer, signal)).rejects.toMatchObject({status});
+  }
+  request.mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json({...session, expires_at: "2001-01-01T12:00:00Z"}));
+  await expect(checkSession("bc".repeat(16), signal)).rejects.toMatchObject({status: 401});
+  await expect(checkSession(undefined, signal)).rejects.toMatchObject({status: 410});
+});
+
+it("counts actual downloaded bytes across split Unicode code points without affecting normal actions", async () => {
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  const data = {...version, text: "🌱访客空间" + "林".repeat(11995), turns: [record(4)]};
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  const split = bytes.indexOf(0xf0) + 1;
+  const stream = new ReadableStream({start(stream) {
+    stream.enqueue(bytes.slice(0, split));
+    stream.enqueue(bytes.slice(split));
+    stream.close();
+  }});
+  const options = transfer();
+  request.mockResolvedValueOnce(new Response(stream, {headers: {...json, "content-length": String(bytes.length)}}))
+    .mockResolvedValueOnce(new Response(null, {status: 204})).mockResolvedValueOnce(Response.json(version));
+  await expect(visit("state", {}, undefined, undefined, null, options)).resolves.toEqual(data);
+  expect(timeout).toHaveBeenLastCalledWith(180000);
+  expect(options.progress.mock.calls).toEqual([[split, bytes.length], [bytes.length, bytes.length]]);
+  await expect(visit("state", {}, viewer, 5, historyView(record(1)), options)).resolves.toBeUndefined();
+  expect(lastHeaders().get("X-AgentDemo-Known-Turns")).toBe("1");
+  expect(lastHeaders().get("X-AgentDemo-Revision")).toBe("5");
+  expect(timeout).toHaveBeenLastCalledWith(180000);
+  await visit("ask", {}, viewer, undefined, null, options);
+  expect(timeout).toHaveBeenLastCalledWith(9000);
+  expect(options.progress).toHaveBeenCalledTimes(2);
+});
+
+it("omits a misleading total for compressed, chunked and unknown-length responses", async () => {
+  const bytes = new TextEncoder().encode(JSON.stringify(version));
+  for (const extra of [[], [["content-length", "12"], ["content-encoding", "gzip"]],
+    [["content-length", "12"], ["transfer-encoding", "chunked"]], [["content-length", "42.1"]]]) {
+    const options = transfer();
+    request.mockResolvedValueOnce(new Response(bytes, {headers: {...json, ...Object.fromEntries(extra)}}));
+    await expect(visit("state", {}, undefined, undefined, null, options)).resolves.toEqual(version);
+    expect(options.progress.mock.calls[0][0]).toBe(bytes.length);
+    expect(options.progress.mock.calls[0][1]).toBeUndefined();
+  }
+});
+
+it("bounds the advertised and decoded size, including an unexpected full workspace during a check", async () => {
+  for (const response of [
+    Response.json(version, {headers: {"content-length": "9000000"}}),
+    Response.json({...version, text: "a".repeat(2 * 1024 * 1024)}, {headers: {"content-encoding": "gzip"}}),
+  ]) {
+    const options = transfer();
+    request.mockResolvedValueOnce(response);
+    const attempt = visit("state", {}, undefined, undefined, null, options);
+    await expect(attempt.then(() => true, error => error)).resolves.toMatchObject({status: 0});
+    expect(options.progress).not.toHaveBeenCalled();
+  }
+  request.mockResolvedValueOnce(new Response(JSON.stringify(session) + " ".repeat(8192), {headers: json}));
+  await expect(checkSession(undefined, new AbortController().signal)).rejects.toMatchObject({status: 0});
+});
+
+it("stops a stalled body or a pending check immediately when cancelled", async () => {
+  const controller = new AbortController();
+  const cancelled = vi.fn();
+  const stream = new ReadableStream({start(c) {c.enqueue(new Uint8Array([123]));}, cancel: cancelled});
+  request.mockResolvedValueOnce(new Response(stream, {headers: json}));
+  const options = transfer(controller.signal);
+  const read = visit("state", {}, undefined, undefined, null, options);
+  await vi.waitFor(() => expect(options.progress).toHaveBeenCalledTimes(1));
+  controller.abort();
+  await expect(read).rejects.toMatchObject({name: "AbortError"});
+  expect(cancelled).toHaveBeenCalledTimes(1);
+  const auth = new AbortController();
+  request.mockReturnValueOnce(new Promise(() => {}));
+  const pending = checkSession(undefined, auth.signal);
+  auth.abort();
+  await expect(pending).rejects.toMatchObject({name: "AbortError"});
+  await expect(checkSession(undefined, auth.signal)).rejects.toMatchObject({name: "AbortError"});
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("rejects a late success after sleep even when the browser paused its active-time timeout", async () => {
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  request.mockImplementationOnce(async () => {now += 9000; return Response.json(session);});
+  await expect(checkSession(undefined, new AbortController().signal)).rejects.toMatchObject({name: "TimeoutError"});
+  request.mockImplementationOnce(async () => {now += 9000; return Response.json(session);});
+  await expect(visit("join", {code: "demo"})).rejects.toMatchObject({name: "TimeoutError"});
+  request.mockImplementationOnce(async () => {now += 36000; return Response.json(session);});
+  await expect(visit("text", {text: "example"}, viewer)).rejects.toMatchObject({name: "TimeoutError"});
+  request.mockImplementationOnce(async () => {now += 180000; return new Response(null, {status: 204});});
+  await expect(visit("state", {}, viewer, 3, null, transfer())).rejects.toMatchObject({name: "TimeoutError"});
+});
+
+it.each([8999, 9000])("checks the session deadline when reading the body at %i ms", async elapsed => {
+  const started = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(started);
+  const bytes = new TextEncoder().encode(JSON.stringify(session));
+  const stalled = new ReadableStream({pull(controller) {
+    time.mockReturnValue(started + elapsed);
+    controller.enqueue(bytes);
+    controller.close();
+  }}, {highWaterMark: 0});
+  request.mockResolvedValueOnce(new Response(stalled, {headers: json}));
+  const pending = checkSession(session.viewer, new AbortController().signal);
+  if (elapsed < 9000) await expect(pending).resolves.toEqual(session);
+  else await expect(pending).rejects.toMatchObject({name: "TimeoutError"});
 });
