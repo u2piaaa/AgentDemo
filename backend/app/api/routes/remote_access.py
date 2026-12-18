@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException, Request
 
 from app.api.routes.local_access import Changing
-from app.remote.service import Command, Current, Install, RemoteService, Start, Status
+from app.remote.service import CancelInstall, Current, Install, RemoteService, Start, Status
 
 router = APIRouter(prefix="/auth/local/remote")
 
@@ -28,8 +28,8 @@ async def install(request: Request, access: Changing, payload: Install):
 
 
 @router.post("/cancel-install")
-async def cancel_install(request: Request, access: Changing, payload: Command):
-    return await service(request).cancel_install()
+async def cancel_install(request: Request, access: Changing, payload: CancelInstall):
+    return await service(request).cancel_install(payload.install_id)
 
 
 @router.post("/start")

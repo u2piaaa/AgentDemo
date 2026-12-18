@@ -65,6 +65,13 @@ def fetch(path, url, expected):
             try:
                 with urlopen(url, timeout=600) as source, staged.open("wb") as out:
                     shutil.copyfileobj(source, out)
+                    # HTTPResponse.read(size) can report ordinary EOF on a truncated body.
+                    headers = getattr(source, "headers", {})
+                    length = headers.get("Content-Length", "").strip()
+                    if length.isdecimal() and not headers.get("Transfer-Encoding"):
+                        missing = int(length) - out.tell()
+                        if missing > 0:
+                            raise IncompleteRead(b"", missing)
                 break
             except (IncompleteRead, URLError, ConnectionError, TimeoutError) as error:
                 if isinstance(error, HTTPError) and error.code not in {408, 429, 500, 502, 503, 504}:

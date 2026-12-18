@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 from alembic import command
 from alembic.config import Config
@@ -93,6 +94,8 @@ async def paced_chunks(payload):
 
 
 def test_relay(host, upstream, slow_reload=False):
+    revoked, release = asyncio.Event(), asyncio.Event()
+
     # The destination can only be this invocation's current visitor socket.
     async def relay(scope, receive, send):
         incoming = Request(scope, receive)
@@ -111,6 +114,11 @@ def test_relay(host, upstream, slow_reload=False):
                 }
             }
             headers["x-forwarded-proto"] = "https"
+            timing = headers.pop("x-qa-exit", None)
+            if timing == "wait" and incoming.url.path == "/visit/state":
+                await asyncio.wait_for(revoked.wait(), 7)
+            elif timing == "release" and incoming.url.path == "/visit/state":
+                release.set()
             try:
                 result = await upstream.send(
                     httpx.Request(
@@ -127,6 +135,10 @@ def test_relay(host, upstream, slow_reload=False):
                     payload = b"".join([chunk async for chunk in result.aiter_raw()])
                 finally:
                     await result.aclose()
+                if timing == "hold" and incoming.url.path == "/visit/leave":
+                    assert result.status_code == 204 and "set-cookie" in result.headers
+                    revoked.set()
+                    await asyncio.wait_for(release.wait(), 7)
                 forwarded = {
                     k: v
                     for k, v in result.headers.items()
@@ -274,16 +286,39 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_relo
             yield
 
 
-async def exercise(root, browser_env, caddy, slow_reload=False):
+async def exercise(root, browser_env, caddy, slow_reload=False, slow_upload=False):
     from app.db.database import engine
     from app.local_server import WorkspaceServer, create_local_app, listeners
+    from app.remote import service
     from app.remote.service import RemoteService
     from app.services.local_access import LocalAccess
 
+    # Exercise real status, task identity and cancellation across two local owner
+    # sessions. No release downloads, platform checks or managed tunnel starts.
+    samples = iter((14_001_700, 28_003_400))
+
+    async def missing(home):
+        assert home == root
+        return "missing"
+
+    async def download(home, *, progress):
+        assert home == root
+        progress(next(samples), 56_006_800)
+        await asyncio.Future()  # Only the owner's explicit cancellation ends this.
+
+    @asynccontextmanager
+    async def offline_connectors():
+        with (
+            patch.object(service, "connector_status", missing),
+            patch.object(service, "install_connector", download),
+        ):
+            yield
+
     class OfflineService(RemoteService):
-        # Also fence the API in case a UI regression attempts to use a managed provider.
         async def install(self):
-            raise RuntimeError("Downloads forbidden in offline tests")
+            if service.install_connector is not download:
+                raise RuntimeError("Downloads forbidden in offline tests")
+            return await super().install()
 
         async def start(self, config, owner=None):
             if (
@@ -310,6 +345,7 @@ async def exercise(root, browser_env, caddy, slow_reload=False):
             visitor = reserved[0].getsockname()[1]
         try:
             async with (
+                offline_connectors(),
                 serving(owner, local),
                 relay_server(caddy, root, front, visitor, remote, cert, key, slow_reload),
             ):
@@ -320,7 +356,12 @@ async def exercise(root, browser_env, caddy, slow_reload=False):
                     str(https),
                     str(visitor),
                     pin,
-                    env={**browser_env, "AGENTDEMO_QA_SLOW_RELOAD": "1" if slow_reload else "0"},
+                    env={
+                        **browser_env,
+                        "AGENTDEMO_QA_DELAY_EXIT": "0" if caddy else "1",
+                        "AGENTDEMO_QA_SLOW_RELOAD": "1" if slow_reload else "0",
+                        "AGENTDEMO_QA_SLOW_UPLOAD": "1" if slow_upload else "0",
+                    },
                 )
                 try:
                     async with asyncio.timeout(250 if slow_reload else 150):
@@ -349,6 +390,10 @@ async def main():
         "--slow-reload", action="store_true",
         help="Pace a synthetic visitor reload at 1,800 bytes per second on the loopback relay",
     )
+    parser.add_argument(
+        "--slow-upload", action="store_true",
+        help="Delay and drop synthetic receipts in Chrome after successful local uploads",
+    )
     args = parser.parse_args()
     if args.slow_reload and args.caddy:
         parser.error("--slow-reload uses the built-in HTTPS relay. Run --caddy separately.")
@@ -375,10 +420,12 @@ async def main():
                         WEB_SEARCH_BASE_URL="",
                         LLM_OPTIONS='{"temperature":0,"max_output_tokens":128}',
                     )
-                    await exercise(root, env, caddy, args.slow_reload)
+                    await exercise(root, env, caddy, args.slow_reload, args.slow_upload)
                 else:
                     with fixture_model(root) as model:
-                        await exercise(root, prepare(root, url, model), caddy, args.slow_reload)
+                        await exercise(
+                            root, prepare(root, url, model), caddy, args.slow_reload, args.slow_upload
+                        )
 
 
 if __name__ == "__main__":

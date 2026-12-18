@@ -711,8 +711,12 @@ it.each(["发送问题", "使用资料"])("locks on lost contact despite repeate
     request.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}));
     await click(action);
     await tick(100);
-    await act(async () => {finish(relayError());});
+    // A definite rejection permits another manual attempt without a readback.
+    // Ambiguous upload failures and failed readbacks are covered in Upload.test.
+    await act(async () => {finish(action === "使用资料"
+      ? Response.json({detail: "资料最多可用 12,000 字。"}, {status: 413}) : relayError());});
   }
+  expect(paths().filter(path => path === (action === "使用资料" ? "/visit/text" : "/visit/ask"))).toHaveLength(7);
   expect(paths().filter(path => path === "/visit/state")).toHaveLength(1);
   expect(field("资料正文")).toBeTruthy();
   await tick(1301);
@@ -810,6 +814,7 @@ it("locks at 30 seconds even if the 36-second text upload returns later", async 
   await tick(2);
   expectHidden();
   expect(screen.getByRole("alert").textContent).toContain("已锁定");
+  expect(request.mock.calls[1][1]?.signal?.aborted).toBe(true);
   await act(async () => {finish(Response.json({...base, viewer, revision: 1, text: undefined, text_accepted: true}));});
   expectHidden();
   expect(paths()).toEqual(["/visit/state", "/visit/text"]);

@@ -6,7 +6,7 @@ export type RemoteMode = "quick" | "localhost_run" | "custom";
 const sshStates = ["ready", "missing", "unverified", "unsupported"] as const;
 export type RemoteCommand =
   | { action: "status"; refresh?: boolean }
-  | { action: "cancel-install" }
+  | { action: "cancel-install"; install_id: string }
   | { action: "install"; confirmed: true }
   | ({ action: "start"; confirmed: true; minutes: Duration; model_id: string } &
     ({ mode: "quick"; transport?: QuickTransport } |
@@ -29,9 +29,14 @@ export type RemoteAccessState = {
   invite_id?: string | null;
   invite_expires_at: string | null;
   message: string | null;
+  install_id?: string | null;
   download?: { received: number; total: number } | null;
   code?: string;
 };
+
+export function validInstallId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
 
 export function validPort(value: string) {
   const port = Number(value);
@@ -67,6 +72,7 @@ export function parseRemoteAccess(data: unknown, action: RemoteCommand["action"]
   const hasShare = result?.state === "starting" || result?.state === "active";
   const date = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value));
   if (!result || !["off", "installing", "starting", "active", "error"].includes(result.state) ||
+      (result.state === "installing" ? !validInstallId(result.install_id) : result.install_id != null) ||
       !["missing", "ready", "unverified", "unsupported", "storage"].includes(result.connector) ||
       (result.openssh !== undefined && !sshStates.includes(result.openssh)) ||
       !Number.isInteger(result.guests) || result.guests < 0 ||

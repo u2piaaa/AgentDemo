@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createElement as h } from "react";
@@ -41,6 +41,7 @@ const sections = record.split(/^## /m).slice(1);
 assert.equal(sections.length, headings.length);
 const evidence = [
   [
+    ["remote-download", "模拟连接器下载进度。可随时取消本次下载，完成后仍需手动开启远程访问"],
     ["remote-transport", "临时地址的连接方式。这里模拟已校验的连接器，展示选择仅 TCP 后需要重新确认"],
     ["remote-limit", "模拟地址申请遇到 429，备用入口仅在点击后打开设置"],
     ["remote-localhost-run", "模拟系统 OpenSSH 可用。备用入口默认未授权，主人核对后手动开启"],
@@ -54,6 +55,8 @@ const evidence = [
     ["remote-gate-mobile", "在 320 像素窄屏阅读访问范围并输入安全码"],
     ["remote-recovery-mobile", "刻意延迟刷新请求。核对访客身份期间可取消恢复，页面不显示旧资料"],
     ...(paced ? [["remote-transfer-mobile", "本机 HTTPS 限速到每秒 1,800 字节。在深色窄屏上查看恢复进度"]] : []),
+    ...(existsSync(resolve(visitor, "remote-upload-mobile.png"))
+      ? [["remote-upload-mobile", "在浏览器里延迟资料回执。窄屏显示提交状态，等待期间仍可退出"]] : []),
     ["remote-dark", "另一位访客在独立的深色页面中使用自己的资料"],
   ],
   [

@@ -13,6 +13,7 @@ import sys
 import sysconfig
 import tempfile
 import threading
+from time import monotonic
 from typing import BinaryIO
 from urllib.parse import urlsplit
 
@@ -28,7 +29,9 @@ CONNECTOR_ASSET_URL = (
     "https://api.github.com/repos/cloudflare/cloudflared/releases/assets/896961150"
 )
 _MAX_BYTES = 56_006_800
-_DOWNLOAD_SECONDS = 600
+_DOWNLOAD_SECONDS = 600  # Initial wait or time since the last successful write.
+_DOWNLOAD_LIMIT_SECONDS = 3600
+_REPORT_SECONDS = 4
 _CHUNK = 256 * 1024
 
 
@@ -116,10 +119,21 @@ class _Transfer:
         self.progress = progress
         self.lock = threading.Lock()
         self.stopped = False
+        started = monotonic()
+        self.limit = started + _DOWNLOAD_LIMIT_SECONDS
+        self.deadline = min(self.limit, started + _DOWNLOAD_SECONDS)
+        self.reported = 0
+        self.reported_at = started
 
-    def check_active(self):
-        if self.stopped:
+    def check_active(self) -> float:
+        now = monotonic()
+        if self.stopped or now >= self.deadline:
             raise TunnelError("network")
+        return now
+
+    def remaining(self) -> float:
+        with self.lock:
+            return self.deadline - self.check_active()
 
     @contextmanager
     def writing(self):
@@ -127,8 +141,21 @@ class _Transfer:
             self.check_active()
             yield
 
+    def written(self, total: int) -> None:
+        # Called under the write lock. Reading, redirecting or retrying buys no time.
+        now = self.check_active()
+        self.deadline = min(self.limit, now + _DOWNLOAD_SECONDS)
+        if self.progress and (
+            not self.reported
+            or total == _MAX_BYTES
+            or total - self.reported >= _CHUNK
+            or now - self.reported_at >= _REPORT_SECONDS
+        ):
+            self.reported, self.reported_at = total, now
+            self.loop.call_soon_threadsafe(self.report, total)
+
     def report(self, total: int):
-        if not self.stopped and self.progress:
+        if not self.stopped and self.progress and monotonic() < self.deadline:
             self.progress(total, _MAX_BYTES)
 
     def stop(self):
@@ -150,7 +177,7 @@ def _receive(
         raise TunnelError("release")
     if response.getheader("Content-Encoding") not in (None, "identity"):
         raise TunnelError("release")
-    total = last_report = offset
+    total = offset
     while True:
         transfer.check_active()
         chunk = response.read1(_CHUNK)
@@ -163,11 +190,7 @@ def _receive(
             with transfer.writing():
                 if output.write(chunk) != len(chunk):
                     raise TunnelError("storage")
-                if transfer.progress and (
-                    not last_report or total == _MAX_BYTES or total - last_report >= _CHUNK
-                ):
-                    transfer.loop.call_soon_threadsafe(transfer.report, total)
-                    last_report = total
+                transfer.written(total)
         except OSError:
             raise TunnelError("storage") from None
     if length and total < _MAX_BYTES:
@@ -204,6 +227,7 @@ def _request(context: ssl.SSLContext, output: BinaryIO, transfer: _Transfer):
         try:
             connection.request("GET", target, headers=headers)
             with connection.getresponse() as response:
+                transfer.check_active()
                 if response.status in (200, 206):
                     return _receive(response, output, transfer, offset)
                 if response.status in (403, 429):
@@ -226,6 +250,7 @@ def _request(context: ssl.SSLContext, output: BinaryIO, transfer: _Transfer):
 
 
 def _install(home: Path, transfer: _Transfer) -> None:
+    transfer.check_active()
     path = program_path(home, install=True)
     try:
         verify(path)
@@ -235,7 +260,8 @@ def _install(home: Path, transfer: _Transfer) -> None:
             raise
 
     transfer.check_active()
-    output = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False)
+    # A cancelled worker must not flush deferred Python writes when closing its file.
+    output = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".part", delete=False, buffering=0)
     pending = Path(output.name)
     try:
         with output:
@@ -250,6 +276,7 @@ def _install(home: Path, transfer: _Transfer) -> None:
             with transfer.writing():
                 output.flush()
             os.fsync(output.fileno())
+            transfer.check_active()
             output.seek(0)
             if hashlib.file_digest(output, "sha256").hexdigest() != CONNECTOR_SHA256:
                 raise TunnelError("checksum")
@@ -273,12 +300,20 @@ async def install_connector(
 ) -> None:
     """Called exclusively after local approval of this specific release."""
     transfer = _Transfer(progress)
+    worker = asyncio.create_task(asyncio.to_thread(_install, home, transfer))
     try:
-        async with asyncio.timeout(_DOWNLOAD_SECONDS):
-            await asyncio.to_thread(_install, home, transfer)
+        # The worker can extend the idle deadline without posting per-packet callbacks.
+        # Recheck it when the previous wait expires. asyncio.wait leaves the worker intact.
+        while not worker.done():
+            await asyncio.wait({worker}, timeout=transfer.remaining())
+        worker.result()
     except TimeoutError:
         raise TunnelError("network") from None
     except OSError:
         raise TunnelError("storage") from None
     finally:
         transfer.stop()
+        # Cancelling the awaiter cannot interrupt a blocking read. The worker also
+        # checks the stop flag and deadline under lock before writing or publishing.
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)

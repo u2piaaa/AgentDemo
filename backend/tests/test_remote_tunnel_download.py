@@ -35,6 +35,19 @@ class Response(io.BytesIO):
 
 
 @pytest.fixture
+def advance(monkeypatch):
+    """Advance only the connector's clock. Leave asyncio and the test watchdog alone."""
+    now = 1000.0
+    monkeypatch.setattr(cloudflared, "monotonic", lambda: now)
+
+    def tick(seconds):
+        nonlocal now
+        now += seconds
+
+    return tick
+
+
+@pytest.fixture
 def release(monkeypatch):
     calls = []
     responses = [Response(302, Location=ASSET_URL), Response()]
@@ -42,7 +55,7 @@ def release(monkeypatch):
     class MockConnection:
         def __init__(self, host, *, timeout, context):
             self.host = host
-            assert 0 < timeout <= 30
+            assert timeout == 20
             assert context.check_hostname
 
         def set_debuglevel(self, level):
@@ -313,3 +326,193 @@ async def test_retry_budget_does_not_launch_unbounded_requests(tmp_path, target,
         await install_connector(tmp_path)
     assert len(calls) == 3
     assert not list(target.parent.iterdir())
+
+
+@pytest.mark.parametrize("observe", [False, True])
+async def test_small_continuous_writes_renew_idle_time_independently_of_ui(
+    tmp_path, target, release, advance, monkeypatch, observe
+):
+    # Even after 20 minutes the entire response is smaller than one normal report interval.
+    data = ASSET * 100
+    monkeypatch.setattr(cloudflared, "_MAX_BYTES", len(data))
+    monkeypatch.setattr(cloudflared, "CONNECTOR_SHA256", sha256(data).hexdigest())
+
+    class Trickle(Response):
+        def read1(self, n):
+            advance(1)
+            return super().read1(1)
+
+    reports = []
+    release[1][:] = [Trickle(body=data)]
+    await install_connector(
+        tmp_path, progress=(lambda n, total: reports.append(n)) if observe else None
+    )
+    assert target.read_bytes() == data
+    if observe:
+        assert reports[0] == 1 and reports[-1] == len(data)
+        assert all(3 <= b - a <= 5 for a, b in zip(reports, reports[1:-1]))
+        assert 0 < reports[-1] - reports[-2] <= 5
+        assert reports == sorted(set(reports))
+
+
+async def test_event_loop_rechecks_deadline_after_first_wait_without_progress_callback(
+    tmp_path, target, release, advance, monkeypatch
+):
+    monkeypatch.setattr(cloudflared, "_DOWNLOAD_SECONDS", 12)
+    midway, resume = threading.Event(), threading.Event()
+    waits = []
+    real_wait = asyncio.wait
+
+    class Slow(Response):
+        def read1(self, n):
+            if not self.tell():
+                advance(8)
+                return super().read1(3)
+            midway.set()
+            assert resume.wait(3)
+            return super().read1(n)
+
+    async def wake(tasks, *, timeout):
+        waits.append(timeout)
+        if len(waits) == 1:
+            assert await asyncio.to_thread(midway.wait, 2)
+            advance(4)  # Fire the old deadline, four seconds after the first write.
+            return set(), tasks
+        resume.set()
+        return await real_wait(tasks, timeout=2)
+
+    release[1][:] = [Slow()]
+    monkeypatch.setattr(asyncio, "wait", wake)
+    try:
+        await install_connector(tmp_path)
+    finally:
+        resume.set()
+    assert waits == [12, 8] and target.read_bytes() == ASSET
+
+
+@pytest.mark.parametrize("slow", [False, True])
+async def test_report_throttle_spans_resumed_ranges(
+    tmp_path, target, release, advance, monkeypatch, slow
+):
+    if not slow:
+        monkeypatch.setattr(cloudflared, "_CHUNK", 4)
+
+    class SmallPackets(Response):
+        def read1(self, n):
+            if slow:
+                advance(1)
+            return super().read1(1)
+
+    reports = []
+    tail = SmallPackets(206, ASSET[3:], **partial(3).headers)
+    release[1][:] = [Interrupted(), tail]
+    await install_connector(tmp_path, progress=lambda n, total: reports.append(n))
+    assert reports == [3, 7, 11, 12] and target.read_bytes() == ASSET
+
+
+@pytest.mark.parametrize("written", [0, 3])
+async def test_late_packet_cannot_restart_idle_timer_or_write(written, advance, target):
+    class Late(Response):
+        def read1(self, n):
+            if self.tell() == written:
+                advance(600)
+            return super().read1(3)
+
+    output = io.BytesIO()
+    with pytest.raises(TunnelError, match="^network$"):
+        cloudflared._receive(Late(), output, cloudflared._Transfer(None), 0)
+    assert output.getvalue() == ASSET[:written]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_queued_progress_cannot_renew_or_report_after_shutdown(advance, target, cancel):
+    reports = []
+    transfer = cloudflared._Transfer(lambda n, total: reports.append(n))
+    cloudflared._receive(Response(), io.BytesIO(), transfer, 0)
+    # The callback is queued but the event loop has not run it yet.
+    if cancel:
+        transfer.stop()
+    else:
+        advance(600)
+    await asyncio.sleep(0)
+    assert not reports
+    with pytest.raises(TunnelError, match="^network$"):
+        transfer.remaining()
+
+
+async def test_resuming_does_not_renew_idle_time_without_new_bytes(
+    tmp_path, target, release, advance
+):
+    class Paused(Interrupted):
+        def read1(self, n):
+            if self.tell():
+                advance(590)
+            return super().read1(n)
+
+    class Resume(Response):
+        def read1(self, n):
+            advance(10)
+            return super().read1(n)
+
+    rest = partial(3)
+    release[1][:] = [Paused(), Resume(206, ASSET[3:], **rest.headers)]
+    with pytest.raises(TunnelError, match="^network$"):
+        await install_connector(tmp_path)
+    assert len(release[0]) == 2 and not list(target.parent.iterdir())
+
+
+async def test_progress_cannot_extend_absolute_deadline(target, advance, monkeypatch):
+    data = ASSET * 30
+    monkeypatch.setattr(cloudflared, "_MAX_BYTES", len(data))
+
+    class Trickle(Response):
+        def read1(self, n):
+            advance(10)
+            return super().read1(1)
+
+    output = io.BytesIO()
+    with pytest.raises(TunnelError, match="^network$"):
+        cloudflared._receive(Trickle(body=data), output, cloudflared._Transfer(None), 0)
+    assert len(output.getvalue()) == 359  # The last byte arrived exactly at one hour.
+
+
+async def test_verification_crossing_deadline_cannot_publish(
+    tmp_path, target, release, advance, monkeypatch
+):
+    real_digest = cloudflared.hashlib.file_digest
+
+    def slow_digest(file, algorithm):
+        result = real_digest(file, algorithm)
+        advance(600)
+        return result
+
+    monkeypatch.setattr(cloudflared.hashlib, "file_digest", slow_digest)
+    with pytest.raises(TunnelError, match="^network$"):
+        await install_connector(tmp_path)
+    assert not list(target.parent.iterdir())
+
+
+async def test_cancel_during_verification_prevents_late_publication(
+    tmp_path, target, release, monkeypatch
+):
+    verifying, resume = threading.Event(), threading.Event()
+    real_digest = cloudflared.hashlib.file_digest
+
+    def delayed_digest(file, algorithm):
+        verifying.set()
+        assert resume.wait(3)
+        return real_digest(file, algorithm)
+
+    monkeypatch.setattr(cloudflared.hashlib, "file_digest", delayed_digest)
+    task = asyncio.create_task(install_connector(tmp_path))
+    try:
+        assert await asyncio.to_thread(verifying.wait, 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        resume.set()
+    async with asyncio.timeout(2):
+        while list(target.parent.glob("*.part")):
+            await asyncio.sleep(0.01)
+    assert not target.exists()

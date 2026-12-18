@@ -52,6 +52,7 @@ function examples(title) {
     figure("knowledge-answer", "在新对话中沿人物和项目找回预算，逐条展开依据。"));
   if (title === "管理长期记忆") return figure("knowledge-list", "从长期记忆返回原始对话、查看变更、更正或忘记。");
   if (title === "邀请其他网络的访客" && visitor) return h("div", { className: "demo" },
+    figure("remote-download", "下载进度示例。可在本机取消，另一窗口新开的下载会继续。完成后需手动开启访问。", visitor),
     figure("remote-transport", "连接器就绪后才有连接方式选项。图中用模拟状态演示仅 TCP。通常保持自动即可。", visitor),
     figure("remote-limit", "模拟 Cloudflare 暂时限制申请。可以等待，或手动进入备用设置。", visitor),
     figure("remote-localhost-run", "切换后需重新确认。这里模拟 Windows 已安装系统 OpenSSH 的状态。", visitor),
@@ -106,7 +107,7 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 15 : 10);
+  assert.equal(await page.locator("figure img").count(), visitor ? 16 : 10);
   assert(await page.evaluate(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0)));
   assert.equal(await page.locator("footer code").innerText(), hash);
   for (const width of [1160, 375, 320]) {

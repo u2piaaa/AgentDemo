@@ -1,19 +1,23 @@
 import asyncio
+import gzip
+import json
 import time
 from unittest.mock import Mock
 
 import httpx
 import pytest
 from fastapi import HTTPException
+from starlette.requests import ClientDisconnect
 
 from app.core.config import Settings
 from app.remote import answers
-from app.remote.gateway import COOKIE, VisitorGateway, visitor_files
+from app.remote.gateway import COOKIE, MAX_REQUEST, VisitorGateway, visitor_files
 from app.remote.visits import IDLE_TTL, MAX_VISITORS, digest, stamp
 from app.services.workspace_turn import targets
 
 ORIGIN = "https://visit.example.test"
 CHECK = {"X-AgentDemo-Check": "1"}
+GZIP = {"content-type": "application/json", "content-encoding": "gzip"}
 HEADERS = {
     "Origin": ORIGIN,
     "Sec-Fetch-Site": "same-origin",
@@ -514,23 +518,210 @@ async def test_stale_tab_must_review_document_before_acting(
             assert not guest.text and not guest.history
 
 
-async def test_document_changed_during_upload_rechecks_before_writing(room, dist):
+@pytest.mark.parametrize("compressed", [False, True])
+async def test_document_changed_during_upload_rechecks_before_writing(room, dist, compressed):
     async with browser(room, dist) as client:
         await join(client, room)
         guest = next(iter(room.visitors.values()))
+        data = b'{"text":"first"}'
+        headers = {"content-type": "application/json", "x-agentdemo-revision": "0"}
+        if compressed:
+            data = gzip.compress(data)
+            headers.update(GZIP)
 
         async def body():
-            yield b'{"text":"first'
+            yield data[:-2]
             guest.set_text("new tab")
-            yield b'"}'
+            yield data[-2:]
 
-        reply = await client.post(
-            "/visit/text",
-            headers={"content-type": "application/json", "x-agentdemo-revision": "0"},
-            content=body(),
-        )
+        reply = await client.post("/visit/text", headers=headers, content=body())
         assert reply.status_code == 409 and reply.json()["code"] == "text_changed"
         assert guest.text == "new tab"
+
+
+async def test_gzip_offer_only_in_full_snapshots_and_preserves_small_upload_receipt(room, dist):
+    async with browser(room, dist) as client:
+        joined = await client.post("/visit/join", json={"code": room.invite()})
+        assert joined.json()["upload_encoding"] == "gzip"
+        state = (await client.post("/visit/state", json={})).json()
+        assert state == joined.json()
+        client.headers["x-agentdemo-viewer"] = state["viewer"]
+        compact = {"x-agentdemo-compact": "1", "x-agentdemo-revision": "0"}
+        text = "巡检记录。" * 2400
+        raw = json.dumps({"text": text}, ensure_ascii=False).encode()
+        packed = gzip.compress(raw)
+        assert len(packed) < len(raw) < MAX_REQUEST
+        saved = await client.post("/visit/text", headers={**GZIP, **compact}, content=packed)
+        assert saved.status_code == 200 and len(saved.content) == 168
+        assert saved.json() == {
+            **{
+                key: value for key, value in state.items() if key not in {"text", "upload_encoding"}
+            },
+            "revision": 1,
+            "text_accepted": True,
+        }
+        assert "content-encoding" not in saved.headers and "set-cookie" not in saved.headers
+        assert saved.headers["cache-control"] == "no-store"
+        full = await client.post("/visit/state", json={})
+        assert full.json() == {**state, "text": text, "revision": 1}
+        assert "content-encoding" not in full.headers
+        compact["x-agentdemo-revision"] = "1"
+        poll = await client.post("/visit/state", headers=compact, json={})
+        assert poll.status_code == 204 and not poll.content
+        normalized = await client.post(
+            "/visit/text",
+            headers={**GZIP, **compact, "content-encoding": "GZip"},
+            content=gzip.compress(b'{"text":" trimmed "}'),
+        )
+        assert normalized.json() == {**state, "text": "trimmed", "revision": 2}
+
+
+async def test_gzip_single_complete_member_and_json_shape_required(room, dist):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+        guest.set_text("original")
+        before = guest.last_use
+        raw = b'{"text":"replacement"}'
+        packed = gzip.compress(raw)
+        for invalid in (
+            b"",
+            raw,
+            packed[:-1],
+            packed[:-8],
+            packed + b"\0",
+            packed + gzip.compress(b""),
+            gzip.compress(raw[:5]) + gzip.compress(raw[5:]),
+            packed[:-8] + bytes([packed[-8] ^ 1]) + packed[-7:],  # CRC
+            packed[:-1] + bytes([packed[-1] ^ 1]),  # decoded size
+            gzip.compress(b'{"text":1}'),
+            gzip.compress(b'{"text":"x","other":"y"}'),
+            gzip.compress(b'{"text":"\\udc00"}'),
+            gzip.compress(b'{"text":"\xff"}'),
+        ):
+            result = await client.post("/visit/text", headers=GZIP, content=invalid)
+            assert result.status_code == 400 and "original" not in result.text
+        for encodings in (["gzip", "gzip"], ["gzip, gzip"], ["br"], ["identity"], [""]):
+            headers = [("content-type", "application/json")]
+            headers.extend(("content-encoding", item) for item in encodings)
+            assert (
+                await client.post("/visit/text", headers=headers, content=packed)
+            ).status_code == 400
+        wrong = {**GZIP, "content-type": "text/plain"}
+        assert (await client.post("/visit/text", headers=wrong, content=packed)).status_code == 400
+        assert guest.text == "original" and guest.revision == 1
+        assert guest.last_use == before and not guest.requests
+
+
+async def test_gzip_limits_wire_and_decoded_bytes_and_document_length(room, dist):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+        raw = b'{"text":"fits"}'.ljust(MAX_REQUEST)
+        oversized = gzip.compress(raw, compresslevel=0)
+        assert len(oversized) > MAX_REQUEST
+
+        async def streamed():
+            yield oversized[:MAX_REQUEST]
+            yield oversized[MAX_REQUEST:]
+
+        for invalid in (
+            oversized,
+            streamed(),
+            gzip.compress(raw + b" "),
+            gzip.compress(raw * 64),
+            gzip.compress(b'{"text":"' + b"x" * 12001 + b'"}'),
+        ):
+            result = await client.post("/visit/text", headers=GZIP, content=invalid)
+            assert result.status_code == 413 and guest.revision == 0
+        saved = await client.post("/visit/text", headers=GZIP, content=gzip.compress(raw))
+        assert saved.status_code == 200 and guest.text == "fits"
+
+
+async def test_gzip_only_reads_text_for_current_cookie_and_viewer(room, dist):
+    async with browser(room, dist) as client:
+        reads = []
+
+        async def stream():
+            reads.append(True)
+            yield gzip.compress(b'{"text":"private"}')
+
+        assert (await client.post("/visit/text", headers=GZIP, content=stream())).status_code == 401
+        await join(client, room)
+        viewer = client.headers.pop("x-agentdemo-viewer")
+        field = "x-agentdemo-viewer"
+        for fields in ([], [(field, "other")], [(field, viewer)] * 2):
+            headers = [*GZIP.items(), *fields]
+            assert (
+                await client.post("/visit/text", headers=headers, content=stream())
+            ).status_code == 401
+        client.headers[field] = viewer
+        for action in ("join", "ask", "state", "map", "clear", "stop", "leave"):
+            result = await client.post("/visit/" + action, headers=GZIP, content=stream())
+            assert result.status_code == 400
+        for headers in ({"origin": "null"}, {"x-agentdemo-visitor": "0"}, {"host": "other.test"}):
+            result = await client.post("/visit/text", headers={**GZIP, **headers}, content=stream())
+            assert result.status_code == 403
+        assert not reads
+        guest = next(iter(room.visitors.values()))
+        guest.requests.extend([time.monotonic()] * 300)
+        result = await client.post("/visit/text", headers=GZIP, content=stream())
+        assert result.status_code == 429 and guest.revision == 0
+
+
+@pytest.mark.parametrize("change", ["expire", "revoke", "leave"])
+async def test_gzip_revalidates_before_decoding_after_slow_upload(room, dist, change):
+    async with browser(room, dist) as client:
+        await join(client, room)
+
+        async def interrupted():
+            yield b"bad gzip"
+            if change == "leave":
+                room.forget(client.cookies[COOKIE])
+            elif change == "expire":
+                room.deadline = time.monotonic() - 1
+            else:
+                room.close()
+            yield b"trailer"
+
+        result = await client.post("/visit/text", headers=GZIP, content=interrupted())
+        assert result.status_code == (401 if change == "leave" else 410)
+        assert not room.visitors
+
+
+@pytest.mark.parametrize("case", ["plain", "gzip", "disconnect", "state", "stale", "revoke"])
+async def test_only_live_text_upload_timeouts_return_json(room, dist, case, monkeypatch):
+    async with browser(room, dist) as client:
+        await join(client, room)
+        guest = next(iter(room.visitors.values()))
+        guest.set_text("private")
+        before = guest.last_use
+        headers = GZIP if case == "gzip" else {"content-type": "application/json"}
+        if case == "stale":
+            client.headers["x-agentdemo-viewer"] = "stale"
+
+        async def stalled():
+            yield b"partial"
+            if case == "disconnect":
+                raise ClientDisconnect
+            if case == "revoke":
+                room.close()
+            await asyncio.sleep(0)  # Let the actual asyncio deadline interrupt receive().
+            pytest.fail("the stalled request outlasted its deadline")
+
+        path = "/visit/state" if case == "state" else "/visit/text"
+        monkeypatch.setattr("app.remote.gateway.body_timeout", lambda *_: 0)
+        result = await client.post(path, headers=headers, content=stalled())
+        assert result.headers["cache-control"] == "no-store"
+        if case == "revoke":
+            assert result.status_code == 410 and not room.visitors
+            return
+        assert result.status_code == 408
+        assert guest.text == "private" and guest.last_use == before and guest.revision == 1
+        if case in {"plain", "gzip"}:
+            assert result.json() == {"detail": "上传超时，请核对保存状态，必要时缩短资料再试。"}
+        else:
+            assert not result.content
 
 
 async def test_large_history_reuses_only_declared_terminal_turns(room, dist):
@@ -626,7 +817,7 @@ async def test_large_document_synced_once_then_only_conversation_updates(room, d
         assert len(text) == 12000
         saved = await client.post("/visit/text", headers=compact, json={"text": text})
         assert saved.json()["text_accepted"] is True and "text" not in saved.json()
-        assert saved.json()["revision"] == 1 and len(saved.content) < 512
+        assert saved.json()["revision"] == 1 and len(saved.content) == 168
         assert "content-encoding" not in saved.headers
         question = {"id": "c" * 32, "question": "海棠项目负责人是谁？"}
         first = (await client.post("/visit/ask", json=question)).json()
@@ -635,6 +826,7 @@ async def test_large_document_synced_once_then_only_conversation_updates(room, d
         reply = await client.post("/visit/state", headers=since, json={})
         state = reply.json()
         assert state["text_unchanged"] is True and "text" not in state
+        assert "upload_encoding" not in state and "upload_encoding" not in first
         assert state["turns"] == first["turns"] and len(reply.content) < 4096
         assert reply.headers["cache-control"] == "no-store"
         assert "content-encoding" not in reply.headers

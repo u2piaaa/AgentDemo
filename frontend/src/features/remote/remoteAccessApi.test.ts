@@ -24,7 +24,7 @@ it("uses only same-origin authenticated local POSTs and keeps parameters out of 
     {action: "status"},
     {action: "status", refresh: true},
     {action: "install", confirmed: true},
-    {action: "cancel-install"},
+    {action: "cancel-install", install_id: "ab".repeat(16)},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local"},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local", transport: "http2"},
     {action: "start", confirmed: true, mode: "localhost_run", minutes: 60, model_id: "local"},
@@ -51,6 +51,24 @@ it("uses only same-origin authenticated local POSTs and keeps parameters out of 
   expect(fetchMock.mock.calls.every(([, init]) => init.signal.aborted)).toBe(true);
   await expect(manageRemoteAccess({action: "status"})).rejects.toBeInstanceOf(ApiError);
   expect(fetchMock).toHaveBeenCalledTimes(commands.length);
+});
+
+it("accepts only a live download with a well-formed install id and follows the server's current job", async () => {
+  const first = "ab".repeat(16);
+  const next = {...off, connector: "missing", state: "installing", install_id: "de".repeat(16)};
+  fetchMock.mockResolvedValueOnce(Response.json(next));
+  await expect(manageRemoteAccess({action: "cancel-install", install_id: first})).resolves.toEqual(next);
+  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({install_id: first});
+  for (const install_id of [undefined, null]) {
+    fetchMock.mockResolvedValueOnce(Response.json({...off, install_id}));
+    await expect(manageRemoteAccess({action: "status"})).resolves.toEqual({...off, install_id});
+  }
+  for (const install_id of [null, undefined, "", 123, "a".repeat(31), "a".repeat(33), "A".repeat(32), "x".repeat(32)]) {
+    fetchMock.mockResolvedValueOnce(Response.json({...next, install_id}));
+    await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
+  }
+  fetchMock.mockResolvedValueOnce(Response.json({...off, install_id: first}));
+  await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
 });
 
 it("propagates cancellation and gives a useful error without interpreting an error as an off state", async () => {

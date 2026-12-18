@@ -318,17 +318,24 @@ async def test_remote_controls_follow_workspace_lock_not_page_lifetime(desktop, 
     try:
         assert await activity(a) == "off"
         assert (await command("status", regular)).status_code == 403
+        assert (await command("cancel-install", regular, install_id="a" * 32)).status_code == 403
         store.same_user = False
         assert (await command("status")).status_code in {401, 403}
+        assert (await command("cancel-install", install_id="a" * 32)).status_code in {401, 403}
         store.same_user = True
         assert (await command("start", mode="quick", confirmed=1)).status_code == 422
         assert (await command("install", confirmed=False)).status_code == 422
+        assert (await command("cancel-install")).status_code == 422
+        assert (await command("cancel-install", install_id="A" * 32)).status_code == 422
         assert (await command("status", cookie="ignored")).status_code == 422
         assert (await command("status", refresh=1)).status_code == 422
         assert (await command("status", refresh=True)).json()["state"] == "off"
         assert (await command("start", mode="localhost_run", confirmed=True, port=17837)).status_code == 422
         assert (await command("status?origin=unused")).status_code == 400
         visit = await start(a)
+        stale = await command("cancel-install", b, install_id="a" * 32)
+        assert stale.status_code == 200 and stale.json()["share_id"] == visit.share_id
+        assert stale.json().get("install_id") is None and visit.active
         assert "code" not in (await command("status", b)).json()
         # Every local tab posts /logout on pagehide, including a simple refresh.
         assert (await client.post("/api/auth/logout", headers=authorization(a))).status_code == 204

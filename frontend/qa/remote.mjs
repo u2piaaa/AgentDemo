@@ -219,6 +219,85 @@ async function checkDocumentChange(tab, sample) {
     await writer.close();
   }
 }
+// The relay and the API still receive the real write. Pause only the browser's
+// receipt so that fresh authenticated checks can arrive before that receipt.
+async function checkSlowUpload(tab, original) {
+  const notes = tab.getByLabel("资料正文");
+  const path = publicOrigin + "/visit/text";
+  const requests = [];
+  const checks = [];
+  const count = r => { if (r.url() === path) requests.push(r); };
+  const observe = r => {
+    if (r.url() === publicOrigin + "/visit/state" && r.request().headers()["x-agentdemo-check"] === "1")
+      checks.push(r);
+  };
+  tab.on("request",count);
+  tab.on("response",observe);
+  try {
+    await layout(tab,320,".guest-shell");
+    for (const [step,loss] of [false,true].entries()) {
+      const next = (loss ? "乙" : "甲") + original.slice(1);
+      const offset = requests.length;
+      checks.length = 0;
+      await tab.evaluate(({path,loss}) => {
+        const fetch = window.fetch;
+        const latch = Promise.withResolvers();
+        let intercepted = false;
+        window.receiptTest = {resume:latch.resolve,restore:() => {window.fetch = fetch;}};
+        window.fetch = async function (...args) {
+          const response = await fetch(...args);
+          if (response.url !== path || intercepted) return response;
+          intercepted = true;
+          await latch.promise;
+          if (!loss) return response;
+          await response.body?.cancel();
+          return new Response(null,{status:504});
+        };
+      },{path,loss});
+      try {
+        await button(tab,"资料与图谱").click();
+        await notes.fill(next);
+        tab.once("dialog", dialog => dialog.accept());
+        const ack = tab.waitForResponse(path);
+        await button(tab,"使用资料").click();
+        const written = await ack;
+        assert.equal(written.status(),200);
+        const checked = tab.waitForResponse(r => r.url() === publicOrigin + "/visit/state" &&
+          r.request().headers()["x-agentdemo-check"] === "1" && r.status() === 200, {timeout:15000});
+        await Promise.all([checked,tab.getByRole("status").filter({hasText:"正在提交资料"}).waitFor()]);
+        assert(await button(tab,"退出").isEnabled());
+        if (step === 0) {
+          await layout(tab,320,".guest-shell");
+          await shot(tab,"remote-upload-mobile");
+        }
+        const received = checks.length;
+        await tab.evaluate(()=>window.receiptTest.resume());
+        await tab.locator('.guest-shell[data-pane="chat"] .guest-chat').waitFor();
+        await button(tab,"资料与图谱").click();
+        await tab.getByText("已应用",{exact:true}).waitFor();
+        assert.equal(await notes.inputValue(),next);
+        assert.equal(await tab.getByRole("alert").count(),0);
+        assert.equal(requests.length,offset+1);
+        assert.equal(written.request().headers()["content-encoding"],"gzip");
+        if (!loss) assert(checks.length > received,"Expected a final session check");
+        await button(tab,"对话").click();
+        console.log("PASS slow upload",loss ? "lost acknowledgement" : "delayed acknowledgement",
+          "one real write, verified status, exact text, no automatic retry");
+      } finally {
+        await tab.evaluate(()=>{
+          window.receiptTest.resume();
+          window.receiptTest.restore();
+          delete window.receiptTest;
+        });
+      }
+    }
+  } finally {
+    tab.off("request",count);
+    tab.off("response",observe);
+    await tab.setViewportSize({width:1366,height:930});
+  }
+}
+
 async function checkSlowReload(tab) {
   // Only --slow-reload uses this fixture. The Python HTTPS test relay paces the
   // large state body, leaving the independent session checks unthrottled.
@@ -277,6 +356,77 @@ async function checkSlowReload(tab) {
     await tab.setViewportSize({width:1366,height:900});
   }
 }
+async function checkDelayedExit(tab,panel) {
+  // Use one real browser cookie jar. The local relay holds only the headers
+  // of a successful leave, after the host has already revoked the old session.
+  const next = await tab.context().newPage();
+  next.setDefaultTimeout(11000);
+  let joins = 0, first = true;
+  next.on("pageerror", () => incidents.push("replacement tab script error"));
+  await next.route("**/*", route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== publicOrigin || url.pathname.startsWith("/api/")) {
+      incidents.push("unexpected guest request");
+      return route.abort();
+    }
+    if (url.pathname === "/visit/join") joins++;
+    if (url.pathname === "/visit/state" && first) {
+      first = false;
+      return route.continue({headers:{...req.headers(),"x-qa-exit":"wait"}});
+    }
+    return route.continue();
+  });
+  await tab.route(publicOrigin+"/visit/leave", route => route.continue({
+    headers:{...route.request().headers(),"x-qa-exit":"hold"},
+  }), {times:1});
+  await button(panel,"换一个安全码").click();
+  const fresh = await code(panel);
+  const result = tab.waitForResponse(r=>r.url() === publicOrigin+"/visit/leave");
+  tab.once("dialog", dialog => dialog.accept());
+  let raced = false;
+  try {
+    await button(tab,"重试退出").click();
+    const denied = next.waitForResponse(r=>r.url() === publicOrigin+"/visit/state");
+    await next.goto(publicOrigin);
+    assert.equal((await denied).status(),401);
+    await enter(next,fresh);
+    const alert = next.getByRole("alert").filter({hasText:"另一页正在进入或退出"});
+    await alert.or(next.locator(".guest-shell")).first().waitFor({timeout:3500});
+    raced = joins !== 0;
+    if (!raced) await alert.waitFor();
+  } finally {
+    await next.evaluate(async () => {
+      await fetch("/visit/state",{method:"POST",headers:{
+        "X-QA-Exit":"release","X-AgentDemo-Visitor":"1","Content-Type":"application/json",
+      },body:"{}"});
+    });
+  }
+  assert.equal((await result).status(),204);
+  await tab.getByText(/你已退出/).waitFor();
+  const hasCookie = async () => (await next.context().cookies(publicOrigin))
+    .some(c=>c.name==="__Host-AgentDemoVisitor" && c.httpOnly && c.secure && c.sameSite==="Strict");
+  assert(!await hasCookie());
+  if (raced) {
+    const rejected = next.waitForResponse(r=>r.url()===publicOrigin+"/visit/state");
+    await next.reload();
+    assert.equal((await rejected).status(),401);
+    assert.fail("Late leave discarded the replacement cookie after spending an invitation");
+  }
+  await enter(next,fresh);
+  await next.getByText("先添加一份资料").waitFor();
+  assert.equal(joins,1);
+  assert(await hasCookie());
+  await next.reload();
+  await next.getByText("先添加一份资料").waitFor();
+  assert.equal(joins,1);
+  next.once("dialog", dialog=>dialog.accept());
+  await button(next,"退出").click();
+  await next.getByText(/你已退出/).waitFor();
+  assert(!await hasCookie());
+  await next.close();
+  console.log("PASS delayed leave blocked a competing join, kept invitation usable and preserved replacement across reload");
+}
 async function interruptExit(guest) {
   // Delay a relay failure until Chrome proves that the page hid the material.
   const gate = Promise.withResolvers();
@@ -311,6 +461,84 @@ async function assertRevoked(p) {
   }
 }
 // Simulate both managed providers. The Python harness also refuses any public start.
+async function checkDownload(host, panel) {
+  // Two independent owner sessions use the real local API. Only the byte source
+  // is simulated. Hold the first request until the other window has replaced A.
+  const endpoint = localOrigin + "/api/auth/local/remote/";
+  const progress = region => region.getByRole("progressbar",{name:"连接器下载进度"});
+  const cancelled = region => region.getByRole("status").filter({hasText:"已取消下载。"});
+  async function startDownload(window, region) {
+    await button(region,"设置远程访问").click();
+    const [response] = await Promise.all([
+      window.waitForResponse(endpoint + "install"),
+      button(region,"下载并校验 cloudflared").click(),
+    ]);
+    assert.equal(response.status(),200);
+    const {install_id} = await response.json();
+    assert.match(install_id,/^[0-9a-f]{32}$/);
+    return install_id;
+  }
+  const cancel = endpoint + "cancel-install";
+  const other = await page(true);
+  const release = Promise.withResolvers();
+  const delay = async route => {
+    await release.promise;
+    await route.continue();
+  };
+  try {
+    const first = await startDownload(host,panel);
+    // The install acknowledgement can arrive before the first progress poll.
+    await panel.getByText(/ · 25%$/).waitFor();
+    assert.equal(await progress(panel).evaluate(el => el.position),0.25);
+    await panel.getByText(/最长 60 分钟/).waitFor();
+    await layout(host,1366,".remote-access");
+    await shot(host,"remote-download",panel);
+    await layout(host,320,".remote-access");
+    await other.getByTitle("工作区设置").click();
+    const second = other.getByRole("region",{name:"远程访问"});
+    await progress(second).waitFor();
+    assert.equal(await progress(second).evaluate(el => el.position),0.25);
+    await host.route(cancel,delay);
+    const [request] = await Promise.all([
+      host.waitForRequest(cancel),
+      button(panel,"取消下载").click(),
+    ]);
+    assert.deepEqual(request.postDataJSON(),{install_id:first});
+    await button(second,"取消下载").click();
+    await cancelled(second).waitFor();
+    const next = await startDownload(other,second);
+    assert.notEqual(first,next);
+    release.resolve();
+    const response = await request.response();
+    assert.equal(response?.status(),200);
+    assert.equal((await response.json()).install_id,next);
+    await host.unroute(cancel,delay);
+    await panel.getByRole("status").filter({hasText:"上一轮下载已结束，当前下载仍在继续。"}).waitFor();
+    await panel.getByText(/ · 50%$/).waitFor();
+    assert.equal(await progress(panel).evaluate(el => el.position),0.5);
+    assert.match(await progress(panel).getAttribute("aria-valuetext"),/50%/);
+    await layout(host,320,".remote-access");
+    const buttonB = button(panel,"取消下载");
+    await buttonB.focus();
+    const [last] = await Promise.all([host.waitForResponse(cancel),buttonB.press("Enter")]);
+    assert.deepEqual(last.request().postDataJSON(),{install_id:next});
+    assert.equal(last.status(),200);
+    await progress(panel).waitFor({state:"detached"});
+    await cancelled(panel).waitFor();
+    assert.equal(await panel.getByText(/上一轮下载已结束/).count(),0);
+    await button(second,"刷新状态").click();
+    await cancelled(second).waitFor();
+    await progress(second).waitFor({state:"detached"});
+    await button(panel,"收起设置").click();
+    console.log("PASS two owner windows, delayed cancel retains replacement, keyboard cancel stops it in both");
+  } finally {
+    release.resolve();
+    await host.unroute(cancel,delay);
+    await other.context().close();
+    await host.setViewportSize({width:1366,height:930});
+  }
+}
+
 async function checkTransport(host, panel) {
   const path = localOrigin + "/api/auth/local/remote/*";
   const setup = button(panel,"设置远程访问");
@@ -401,7 +629,13 @@ async function checkTransport(host, panel) {
     await host.unroute(path,control);
     await host.setViewportSize({width:1366,height:930});
   }
-  await button(panel,"刷新状态").click();
+  const [verified] = await Promise.all([
+    host.waitForResponse(response => response.url() === localOrigin + "/api/auth/local/remote/status"
+      && response.request().postDataJSON()?.refresh === true),
+    button(panel,"刷新状态").click(),
+  ]);
+  assert.equal(verified.status(),200);
+  assert.equal((await verified.json()).state,"off");
   await panel.getByText("已关闭", {exact:true}).waitFor();
   console.log("PASS mock connector, TCP consent reset, one explicit request, no retry or saved choice after 429");
   console.log("PASS mock localhost.run opt-in, missing feature, consent revoked and Cloudflare default restored");
@@ -424,6 +658,7 @@ try {
   await host.getByTitle("工作区设置").click();
   const panel = host.getByRole("region",{name:"远程访问"});
   await panel.getByText("已关闭", {exact:true}).waitFor();
+  await checkDownload(host,panel);
   const identity = host.getByRole("region",{name:"账号与启动"});
   await button(identity,"设置启动密码").click();
   await host.getByLabel("新启动密码").fill("Guest session test 245");
@@ -564,6 +799,12 @@ try {
   await button(another,"使用资料").click();
   const written = await ack;
   assert.equal(written.request().headers()["x-agentdemo-compact"],"1");
+  assert.equal(written.request().headers()["content-encoding"],"gzip");
+  assert.equal(written.status(),200);
+  assert.equal(await written.finished(),null);
+  const sent = (await written.request().sizes()).requestBodySize;
+  assert(sent > 0 && sent < 1024);
+  console.log("PASS repeated text upload",Buffer.byteLength(JSON.stringify({text:long})),"bytes as",sent,"bytes");
   assert.equal((await written.json()).text_accepted,true);
   assert(!("text" in await written.json()) && (await written.body()).length < 1024);
   assert.equal(written.headers()["content-encoding"],undefined);
@@ -585,9 +826,11 @@ try {
   await another.locator(".guest-answer").last().getByText(/二十万元/).first().waitFor();
   assert.equal(await notes.inputValue(),long);
   console.log("PASS compact document acknowledgement and changed turns only, full text restored on reload");
+  if (process.env.AGENTDEMO_QA_SLOW_UPLOAD === "1") await checkSlowUpload(another,long);
   if (process.env.AGENTDEMO_QA_SLOW_RELOAD === "1") await checkSlowReload(another);
   await interruptExit(another);
-  await button(another,"重试退出").click();
+  if (process.env.AGENTDEMO_QA_DELAY_EXIT === "1") await checkDelayedExit(another,panel);
+  else await button(another,"重试退出").click();
   await another.getByText(/你已退出/).waitFor();
   assert(!(await another.context().cookies(publicOrigin)).some(c=>c.name==="__Host-AgentDemoVisitor"));
   console.log("PASS text import, relationship view, exact ticket evidence, reload, isolation, exit and dark mode");

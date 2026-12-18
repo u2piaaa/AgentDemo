@@ -1,5 +1,20 @@
 # 外部服务核查与改造
 
+## 2026-12-18 · 2.1.4 的下载与取消
+
+- 点击下载后，应用从 GitHub 官方发行 API 和受限的发行文件主机下载固定版本。该服务可见出口 IP、文件标识、客户端标识及续传范围。请求不携带个人模型密钥、本机账号、访客资料或 Cookie。访问 Cloudflare 地址服务仍需本机主人另行确认。
+- 下载期间，本机 `/api/auth/local/remote/status` 返回 `install_id` 和可用进度。每次下载由服务端生成新的 32 位小写十六进制标识。它只用于区分任务，不能替代本机身份校验，不发送给访客或第三方。下载结束后两项均返回空值。
+- `POST /api/auth/local/remote/cancel-install` 使用 JSON 正文 `{"install_id":"0123456789abcdef0123456789abcdef"}`。当前任务匹配才会取消，旧标识只返回当时状态。字段缺失、格式错误或多余字段返回 422，仍执行本机身份、请求来源和变更权限检查。升级后刷新原来打开的网页。
+- 没有增加对话、检索、MCP 或模型供应商请求。构建机从 EDB 下载 PostgreSQL 的过程与桌面运行分开。[下载与校验说明](remote-access.md#下载故障与回退)
+
+## 2026-12-19 · 2.1.4 的访客资料
+
+本次只改变访客浏览器和原分享入口之间的传输。主机声明支持后，网页可以压缩仅含 `text` 的 JSON 请求体。安全码、Cookie、访客身份头、提问、回答、模型配置都不加入这个压缩流。中继服务仍能读取传输内容。未增加外部供应商、遥测或云端保存。浏览器能力参考 [Compression Streams API](https://developer.mozilla.org/en-US/docs/Web/API/Compression_Streams_API)。
+
+在 HTTPS 上，支持 [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/LockManager/request) 的访客页会在进入和退出请求期间尝试获取同源独占锁。固定锁名不包含安全码或身份。设置 `ifAvailable`，锁被占用时立即返回，网页不会排队发送安全码。读取和核对不持锁。旧浏览器或禁用该 API 的环境沿用服务端身份核对，仍需等前一页退出确认。Web Locks 只协调本浏览器能共享锁的页面，所有身份和资料权限仍由主机校验。
+
+慢传期间的 `/visit/state` 权限检查没有附带资料。遇到未确认的结果时，网页进行只读同步，此时主机可能返回已应用的文字和问答。资料不符时需访客自行核对。不会为了确认上传而调用外部模型。服务端收到有效访客正文超时时返回 HTTP 408 和 JSON 提示，浏览器也兼容旧版空 408。
+
 ## 2026-12-18 · 2.1.3 的访客恢复
 
 访客浏览器向同一分享地址发送 `POST /visit/state`，用 `X-AgentDemo-Check: 1` 请求核对。请求携带原有会话 Cookie，已知访客标识时同时绑定该标识。核对响应仅含确认标记、临时访客标识、会话版本、资料版本和到期时间。它不触发模型、工具、记忆检索或第三方身份服务，不更新主机的闲置计时。
@@ -26,7 +41,7 @@ Cloudflare 临时地址从固定连接器的本机就绪和主机名接口取得
 
 按[CLI 文档](https://localhost.run/docs/cli)启用 JSON 事件和 HTTP 代理头。只接收[地址分配事件](https://github.com/localhost-run/agent-skills/blob/7bcc0561abec24cbc3ca580dde24707db78ce650/skills/localhost-run/scripts/tunnel#L274-L288)中的单个合规域名。当前版本仅支持本次实测的十六进制前缀和 `.app.lhr.life` 后缀。服务商更换公钥或地址格式时会拒绝连接。地址变更、连接退出时关闭分享。服务端会[解密 HTTPS](https://localhost.run/docs/http-tunnels)，并[说明保留取证日志](https://localhost.run/blog/2026/hashicorp-ci-compromise/)。未核实其日志字段、保留时间和存储地点。
 
-所有者的状态请求可传 `refresh: true` 立即检查本地文件，默认使用短期缓存。访客可选择精简文本确认和版本同步。仅对固定的 JS、CSS 和 SVG 按 [HTTP 协商规则](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)启用 gzip。动态回复和含会话的接口保持未压缩。正文只在保存时向主机提交，首次恢复或资料发生变化时完整返回。
+所有者的状态请求可传 `refresh: true` 立即检查本地文件，默认使用短期缓存。访客可选择精简文本确认和版本同步。仅对固定的 JS、CSS 和 SVG 按 [HTTP 协商规则](https://www.rfc-editor.org/rfc/rfc9110.html#section-12.5.3)启用 gzip。动态回复（包括带会话的接口回复）保持未压缩。访客提交大段文字时的请求压缩见[提交资料与确认](remote-access.md#提交资料与确认)。正文只在保存时向主机提交，首次恢复或资料发生变化时完整返回。
 
 ## 2026-12-16 · 基线 45a8534
 

@@ -325,14 +325,61 @@ no longer serves guest data. Never share a personal workspace port.
 
 ## Offline delivery report
 
-### Windows 2.1.3
+### Slow visitor uploads
+
+With the same prerequisites as the [visitor checks](#visitor-checks), run
+`python -B scripts/check_remote.py --slow-upload` in the backend directory.
+This also works with `--slow-reload` or with `--caddy`. The standard run checks
+that a repetitive 12,000-character document travels in a gzip request and
+restores exactly. The optional check pauses delivery of an acknowledgement to
+the UI after the actual HTTP write. It exercises a late reply and a dropped
+reply separately. Verify the independent session check, draft, narrow view,
+single write and final saved text. The dropped reply is simulated in Chrome.
+No real external tunnel is opened. A live relay test must be recorded separately.
+
+The built-in HTTPS test relay also exercises a delayed logout. The host revokes
+the session before the relay releases its cookie deletion header. A second tab in
+the same Chrome context must receive 401 on restore, display the busy message
+without spending a code, then join once after the first tab finishes. Reload the
+new session and check that explicit logout removes the cookie. This delay uses
+a test-only header intercepted by the local relay. Caddy runs exercise ordinary
+logout, retry and cleanup without that simulation.
+
+### Connector download and cancellation
+
+The [visitor check](#visitor-checks) runs in Chrome on the built frontend.
+Two local owner windows use the actual API, session checks and service tasks.
+The test substitutes a missing connector and an in-memory byte source. The
+first transfer reports 25%. Hold its cancellation request in one window,
+cancel from the other window and start the second transfer. On releasing the
+first request, verify the second identifier, progress at 50%, status notice,
+keyboard cancellation and both windows' final state. A 320 px view and the
+accessible progress text are checked. The test does not use GitHub or create
+an external tunnel. Managed relay starts remain blocked on the Python side.
+
+Run these focused checks from a prepared backend with an isolated PostgreSQL
+test database and the environment above.
+
+```powershell
+python -B -m pytest -q tests/test_remote_tunnel_download.py tests/test_remote_tunnel.py tests/remote/test_sharing.py tests/test_local_access.py tests/test_project_cache.py
+```
+
+Download tests use simulated time, local responses and temporary files. They
+cover the initial wait, intermittent writes, data after cancellation, SHA-256
+verification, the one-hour cap, short build downloads and unmodified corrupt
+cache entries. A live download is a separate, explicit action in the Windows
+client. Record only its duration, transfer count, pinned size and digest. Do not
+include signed asset URLs or private configuration. Public testing requires an
+independent synthetic workspace and separate authorization.
+
+### Windows 2.1.4
 
 Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
 `AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
 The browser fixture intercepts the managed connectors' local commands. It
 selects HTTP/2, simulates a 429, requires separate consent for localhost.run,
 then models a missing and restored OpenSSH feature. The Python test server
-independently rejects downloads and every start except its own loopback relay.
+supplies the synthetic download and rejects every start except its own loopback relay.
 Chrome checks the 320 px welcome screen in both themes while scripts are
 delayed, verifies gzip on scripts and checks the 12,000-character document
 through submission, a compact update and a complete reload. A second tab
@@ -342,7 +389,7 @@ answer reuses the first completed turn, and reloading recovers both.
 Keep the screenshots from the optional slow run separate. To include the
 progress bar in the offline report, point `AGENTDEMO_QA_PACED_DIR` at its
 screenshot directory when running `frontend/qa/reliability-report.mjs`.
-No public tunnel is started. Use the [2.1.2 checkout](https://github.com/u2piaaa/AgentDemo/tree/b61cd33982198d4b69ad0f32baaffbbf193b6cd8) for its previous gallery.
+No public tunnel is started. For previous galleries use the [2.1.3 checkout](https://github.com/u2piaaa/AgentDemo/tree/4492c61075bbd6404aa869f437430acb4a609017) or the [2.1.2 checkout](https://github.com/u2piaaa/AgentDemo/tree/b61cd33982198d4b69ad0f32baaffbbf193b6cd8).
 
 To reproduce the long conversation case, run
 `python -m pytest -q tests/remote/test_guest.py -k 'large_history or history_hints'`

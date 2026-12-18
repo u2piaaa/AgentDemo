@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { onDevice } from "../workspace/LocalAccess";
 import { useWorkspace } from "../workspace/Workspace";
 import { ForwardTarget, localhostRunPrivacy, ModelDestination, RemoteSetup, transportLabels } from "./RemoteSetup";
-import type { RemoteAccessState, RemoteCommand } from "./remoteAccessApi";
+import { validInstallId, type RemoteAccessState, type RemoteCommand } from "./remoteAccessApi";
 import { hasExpired, useRemoteAccess } from "./useRemoteAccess";
 import "./remoteAccess.css";
 
@@ -24,27 +24,28 @@ function size(bytes: number) {
   return Number((bytes / scale).toFixed(1)) + unit;
 }
 
-function ConnectorProgress({download, cancelling, cancel}: {
+function ConnectorProgress({download, unverified, cancelling, cancel}: {
   download: RemoteAccessState["download"];
+  unverified: boolean;
   cancelling: boolean;
-  cancel: () => void;
+  cancel?: () => void;
 }) {
   // Preparation and verification have no byte counts. Keep cancellation
   // available in both phases without displaying a made-up percentage.
-  const progress = download && Number.isSafeInteger(download.total) && download.total > 0 &&
+  const progress = !unverified && download && Number.isSafeInteger(download.total) && download.total > 0 &&
     Number.isSafeInteger(download.received) && download.received >= 0 && download.received <= download.total
     ? download : null;
   const detail = progress
     ? size(progress.received) + " / " + size(progress.total) + " · " +
       Math.floor(progress.received / progress.total * 100) + "%"
-    : "正在准备或校验文件…";
+    : unverified ? "正在重新检查下载状态…" : "正在准备或校验文件…";
   return <div className="remote-download">
     <div>
       <strong>{detail}</strong>
       <progress aria-label="连接器下载进度" aria-valuetext={detail} value={progress?.received} max={progress?.total}/>
-      <small>慢速网络下可能需要几分钟，最长等待 10 分钟。完成后请手动开启访问。</small>
+      <small>下载有进展时会延长等待，最长 60 分钟。可随时取消，完成后请手动开启访问。</small>
     </div>
-    <button className="secondary-action" type="button" onClick={cancel} disabled={cancelling}>
+    <button className="secondary-action" type="button" onClick={cancel} disabled={cancelling || !cancel}>
       <Square size={14} aria-hidden="true"/>{cancelling ? "正在取消…" : "取消下载"}
     </button>
   </div>;
@@ -125,6 +126,7 @@ function ShareDetails({status, busy, submit}: {
 function Manager() {
   const {identity, catalog} = useWorkspace();
   const remote = identity?.remote;
+  const [continuedDownload, setContinuedDownload] = useState<string>();
   const [setupMode, setSetupMode] = useState<"quick" | "localhost_run" | null>(null);
   const expanded = setupMode !== null;
   const sharing = remote?.activity === "active" || remote?.activity === "starting";
@@ -133,6 +135,11 @@ function Manager() {
   const title = useRef<HTMLHeadingElement>(null);
   const id = useId();
   const state = status?.state;
+  const installId = status?.install_id;
+  const downloading = state === "installing" || checkError?.action === "install" || checkError?.action === "cancel-install";
+  const checkWarning = sharing || status?.share_id || checkError?.action === "start"
+    ? "暂时无法确认入口状态，已开启的访问可能仍在继续。"
+    : downloading ? "暂时无法确认下载进度。" : "暂时无法确认远程访问状态。";
   const observed = useRef(remote?.activity);
   useEffect(() => {
     if (status?.share_id) setSetupMode(null);
@@ -165,6 +172,10 @@ function Manager() {
   async function submit(command: RemoteCommand) {
     const response = await run(command);
     if (response && command.action !== "status") {
+      if (command.action === "cancel-install" && response.state === "installing" &&
+          response.install_id !== command.install_id && validInstallId(response.install_id)) {
+        setContinuedDownload(response.install_id);
+      }
       if (command.action === "start" || command.action === "stop") setSetupMode(null);
       if (document.activeElement === document.body) title.current?.focus();
     }
@@ -187,16 +198,18 @@ function Manager() {
       </button>
     </div>
     <p>让其他设备通过独立入口临时对话、粘贴或导入文字、查看摘录和图谱。访客无法访问本机工作区的资料、账号、工具和配置。</p>
-    {unverified && <p className="remote-warning" role="alert">
-      暂时无法确认入口状态，已开启的访问可能仍在继续。{checkError}
-    </p>}
+    {checkError && <p className="remote-warning" role="alert">{checkWarning}{checkError.message}</p>}
     {error && <div className="inline-error" role="alert">{error}</div>}
     {status?.message && !unverified && <p className={state === "error" ? "remote-warning" : ""}
       role={state === "error" ? "alert" : "status"}>{status.message}</p>}
-    {status?.state === "installing" && <ConnectorProgress
-      download={unverified ? null : status.download} cancelling={pending === "cancel-install"}
-      cancel={() => void submit({action: "cancel-install"})}
-    />}
+    {status?.state === "installing" && <>
+      {!unverified && continuedDownload && continuedDownload === installId &&
+        <p role="status">上一轮下载已结束，当前下载仍在继续。</p>}
+      {/* A press begun on an older download must not activate the new cancel button. */}
+      <ConnectorProgress key={installId} download={status.download} unverified={unverified}
+        cancelling={pending === "cancel-install"}
+        cancel={validInstallId(installId) ? () => void submit({action: "cancel-install", install_id: installId}) : undefined} />
+    </>}
     {status?.share_id && !unverified && !expired && <>
       <div className="remote-until">
         <strong>已连接 {status.guests} / 5 位访客</strong>

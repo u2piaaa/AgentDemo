@@ -21,8 +21,10 @@ const active: RemoteAccessState = {
   url: "https://demo.example.org/guest/", expires_at: "2031-01-01T10:15:00Z",
   invite_expires_at: "2031-01-01T10:10:00Z",
 };
+const installId = "ab".repeat(16);
 const installing: RemoteAccessState = {
-  ...off, connector: "missing", state: "installing", download: {received: 1_500_000, total: 6_000_000},
+  ...off, connector: "missing", state: "installing", install_id: installId,
+  download: {received: 1_500_000, total: 6_000_000},
 };
 const code = "fixture-49XF";
 const workspace = {
@@ -85,7 +87,7 @@ it("does not download a connector or select the owner's default external service
   expect((screen.getByLabelText("访客模型") as HTMLSelectElement).value).toBe("local");
   expect((screen.getByLabelText("访问时长") as HTMLSelectElement).value).toBe("15");
   expect(api.mock.calls.every(([request]) => request.action === "status")).toBe(true);
-  api.mockResolvedValueOnce({...off, connector: "missing", state: "installing"});
+  api.mockResolvedValueOnce({...installing, download: null});
   await click("下载并校验 cloudflared");
   expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "install", confirmed: true});
   expect(screen.getByText(/正在下载/)).toBeTruthy();
@@ -118,6 +120,7 @@ it("shows preparation, live download size and progress, then cancels without sta
   await click("下载并校验 cloudflared");
   const progress = () => screen.getByRole("progressbar", {name: "连接器下载进度"});
   expect(progress().hasAttribute("value")).toBe(false);
+  expect(screen.getByText(/下载有进展.*最长 60 分钟.*随时取消.*手动开启/)).toBeTruthy();
   expect(button("取消下载").disabled).toBe(false);
   await tick(3100);
   expect(progress().getAttribute("value")).toBe("1500000");
@@ -125,11 +128,128 @@ it("shows preparation, live download size and progress, then cancels without sta
   expect(screen.getByText(/1.5 MB.*6 MB.*25%/)).toBeTruthy();
   api.mockResolvedValue({...off, connector: "missing", message: "下载已取消。"});
   await click("取消下载");
-  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install"});
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install", install_id: installId});
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.getByText("下载已取消。")).toBeTruthy();
   expect(button("下载并校验 cloudflared").disabled).toBe(false);
   expect(api.mock.calls.some(([command]) => command.action === "start")).toBe(false);
+});
+
+it("allows cancelling the same download after leaving settings for longer than ten minutes", async () => {
+  api.mockResolvedValue(installing);
+  const first = render(panel());
+  await tick(0);
+  first.unmount();
+  await tick(12 * 60 * 1000);
+  expect(api).toHaveBeenCalledTimes(1);
+  api.mockResolvedValue({...installing, download: {received: 4_500_000, total: 6_000_000}});
+  render(panel());
+  await tick(0);
+  expect(screen.getByText(/4.5 MB.*75%/)).toBeTruthy();
+  expect(document.body.textContent).not.toContain(installId);
+  api.mockResolvedValue(off);
+  await click("取消下载");
+  expect(api.mock.calls.map(([command]) => command)).toEqual([
+    {action: "status"}, {action: "status"}, {action: "cancel-install", install_id: installId},
+  ]);
+});
+
+it("keeps the newer download running when a stale cancellation supersedes an in-flight status check", async () => {
+  const next = {...installing, install_id: "cd".repeat(16), download: {received: 600_000, total: 6_000_000}};
+  api.mockResolvedValue(installing);
+  render(panel());
+  await tick(0);
+  let finish!: (value: RemoteAccessState) => void;
+  api.mockReturnValueOnce(new Promise(resolve => {finish = resolve;})).mockResolvedValue(next);
+  await tick(3100);
+  const stale = api.mock.calls.at(-1)!;
+  await click("取消下载");
+  expect(stale[1]?.aborted).toBe(true);
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install", install_id: installId});
+  await act(async () => finish(installing));
+  await tick(3100);
+  expect(screen.getByText("上一轮下载已结束，当前下载仍在继续。").getAttribute("role")).toBe("status");
+  expect(screen.getByText(/600 KB.*10%/)).toBeTruthy();
+  expect(screen.queryByText(/已取消/)).toBeNull();
+  expect(button("取消下载").disabled).toBe(false);
+  expect(api.mock.calls.filter(([command]) => command.action === "cancel-install")).toHaveLength(1);
+  api.mockResolvedValue({...off, message: "已取消下载。"});
+  await click("取消下载");
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install", install_id: next.install_id});
+  expect(screen.queryByText(/上一轮下载/)).toBeNull();
+  expect(screen.getByText("已取消下载。")).toBeTruthy();
+});
+
+it("does not redirect a press on the old cancel button to a replacement that arrived mid-click", async () => {
+  api.mockResolvedValue(installing);
+  render(panel());
+  await tick(0);
+  const old = button("取消下载");
+  fireEvent.mouseDown(old);
+  const next = {...installing, install_id: "cf".repeat(16)};
+  api.mockResolvedValue(next);
+  await tick(3100);
+  await act(async () => {fireEvent.mouseUp(old); fireEvent.click(old);});
+  expect(api.mock.calls.every(([command]) => command.action === "status")).toBe(true);
+  api.mockResolvedValue(off);
+  await click("取消下载");
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install", install_id: next.install_id});
+});
+
+it("keeps an unverified download distinct from a live share and cancels only its last confirmed id", async () => {
+  api.mockResolvedValue(installing);
+  render(panel());
+  await tick(0);
+  api.mockRejectedValueOnce(new TypeError("offline"));
+  await tick(3100);
+  expect(screen.getByRole("alert").textContent).toContain("暂时无法确认下载进度");
+  expect(screen.queryByText(/已开启的访问|正在准备或校验文件|25%/)).toBeNull();
+  expect(button("取消下载").disabled).toBe(false);
+  api.mockResolvedValue(off);
+  await click("取消下载");
+  expect(api.mock.calls.at(-1)?.[0]).toEqual({action: "cancel-install", install_id: installId});
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("distinguishes a missing initial status from a lost confirmation of an explicit start", async () => {
+  api.mockRejectedValueOnce(new TypeError("unreachable"));
+  render(panel());
+  await tick(0);
+  expect(screen.getByRole("alert").textContent).toContain("暂时无法确认远程访问状态");
+  expect(screen.queryByText(/已开启的访问|下载进度/)).toBeNull();
+  await tick(3100);
+  await click("设置远程访问");
+  consent();
+  api.mockRejectedValueOnce(new TypeError("lost start response"));
+  await click("开启远程访问");
+  expect(screen.getByRole("alert").textContent).toContain("已开启的访问可能仍在继续");
+  expect(api.mock.calls.filter(([command]) => command.action === "start")).toHaveLength(1);
+});
+
+it("recovers a lost install response without inferring that a tunnel was started", async () => {
+  api.mockResolvedValue({...off, connector: "missing"});
+  await openSettings();
+  api.mockRejectedValueOnce(new TypeError("lost install response"))
+    .mockRejectedValueOnce(new TypeError("offline")).mockResolvedValue(installing);
+  await click("下载并校验 cloudflared");
+  await tick(3100);
+  expect(screen.getByRole("alert").textContent).toContain("暂时无法确认下载进度");
+  expect(screen.queryByText(/已开启的访问/)).toBeNull();
+  expect(screen.queryByRole("button", {name: "取消下载"})).toBeNull();
+  await tick(3100);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(button("取消下载").disabled).toBe(false);
+  expect(api.mock.calls.filter(([command]) => command.action !== "status").map(([command]) => command))
+    .toEqual([{action: "install", confirmed: true}]);
+});
+
+it.each([null, undefined, "wrong"])("refuses to issue an unbound cancellation for %s", async install_id => {
+  api.mockResolvedValue({...installing, install_id});
+  render(panel());
+  await tick(0);
+  expect(button("取消下载").disabled).toBe(true);
+  await click("取消下载");
+  expect(api.mock.calls.every(([command]) => command.action === "status")).toBe(true);
 });
 
 it("follows cancellation in another window and does not repeat installation", async () => {

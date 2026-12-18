@@ -3,6 +3,7 @@ import { ArrowUp, BookOpen, Check, Clock3, Copy, FileText, LogOut, MessageSquare
 import { Brand, ExitNotice, Gate, SyncProgress } from "./Gate";
 import { Source, starter } from "./Source";
 import { disconnectLimit, locked, readState, type Progress } from "./recovery";
+import { needsReadback, uploadText, type UploadPhase } from "./upload";
 import { describe, sessionError, visit, VisitError, type Fact, type Snapshot, type Turn } from "./client";
 import "../base.css";
 import "./guest.css";
@@ -49,6 +50,9 @@ export function GuestApp() {
   const [checking, setChecking] = useState(true);
   const [progress, setProgress] = useState<Progress | null>(null);
   const transfer = useRef<AbortController | null>(null);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase | null>(null);
+  const upload = useRef<AbortController | null>(null);
+  const pendingText = useRef<{text: string; revision: number} | null>(null);
   const retryAfter = useRef(0);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState("");
@@ -78,6 +82,10 @@ export function GuestApp() {
   function clearSession(message: string) {
     epoch.current++;
     cancelTransfer();
+    upload.current?.abort();
+    upload.current = null;
+    pendingText.current = null;
+    setUploadPhase(null);
     retryAfter.current = 0;
     latest.current = -1;
     fullRevision.current = -1;
@@ -109,7 +117,7 @@ export function GuestApp() {
   }
 
   async function leave(target = viewer.current) {
-    if (busy && !transfer.current) return;
+    if (busy && !transfer.current && !upload.current) return;
     markExit(true);
     clearSession(unresolved);
     if (!target) return;
@@ -144,6 +152,11 @@ export function GuestApp() {
     // User actions refer to the rendered document, even if a newer poll is pending.
     setInfo({...result, sourceRevision: fullRevision.current});
     if (result.text !== undefined) setSaved(result.text);
+    const edit = pendingText.current;
+    if (edit && result.revision > edit.revision && result.text === edit.text) {
+      pendingText.current = null;
+      setError("");
+    }
     const pending = retryTurn.current;
     if (pending && result.turns.some(turn => turn.id === pending.id)) {
       setQuestion(value => value.trim() === pending.question ? "" : value);
@@ -180,6 +193,7 @@ export function GuestApp() {
         setNetwork("");
       }
       if (initial) setError("");
+      return result;
     } catch (err) {
       if (!current()) return;
       if (sessionError(err)) clearSession(err.status === 410 ? ended : err.message === locked ? locked :
@@ -215,6 +229,8 @@ export function GuestApp() {
       epoch.current++;
       transfer.current?.abort();
       transfer.current = null;
+      upload.current?.abort();
+      upload.current = null;
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", resume);
     };
@@ -303,6 +319,46 @@ export function GuestApp() {
     }
   }
 
+  async function submitSource(text: string, task: number) {
+    if (!info) return false;
+    const controller = new AbortController();
+    upload.current = controller;
+    setUploadPhase("starting");
+    const current = (result?: Snapshot) => task === epoch.current && withinSession(result);
+    try {
+      const result = await uploadText(text, {
+        controller, shown: info, current, phase: setUploadPhase,
+        confirmed(revision) {
+          // A proof may reveal a newer edit. Never accept an older readback,
+          // but keep asking for the full document from the rendered revision.
+          latest.current = Math.max(latest.current, revision);
+          lastConnection.current = Date.now();
+        },
+      });
+      if (!current(result) || result.revision < latest.current) return false;
+      applySnapshot(result);
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      if (!needsReadback(error)) throw error;
+      setUploadPhase("checking");
+      const result = await sync();
+      if (!current()) return false;
+      if (result && result.revision >= latest.current && result.revision > info.revision && result.text === text)
+        return true;
+      // A 204 can race the original write. A later poll may still confirm it.
+      pendingText.current = {text, revision: info.revision};
+      setError(error instanceof VisitError && error.status === 408 ? error.message :
+        "未确认资料已保存，请核对已应用的内容后再决定是否重试。");
+      return false;
+    } finally {
+      if (upload.current === controller) {
+        upload.current = null;
+        setUploadPhase(null);
+      }
+    }
+  }
+
   async function command(
     action: "join" | "text" | "ask" | "clear" | "stop",
     payload?: Record<string,string>,
@@ -310,10 +366,12 @@ export function GuestApp() {
     if (busy || !withinSession()) return false;
     const id = ++epoch.current;
     cancelTransfer();
+    pendingText.current = null;
     setBusy(true);
     setError("");
     setConflict("");
     try {
+      if (action === "text") return payload?.text !== undefined && await submitSource(payload.text, id);
       const result = await visit(action, payload, info?.viewer, info?.sourceRevision, info);
       if (id !== epoch.current || !withinSession(result) || result.revision < latest.current) return false;
       if (action === "join") markExit(false);
@@ -370,7 +428,7 @@ export function GuestApp() {
         <button disabled={busy} onClick={() => {
           if (window.confirm("清空这次访问中的全部临时资料和对话？此操作无法撤销。")) void command("clear");
         }}><Trash2 size={17}/>清空</button>
-        <button disabled={busy && !conflict} onClick={() => {
+        <button disabled={busy && !conflict && !uploadPhase} onClick={() => {
           if (window.confirm("退出后本页会立即隐藏内容。服务端确认退出后会清空临时资料和对话，再次进入需要新的安全码。")) void leave();
         }}><LogOut size={17}/>退出</button>
       </div>
@@ -381,6 +439,10 @@ export function GuestApp() {
     </nav>
     {(conflict || network || error) && <p className="guest-error guest-alert" role="alert">{conflict}{network || error}</p>}
     {progress && <div className="guest-sync-bar"><SyncProgress value={progress} /></div>}
+    {!progress && (uploadPhase === "sending" || uploadPhase === "checking") &&
+      <div className="guest-sync-bar"><div className="guest-sync" role="status">
+        {uploadPhase === "sending" ? "正在提交资料，请等待确认。" : "正在核对资料是否已保存。"}
+      </div></div>}
     <main>
       <Source key={generation} text={saved} drawMap={drawMap} busy={busy || working || !!network}
         setSource={text => command("text", {text})} ask={openQuestion} dismiss={() => openQuestion()} />

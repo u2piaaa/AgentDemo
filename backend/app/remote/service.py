@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import nullcontext, suppress
 from pathlib import Path
+import secrets
 import time
 from typing import Literal
 
@@ -72,6 +73,10 @@ class Install(Command):
         if value is not True:
             raise ValueError("请明确确认本次操作。")
         return value
+
+
+class CancelInstall(Command):
+    install_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
 class Current(Command):
@@ -197,12 +202,18 @@ class RemoteService:
         self._openssh: str | None = None
         self._ssh_checked = 0.0
         self.owner = None
+        self._install_id: str | None = None
         self._progress = None
 
     async def connector(self, *, refresh=False) -> str:
         # Do not rehash a large executable at every status poll. start() verifies again.
         if self._connector is None or refresh or time.monotonic() - self._checked > 30:
-            self._connector = await connector_status(self.home)
+            job, install_id = self._task, self._install_id
+            result = await connector_status(self.home)
+            # The download may have finished or been replaced during this disk check.
+            if job is not self._task or install_id != self._install_id:
+                return self._connector or result
+            self._connector = result
             self._checked = time.monotonic()
         return self._connector
 
@@ -218,8 +229,8 @@ class RemoteService:
         return self._openssh
 
     async def status(self, code=None, *, refresh=False):
-        connector = await self.connector(refresh=refresh)
         openssh = await self.openssh(refresh=refresh)
+        connector = await self.connector(refresh=refresh)
         visit = self.visit
         if visit:
             visit.prune()
@@ -231,6 +242,7 @@ class RemoteService:
             "connector": connector,
             "openssh": openssh,
             "message": self.message,
+            "install_id": self._install_id if self.state == "installing" else None,
             "download": self._progress if self.state == "installing" else None,
             "share_id": visit.share_id if visit else None,
             "mode": visit.mode if visit else None,
@@ -258,21 +270,35 @@ class RemoteService:
         if await self.connector(refresh=True) != "missing":
             raise HTTPException(409, "连接器状态已变化，请刷新核对，不会覆盖已有文件。")
         self._available()
+        self._install_id = secrets.token_hex(16)
         self._progress = None
         self.state, self.message = "installing", None
         self._task = asyncio.create_task(self._install())
         return await self.status()
 
-    async def cancel_install(self):
+    def _finish_install(self, state: str, message: str | None):
+        self.state, self.message = state, message
+        self._install_id = None
+        self._progress = None
+
+    async def cancel_install(self, install_id: str):
         job = self._task
-        if self.state == "installing" and job and not job.done():
-            job.cancel()
+        # The owner may have already cancelled and restarted from another window.
+        if self.state != "installing" or install_id != self._install_id or not job or job.done():
+            return await self.status()
+        job.cancel()
+        message = None
+        try:
             await asyncio.gather(job, return_exceptions=True)
-            ready = await self.connector(refresh=True) == "ready"
             if self._task is job:
-                self.state = "off"
-                self.message = "连接器已完成安装。" if ready else "已取消下载。"
-                self._progress = None
+                ready = await self.connector(refresh=True) == "ready"
+                message = "连接器已完成安装。" if ready else "已取消下载。"
+        finally:
+            if self._task is job:
+                # If the request itself was interrupted, the next poll must check the file.
+                if message is None:
+                    self._connector = None
+                self._finish_install("off", message)
         return await self.status()
 
     async def _install(self):
@@ -286,11 +312,11 @@ class RemoteService:
             await install_connector(self.home, progress=progress)
             if await self.connector(refresh=True) != "ready":
                 raise TunnelError("checksum")
-            self.state, self.message = "off", "连接器已安装并通过校验。请确认后手动开启访问。"
+            self._finish_install("off", "连接器已安装并通过校验。请确认后手动开启访问。")
         except TunnelError as exc:
-            self.state, self.message = "error", ISSUES.get(exc.code, ISSUES["network"])
+            self._finish_install("error", ISSUES.get(exc.code, ISSUES["network"]))
         except Exception:
-            self.state, self.message = "error", ISSUES["storage"]
+            self._finish_install("error", ISSUES["storage"])
 
     async def start(self, config: Start, owner=None):
         self._available()
@@ -430,6 +456,7 @@ class RemoteService:
             self.revoke()
             if self.state == "installing" and self._task and not self._task.done():
                 self._task.cancel()
+                self._finish_install("off", None)
 
     async def shutdown(self):
         self.begin_shutdown()

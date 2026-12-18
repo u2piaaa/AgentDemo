@@ -1,4 +1,5 @@
 import asyncio
+import re
 import socket
 from unittest.mock import AsyncMock
 
@@ -437,7 +438,9 @@ async def test_quick_provisioning_failure_closes_before_notifying_owner(
     await remote.shutdown()
 
 
-@pytest.mark.parametrize("outcome", ["installed", "cancel", "checksum", "rate_limit", "unexpected"])
+@pytest.mark.parametrize(
+    "outcome", ["installed", "cancel", "shutdown", "checksum", "rate_limit", "unexpected"]
+)
 async def test_installer_progress_and_no_automatic_start(remote, monkeypatch, outcome):
     started = asyncio.Event()
     go = asyncio.Event()
@@ -456,21 +459,141 @@ async def test_installer_progress_and_no_automatic_start(remote, monkeypatch, ou
     monkeypatch.setattr(service, "install_connector", install)
     info = await remote.install()
     assert info["state"] == "installing" and remote.visit is None
+    install_id = info["install_id"]
+    assert re.fullmatch("[a-f0-9]{32}", install_id)
     await asyncio.wait_for(started.wait(), 2)
-    assert (await remote.status())["download"] == {"received": 100, "total": 500}
+    active = await remote.status()
+    assert active["install_id"] == install_id
+    assert active["download"] == {"received": 100, "total": 500}
     with pytest.raises(HTTPException):
         await remote.install()
     if outcome == "cancel":
-        assert "取消" in (await remote.cancel_install())["message"]
+        assert "取消" in (await remote.cancel_install(install_id))["message"]
+    elif outcome == "shutdown":
+        await remote.shutdown()
     else:
         go.set()
-    result = await until(remote, "off" if outcome in ("installed", "cancel") else "error")
+    result = await until(
+        remote, "off" if outcome in ("installed", "cancel", "shutdown") else "error"
+    )
+    assert result.get("install_id") is None
     assert not result["download"] and not result["url"] and "never disclose" not in str(result)
     if outcome == "installed":
         assert result["connector"] == "ready"
-        assert (await remote.cancel_install())["connector"] == "ready"
+        assert (await remote.cancel_install(install_id))["connector"] == "ready"
         with pytest.raises(HTTPException):
             await remote.install()
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"install_id": None},
+        {"install_id": 1},
+        {"install_id": "A" * 32},
+        {"install_id": "g" * 32},
+        {"install_id": "0" * 31},
+        {"install_id": "0" * 33},
+        {"install_id": "f" * 32 + "\n"},
+        {"install_id": "f" * 32, "share_id": "a" * 32},
+    ],
+)
+def test_cancel_install_requires_only_a_well_formed_install_id(payload):
+    with pytest.raises(ValidationError):
+        service.CancelInstall.model_validate(payload)
+
+
+async def test_old_window_cannot_cancel_a_new_download(remote, monkeypatch):
+    starts = asyncio.Queue()
+
+    async def install(home, *, progress):
+        starts.put_nowait(progress)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service, "install_connector", install)
+    first = await remote.install()
+    old_progress = await asyncio.wait_for(starts.get(), 2)
+    old_id = (await remote.status())["install_id"]
+    assert old_id == first["install_id"]
+    assert (await remote.cancel_install(old_id))["state"] == "off"
+
+    second = await remote.install()
+    progress = await asyncio.wait_for(starts.get(), 2)
+    new_id = second["install_id"]
+    assert new_id != old_id
+    progress(200, 500)
+    old_progress(499, 500)
+    # Another window's delayed click must only observe the replacement download.
+    stale = await remote.cancel_install(old_id)
+    assert stale["state"] == "installing" and stale["install_id"] == new_id
+    assert stale["download"] == {"received": 200, "total": 500}
+    assert (await remote.status())["message"] is None
+    assert "取消" in (await remote.cancel_install(new_id))["message"]
+
+
+@pytest.mark.parametrize("already_cancelled", [False, True])
+async def test_slow_cancel_verification_cannot_undo_a_later_success(
+    remote, monkeypatch, already_cancelled
+):
+    paused, resume, complete = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def install(home, *, progress):
+        await complete.wait()
+
+    async def verify(home):
+        if not paused.is_set():
+            paused.set()
+            await resume.wait()
+            return "missing"
+        return "ready" if complete.is_set() else "missing"
+
+    monkeypatch.setattr(service, "install_connector", install)
+    first = await remote.install()
+    if already_cancelled:
+        await remote.cancel_install(first["install_id"])
+        second = await remote.install()
+        remote._checked -= 31  # A late window's status request also rechecks an expired cache.
+    monkeypatch.setattr(service, "connector_status", verify)
+    cancel = asyncio.create_task(remote.cancel_install(first["install_id"]))
+    try:
+        await asyncio.wait_for(paused.wait(), 2)
+        if not already_cancelled:
+            second = await remote.install()
+        assert second["install_id"] != first["install_id"]
+        complete.set()
+        installed = await until(remote, "off")
+        assert installed["connector"] == "ready"
+    finally:
+        resume.set()
+        await asyncio.gather(cancel, return_exceptions=True)
+    assert cancel.result()["connector"] == "ready"
+    assert await remote.status() == installed
+
+
+async def test_interrupted_cancel_cannot_leave_a_finished_install_visible(remote, monkeypatch):
+    checking = asyncio.Event()
+
+    async def install(home, *, progress):
+        await asyncio.Event().wait()
+
+    async def verify(home):
+        checking.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service, "install_connector", install)
+    first = await remote.install()
+    with monkeypatch.context() as checking_disk:
+        checking_disk.setattr(service, "connector_status", verify)
+        cancel = asyncio.create_task(remote.cancel_install(first["install_id"]))
+        await asyncio.wait_for(checking.wait(), 2)
+        cancel.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancel
+    service.connector_status.return_value = "ready"
+    status = await remote.status()
+    assert status["state"] == "off" and status.get("install_id") is None
+    assert status["download"] is None and status["connector"] == "ready"
 
 
 async def test_concurrent_installer_cannot_replace_listener_task(remote, monkeypatch, custom):

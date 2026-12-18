@@ -370,3 +370,314 @@ it.each([8999, 9000])("checks the session deadline when reading the body at %i m
   if (elapsed < 9000) await expect(pending).resolves.toEqual(session);
   else await expect(pending).rejects.toMatchObject({name: "TimeoutError"});
 });
+
+const uploadView = (): Snapshot => ({
+  ...historyView(record(1)), viewer: session.viewer, upload_encoding: "gzip", expires_at: session.expires_at,
+});
+const largeText = "海棠🌱项目正文与引文。\r\n".repeat(650);
+const lastBody = () => request.mock.calls.at(-1)?.[1]?.body;
+
+it("compresses just the frozen UTF-8 text JSON and preserves the original acknowledgement and revision headers", async () => {
+  const shown = uploadView();
+  const sent = {text: largeText};
+  request.mockResolvedValueOnce(Response.json({...version, viewer: session.viewer, revision: 6,
+    text_accepted: true, turns: [{serial: 1}]}));
+  const result = visit("text", sent, session.viewer, 5, shown);
+  sent.text = "编辑中的下一份资料";
+  shown.upload_encoding = undefined;
+  const saved = await result;
+  expect(saved.text === largeText).toBe(true);
+  expect(saved.upload_encoding).toBe("gzip");
+  expect(saved.turns).toEqual([record(1)]);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.calls[0][0]).toBe("/visit/text");
+  const headers = lastHeaders();
+  expect(headers.get("Content-Type")).toBe("application/json");
+  expect(headers.get("Content-Encoding")).toBe("gzip");
+  expect(headers.get("X-AgentDemo-Viewer")).toBe(session.viewer);
+  expect(headers.get("X-AgentDemo-Revision")).toBe("5");
+  expect(headers.get("X-AgentDemo-Known-Turns")).toBe("1");
+  expect(headers.get("X-AgentDemo-Compact")).toBe("1");
+  const packed = new Response(lastBody());
+  const json = JSON.stringify({text: largeText});
+  expect((await packed.clone().blob()).size).toBeLessThan(new Blob([json]).size * .9);
+  const decoded = await new Response(packed.body!.pipeThrough(new DecompressionStream("gzip"))).text();
+  expect(decoded === json).toBe(true);
+});
+
+it("retains negotiated compression across later snapshots only within the same viewer and without version rollback", async () => {
+  const current = uploadView();
+  request.mockResolvedValueOnce(Response.json(current));
+  let displayed = await visit("join", {code: "one-time"});
+  for (const action of ["ask", "stop", "clear", "state"] as const) {
+    const payload: Record<string, string> = action === "ask" ? {question: "文".repeat(1800)} : {};
+    request.mockResolvedValueOnce(Response.json({...current, upload_encoding: undefined, revision: displayed.revision + 1}));
+    displayed = await visit(action, payload, session.viewer, displayed.revision, displayed);
+    expect(lastHeaders().has("Content-Encoding")).toBe(false);
+    expect(displayed.upload_encoding).toBe("gzip");
+  }
+  for (const [action, identity, incoming] of [
+    ["state", session.viewer, {...version, viewer: session.viewer}],
+    ["join", undefined, {...version, revision: 11, viewer: "de".repeat(16)}],
+    ["state", undefined, {...version, revision: 11, viewer: session.viewer}],
+    ["state", session.viewer, {...version, revision: 11, viewer: session.viewer, upload_encoding: null}],
+  ] as const) {
+    request.mockResolvedValueOnce(Response.json({...incoming, text: "回退或变更"}));
+    const next = await visit(action, {}, identity, undefined, displayed);
+    expect(next.upload_encoding).not.toBe("gzip");
+  }
+});
+
+it("uses the size of the entire serialized UTF-8 JSON, with inclusive 4 KiB and 64 KiB bounds", async () => {
+  const fixed = JSON.stringify({text: ""}).length;
+  const upper = "\u0001".repeat(10920) + "abcde";
+  for (const [text, expected] of [
+    ["x".repeat(4095 - fixed), false], ["x".repeat(4096 - fixed), true],
+    ["园".repeat(1500), true], [upper, true], [upper + "!", false],
+  ] as const) {
+    request.mockResolvedValueOnce(Response.json(uploadView()));
+    await visit("text", {text}, session.viewer, 5, uploadView());
+    expect(lastHeaders().has("Content-Encoding")).toBe(expected);
+  }
+});
+
+it("sends plain JSON for legacy, unconfirmed and different viewers and for requests carrying any other fields", async () => {
+  const shown = uploadView();
+  for (const [identity, current, payload] of [
+    [undefined, shown, {text: largeText}], [session.viewer, undefined, {text: largeText}],
+    [session.viewer, {...shown, upload_encoding: undefined}, {text: largeText}],
+    [session.viewer, {...shown, expires_at: "2001-01-01T00:00:00Z"}, {text: largeText}],
+    [session.viewer, {...shown, viewer: "de".repeat(16)}, {text: largeText}],
+    ["legacy", {...shown, viewer: "legacy"}, {text: largeText}],
+    [session.viewer, shown, {text: largeText, code: "other"}],
+  ] as const) {
+    request.mockResolvedValueOnce(Response.json({...shown, viewer: identity}));
+    await visit("text", payload, identity, 5, current);
+    expect(lastHeaders().has("Content-Encoding")).toBe(false);
+    expect(lastBody() === JSON.stringify(payload)).toBe(true);
+  }
+});
+
+it("falls back before the only request on unsupported, failed or ineffective compression", async () => {
+  for (const implementation of [
+    undefined, class { constructor() {throw new Error("unavailable");} },
+    class extends TransformStream<Uint8Array, Uint8Array> {},
+  ]) {
+    vi.stubGlobal("CompressionStream", implementation);
+    request.mockResolvedValueOnce(Response.json(uploadView()));
+    await visit("text", {text: largeText}, session.viewer, 5, uploadView());
+    expect(lastHeaders().has("Content-Encoding")).toBe(false);
+    expect(lastBody() === JSON.stringify({text: largeText})).toBe(true);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it("never retries a dispatched compressed upload, including revocation, source conflicts and a non-JSON relay", async () => {
+  for (const status of [401, 410, 409, 415, 502]) {
+    request.mockResolvedValueOnce(status === 502 ? new Response("relay", {status})
+      : Response.json({detail: "本次更新已拒绝", code: "text_changed"}, {status}));
+    const result = visit("text", {text: largeText}, session.viewer, 5, uploadView());
+    await expect(result).rejects.toMatchObject({status: status === 502 ? 0 : status,
+      code: status === 409 ? "text_changed" : undefined});
+    expect(lastHeaders().get("Content-Encoding")).toBe("gzip");
+  }
+  request.mockRejectedValueOnce(new TypeError("lost response"));
+  await expect(visit("text", {text: largeText}, session.viewer, 5, uploadView())).rejects.toThrow("lost response");
+  expect(request).toHaveBeenCalledTimes(6);
+});
+
+it("does not start a late fetch if the original 36-second deadline elapses while preparing the upload", async () => {
+  const now = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(now);
+  vi.stubGlobal("CompressionStream", class {
+    constructor() {time.mockReturnValue(now + 36000); throw new Error("compression interrupted");}
+  });
+  request.mockResolvedValueOnce(Response.json(uploadView()));
+  await expect(visit("text", {text: largeText}, session.viewer, 5, uploadView()))
+    .rejects.toMatchObject({name: "TimeoutError"});
+  expect(request).not.toHaveBeenCalled();
+});
+
+function upload(signal: AbortSignal, text = largeText) {
+  return visit("text", {text}, session.viewer, 5, uploadView(), undefined, signal);
+}
+
+it("distinguishes a bodyless text 408 from a relay page or a normal JSON error", async () => {
+  const {signal} = new AbortController();
+  for (const response of [new Response(null, {status: 408}), new Response("", {status: 408}),
+    new Response("", {status: 408, headers: json})]) {
+    request.mockResolvedValueOnce(response);
+    await expect(upload(signal, "短资料")).rejects.toMatchObject({
+      status: 408, message: "上传超时，请核对保存状态，必要时缩短资料再试。",
+    });
+  }
+  request.mockResolvedValueOnce(new Response(null, {status: 408}))
+    .mockResolvedValueOnce(Response.json({detail: "指定的提示"}, {status: 408}))
+    .mockResolvedValueOnce(new Response("<html>gateway timeout</html>", {status: 408}))
+    .mockResolvedValueOnce(new Response(null, {status: 408}));
+  await expect(visit("text", {text: "旧版"}, session.viewer)).rejects.toMatchObject({status: 408});
+  await expect(upload(signal)).rejects.toMatchObject({status: 408, message: "指定的提示"});
+  await expect(upload(signal)).rejects.toMatchObject({status: 0, message: expect.stringContaining("中断")});
+  await expect(visit("ask", {}, session.viewer)).rejects.toMatchObject({status: 0});
+  expect(request).toHaveBeenCalledTimes(7);
+});
+
+it("never dispatches the upload after cancellation before or during compression", async () => {
+  const before = new AbortController();
+  before.abort();
+  await expect(upload(before.signal, "简短文本")).rejects.toMatchObject({name: "AbortError"});
+  const preparing = new AbortController();
+  const reason = new VisitError(401, "访客身份已撤销。");
+  vi.stubGlobal("CompressionStream", class {
+    constructor() { preparing.abort(reason); throw new Error("stopped"); }
+  });
+  await expect(upload(preparing.signal)).rejects.toBe(reason);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("abandons a pending compressor immediately and ignores its eventual output after cancellation", async () => {
+  const controller = new AbortController();
+  let finish!: (blob: Blob) => void;
+  const pending = new Promise<Blob>(resolve => {finish = resolve;});
+  const prepare = vi.spyOn(Response.prototype, "blob").mockReturnValueOnce(pending);
+  const result = upload(controller.signal);
+  expect(prepare).toHaveBeenCalledTimes(1);
+  controller.abort();
+  await expect(result).rejects.toMatchObject({name: "AbortError"});
+  finish(new Blob(["late"]));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("aborts pending upload transport and stalled acknowledgements without replaying any text", async () => {
+  const sending = new AbortController();
+  request.mockReturnValueOnce(new Promise(() => {}));
+  const first = upload(sending.signal);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  expect(lastHeaders().get("Content-Encoding")).toBe("gzip");
+  sending.abort();
+  await expect(first).rejects.toMatchObject({name: "AbortError"});
+  expect(request.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  const receiving = new AbortController();
+  const cancelled = vi.fn();
+  const body = new ReadableStream({start(c) {c.enqueue(new Uint8Array([123]));}, cancel: cancelled});
+  request.mockResolvedValueOnce(new Response(body, {headers: json}));
+  const second = upload(receiving.signal, "短资料");
+  await vi.waitFor(() => expect(body.locked).toBe(true));
+  const reason = new VisitError(410, "已关闭分享。");
+  receiving.abort(reason);
+  await expect(second).rejects.toBe(reason);
+  expect(cancelled).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("uses the snapshot limit even for short plain uploads and ignores upload cancellation on other actions", async () => {
+  const control = new AbortController();
+  request.mockResolvedValueOnce(Response.json({...uploadView(), text: "规范结果", turns: Array.from(
+    {length: 12}, (_, i) => ({...record(i + 1), answer: "引文".repeat(8000)}))}))
+    .mockResolvedValueOnce(Response.json(uploadView(), {headers: {"content-length": "2097153"}}))
+    .mockResolvedValueOnce(Response.json(uploadView()));
+  const accepted = await upload(control.signal, "短资料");
+  expect(accepted.turns).toHaveLength(12);
+  expect(accepted.text).toEqual("规范结果");
+  await expect(upload(control.signal, "下一份资料")).rejects.toMatchObject({status: 0});
+  control.abort();
+  await expect(visit("state", {}, session.viewer, 4, uploadView(), undefined, control.signal)).resolves.toEqual(uploadView());
+});
+
+const lockBusy = "另一页正在进入或退出，请稍后再试。";
+function lockPage(browser: object) {
+  vi.stubGlobal("location", {protocol: "https:"});
+  vi.stubGlobal("isSecureContext", true);
+  vi.stubGlobal("navigator", browser);
+}
+
+function lockManager() {
+  const held = new Set<string>();
+  const acquire = vi.fn(async (name: string, options: LockOptions, callback: (lock: object | null) => unknown) => {
+    if (!options.ifAvailable) throw new Error("The visitor must not queue a code");
+    if (held.has(name)) return callback(null);
+    held.add(name);
+    try {return await callback({name});} finally {held.delete(name);}
+  });
+  lockPage({locks: {request: acquire}});
+  return acquire;
+}
+
+it("rejects competing cookie mutations instead of queuing a code while leave headers are delayed", async () => {
+  const acquire = lockManager();
+  let finish!: (response: Response) => void;
+  request.mockReturnValueOnce(new Promise(resolve => {finish = resolve;}))
+    .mockResolvedValueOnce(Response.json(session))
+    .mockResolvedValueOnce(Response.json(uploadView()))
+    .mockResolvedValueOnce(Response.json(uploadView()));
+  const leaving = visit("leave", {}, session.viewer);
+  try {
+    await expect(visit("join", {code: "discard-this-code"})).rejects.toMatchObject({message: lockBusy});
+    await expect(visit("leave", {}, session.viewer)).rejects.toMatchObject({message: lockBusy});
+    expect(request).toHaveBeenCalledTimes(1);
+    await expect(checkSession(session.viewer, new AbortController().signal)).resolves.toEqual(session);
+    await expect(visit("state")).resolves.toEqual(uploadView());
+    expect(acquire).toHaveBeenCalledTimes(3);
+  } finally {
+    finish(new Response(null, {status: 204}));
+    await leaving;
+  }
+  expect(request.mock.calls.map(([path]) => path)).toEqual(["/visit/leave", "/visit/state", "/visit/state"]);
+  await visit("join", {code: "explicit-new-code"});
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(lastBody()).toBe(JSON.stringify({code: "explicit-new-code"}));
+  for (const [name, options] of acquire.mock.calls) {
+    expect(name).toBe("agentdemo-visitor-session");
+    expect(options).toMatchObject({ifAvailable: true, mode: "exclusive"});
+  }
+});
+
+it("holds the same lock while reading join JSON, then allows an explicit leave", async () => {
+  const acquire = lockManager();
+  let release!: (data: Snapshot) => void;
+  const response = Response.json(uploadView());
+  const reading = vi.spyOn(response, "json").mockReturnValueOnce(new Promise(resolve => {release = resolve;}));
+  request.mockResolvedValueOnce(response).mockResolvedValueOnce(new Response(null, {status: 204}));
+  const joining = visit("join", {code: "one-time-code"});
+  try {
+    await vi.waitFor(() => expect(reading).toHaveBeenCalledTimes(1));
+    await expect(visit("leave", {}, session.viewer)).rejects.toMatchObject({message: lockBusy});
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    release(uploadView());
+    await joining;
+  }
+  await expect(visit("leave", {}, session.viewer)).resolves.toBeUndefined();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(3);
+});
+
+it("does not replay a dispatched join or leave when its callback rejects or the session is revoked", async () => {
+  const acquire = lockManager();
+  const lost = new DOMException("request denied", "SecurityError");
+  request.mockRejectedValueOnce(lost).mockRejectedValueOnce(new TypeError("lost leave"))
+    .mockResolvedValueOnce(Response.json({detail: "访客已变化"}, {status: 401}))
+    .mockResolvedValueOnce(Response.json({detail: "访问已结束"}, {status: 410}));
+  await expect(visit("join", {code: "one-use"})).rejects.toBe(lost);
+  await expect(visit("leave", {}, session.viewer)).rejects.toThrow("lost leave");
+  await expect(visit("join", {code: "new-code"})).rejects.toMatchObject({status: 401});
+  await expect(visit("leave", {}, session.viewer)).rejects.toMatchObject({status: 410});
+  expect(acquire).toHaveBeenCalledTimes(4);
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["/visit/join", "/visit/leave", "/visit/join", "/visit/leave"]);
+});
+
+it("preserves one server-verified request per action when Web Locks is absent or blocked before acquisition", async () => {
+  for (const browser of [
+    {},
+    {get locks() {throw new DOMException("storage disabled", "SecurityError");}},
+    {locks: {request: async () => {throw new DOMException("policy", "NotAllowedError");}}},
+  ]) {
+    lockPage(browser);
+    request.mockResolvedValueOnce(Response.json(uploadView())).mockResolvedValueOnce(new Response(null, {status: 204}));
+    await expect(visit("join", {code: "one-code"})).resolves.toEqual(uploadView());
+    await expect(visit("leave", {}, session.viewer)).resolves.toBeUndefined();
+    expect(lastHeaders().get("X-AgentDemo-Viewer")).toBe(session.viewer);
+  }
+  expect(request).toHaveBeenCalledTimes(6);
+});

@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from hashlib import sha256
-from http.client import IncompleteRead
+from http.client import HTTPResponse, IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
@@ -61,6 +61,98 @@ def test_linked_worktrees_share_only_the_cleanup_root(paths, tmp_path, monkeypat
     assert paths.cache_dir("installer", root=worktrees[0]) == a / "installer"
 
 
+def test_cache_cli_points_to_one_folder_without_creating_it(paths, tmp_path, monkeypatch, capsys):
+    primary = tmp_path.resolve() / "主工作树"
+    linked = tmp_path.resolve() / "分支目录"
+    linked.mkdir()
+    (linked / ".git").touch()
+    git = primary / ".git"
+    monkeypatch.setattr(
+        paths.subprocess, "check_output", Mock(return_value=f"{git}\n{git / 'worktrees' / 'dev'}\n")
+    )
+    root = primary / ".local" / "cleanup"
+    for project in (primary, linked):
+        paths.main([], root=project)
+        assert capsys.readouterr().out.strip() == str(paths.cache_dir(root=project))
+        paths.main(["--root"], root=project)
+        assert capsys.readouterr().out.strip() == str(root)
+        paths.main(["--summary"], root=project)
+        assert capsys.readouterr().out.splitlines() == [
+            str(root),
+            "files=0 bytes=0 links=0 skipped=0",
+        ]
+    assert not (primary / ".local").exists()
+    assert not (linked / ".local").exists()
+
+
+def test_cache_summary_keeps_data_private_and_untouched(paths, tmp_path, capsys):
+    root = paths.cache_dir(root=tmp_path).parent
+    (root / "main" / "browser").mkdir(parents=True)
+    (root / "wt-123").mkdir()
+    fixture = root / "main" / "browser" / "private-name"
+    fixture.write_bytes(b"hello")
+    (root / "wt-123" / "old").write_bytes(b"123")
+    (root.parent / "kept").write_bytes(b"outside")
+    paths.main(["--summary"], root=tmp_path)
+    assert capsys.readouterr().out.splitlines() == [str(root), "files=2 bytes=8 links=0 skipped=0"]
+    assert fixture.read_bytes() == b"hello"
+    assert (root.parent / "kept").read_bytes() == b"outside"
+
+
+def test_cache_summary_skips_unreadable_folders(paths, tmp_path, monkeypatch, capsys):
+    root = paths.cache_dir(root=tmp_path).parent
+    blocked = root / "busy"
+    blocked.mkdir(parents=True)
+    (root / "file").write_bytes(b"ok")
+    original = paths.os.scandir
+
+    def scan(path):
+        if path == blocked:
+            raise PermissionError
+        return original(path)
+
+    monkeypatch.setattr(paths.os, "scandir", scan)
+    paths.main(["--summary"], root=tmp_path)
+    assert capsys.readouterr().out.splitlines()[-1] == "files=1 bytes=2 links=0 skipped=1"
+
+
+def test_reparse_flag_alone_stops_cleanup_without_symlink_privileges(paths, tmp_path, monkeypatch):
+    area = paths.cache_dir(root=tmp_path).parent
+    area.mkdir(parents=True)
+    kept = area / "untouched"
+    kept.write_bytes(b"outside")
+    original = Path.lstat
+
+    def redirected(path):
+        info = original(path)
+        if path == area:
+            # Junctions may still advertise an ordinary directory mode on Windows.
+            return Mock(
+                st_mode=info.st_mode, st_file_attributes=paths.stat.FILE_ATTRIBUTE_REPARSE_POINT
+            )
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", redirected)
+        with pytest.raises(RuntimeError, match="without links"):
+            paths.main(["--summary"], root=tmp_path)
+        assert paths._summary(area) == "files=0 bytes=0 links=1 skipped=0"
+    assert kept.read_bytes() == b"outside"
+
+
+def test_cache_summary_does_not_follow_links(paths, tmp_path, capsys):
+    root = paths.cache_dir(root=tmp_path).parent
+    root.mkdir(parents=True)
+    (root.parent / "private").write_bytes(b"private")
+    try:
+        (root / "linked").symlink_to(root.parent, target_is_directory=True)
+        (root / "file").symlink_to(root.parent / "private")
+    except OSError:
+        pytest.skip("No symlink privileges")
+    paths.main(["--summary"], root=tmp_path)
+    assert capsys.readouterr().out.splitlines()[-1] == "files=0 bytes=0 links=2 skipped=0"
+
+
 def test_no_crossing_into_submodules_or_unavailable_repositories(paths, tmp_path, monkeypatch):
     root = tmp_path.resolve()
     (root / ".git").touch()
@@ -94,7 +186,9 @@ def test_dont_follow_cache_links(paths, tmp_path):
     assert not list(target.iterdir())
 
 
-@pytest.mark.parametrize("untracked", ["backend/app/services/lookup.py", "backend/migrations/versions/new.py"])
+@pytest.mark.parametrize(
+    "untracked", ["backend/app/services/lookup.py", "backend/migrations/versions/new.py"]
+)
 def test_packaging_rejects_untracked_backend_modules_without_scooping_up_private_files(
     paths, tmp_path, monkeypatch, untracked
 ):
@@ -106,7 +200,12 @@ def test_packaging_rejects_untracked_backend_modules_without_scooping_up_private
     monkeypatch.setattr(package, "ROOT", tmp_path)
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     (tmp_path / ".gitignore").write_text("developer_only.py\n")
-    for name in (untracked, "backend/app/developer_only.py", "backend/app/private.env", "plugins/local/tool.py"):
+    for name in (
+        untracked,
+        "backend/app/developer_only.py",
+        "backend/app/private.env",
+        "plugins/local/tool.py",
+    ):
         file = tmp_path / name
         file.parent.mkdir(exist_ok=True, parents=True)
         file.write_text("# fixture")
@@ -153,7 +252,9 @@ def test_standalone_installer_check_can_start_with_an_empty_cache(paths, tmp_pat
         assert case.parent == paths.cache_dir("installer", root=tmp_path)
         (case / "scratch").touch()
 
-    monkeypatch.setattr(verify_release, "cache_dir", lambda name: paths.cache_dir(name, root=tmp_path))
+    monkeypatch.setattr(
+        verify_release, "cache_dir", lambda name: paths.cache_dir(name, root=tmp_path)
+    )
     monkeypatch.setattr(verify_release, "test_install", check)
     monkeypatch.setattr(sys, "argv", ["verify_release.py", "--setup", str(setup)])
     verify_release.main()
@@ -179,9 +280,45 @@ def test_interrupted_download_never_publishes_a_partial_asset(build, tmp_path, m
     assert list(tmp_path.iterdir()) == [path]
 
 
-def test_bad_hash_is_never_published_or_reused(build, tmp_path, monkeypatch):
+def _download(body, length):
+    # Exercise HTTPResponse's real bounded reads, including silent EOF, without a socket.
+    sock = Mock()
+    header = f"HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n".encode()
+    sock.makefile.return_value = io.BytesIO(header + body)
+    response = HTTPResponse(sock)
+    response.begin()
+    return response
+
+
+def test_short_http_body_retries_even_when_copy_returns_normally(build, tmp_path, monkeypatch):
     path = tmp_path / "asset"
-    monkeypatch.setattr(build, "urlopen", Mock(return_value=io.BytesIO(b"bad")))
+    opened = Mock(side_effect=[_download(b"wh", 5), _download(b"whole", 5)])
+    retry = Mock()
+    monkeypatch.setattr(build, "urlopen", opened)
+    monkeypatch.setattr(build, "sleep", retry)
+    assert build.fetch(path, "fixture", sha256(b"whole").hexdigest()).read_bytes() == b"whole"
+    assert opened.call_count == 2 and list(tmp_path.iterdir()) == [path]
+    retry.assert_called_once_with(1)
+
+
+def test_repeated_short_http_body_never_publishes_or_leaves_files(build, tmp_path, monkeypatch):
+    opened = Mock(side_effect=[_download(part, 5) for part in (b"who", b"", b"w")])
+    delays = []
+    monkeypatch.setattr(build, "urlopen", opened)
+    monkeypatch.setattr(build, "sleep", delays.append)
+    with pytest.raises(IncompleteRead) as caught:
+        build.fetch(tmp_path / "asset", "fixture", sha256(b"whole").hexdigest())
+    assert caught.value.expected == 4
+    assert opened.call_count == 3 and delays == [1, 2]
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_bad_hash_is_never_published_or_reused(build, tmp_path, monkeypatch, declared):
+    path = tmp_path / "asset"
+    opened = Mock(return_value=_download(b"bad", 3) if declared else io.BytesIO(b"bad"))
+    monkeypatch.setattr(build, "urlopen", opened)
+    monkeypatch.setattr(build, "sleep", Mock(side_effect=AssertionError))
     with pytest.raises(ValueError, match="SHA-256"):
         build.fetch(path, "fixture", "mismatch")
     assert not list(tmp_path.iterdir())
@@ -189,6 +326,7 @@ def test_bad_hash_is_never_published_or_reused(build, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="SHA-256"):
         build.fetch(path, "fixture", "mismatch")
     assert path.read_bytes() == b"corrupt"
+    opened.assert_called_once_with("fixture", timeout=600)
 
 
 @pytest.mark.parametrize("code,attempts", [(503, 3), (404, 1)])

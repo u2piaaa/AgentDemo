@@ -21,7 +21,7 @@
 
 # Disposable Files
 
-- Keep disposable project downloads, intermediate Windows runtimes, temporary checks and development caches under the primary checkout's ignored `.local/cleanup/`. Run `python -B desktop/cache_paths.py` from the project root to find this worktree's directory. Use process-scoped cache and temporary-directory settings for ad hoc checks.
+- Keep disposable project downloads, intermediate Windows runtimes, temporary checks and development caches under the primary checkout's ignored `.local/cleanup/`. Run `python -B desktop/cache_paths.py` from the project root to find this worktree's directory. Use `--root` for the shared folder or `--summary` for read-only counts across worktrees. Use process-scoped cache and temporary-directory settings for ad hoc checks.
 - On Windows, pass `-o "cache_dir=$testCache"` directly to pytest. A path in `PYTEST_ADDOPTS` must preserve spaces and path separators. See the [PowerShell example](docs/desktop/cache.md#windows-临时测试).
 - At handoff, put verified disposable leftovers from this project under that single cleanup root. Preserve their worktree and relative paths when moving existing files. Do not delete a user's accumulated caches or schedule a cleanup. Leave manual deletion to the user. Keep a local inventory outside the cleanup folder, listing any checks still using it. Never move active files, tracked files, unverified contents, or links to other locations.
 - Keep real profiles, personal data, credentials, backups, installed models, working environments, retained evidence and release packages outside this folder. Do not move shared toolchains or system-wide caches. Do not clear caches during builds or tests. See [cache maintenance](docs/desktop/cache.md).

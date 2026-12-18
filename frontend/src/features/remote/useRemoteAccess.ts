@@ -22,7 +22,7 @@ export function useRemoteAccess(watch: boolean, report?: (state: RemoteActivity)
   const [status, setStatus] = useState<RemoteAccessState | null>(null);
   const [pending, setPending] = useState<Pending["action"] | null>(null);
   const [error, setError] = useState("");
-  const [checkError, setCheckError] = useState("");
+  const [checkError, setCheckError] = useState<{action: RemoteCommand["action"]; message: string} | null>(null);
   const [now, setNow] = useState(Date.now);
   const request = useRef<Pending | null>(null);
 
@@ -50,7 +50,7 @@ export function useRemoteAccess(watch: boolean, report?: (state: RemoteActivity)
       const received = Date.now();
       setStatus(before => mergeInvite(before, next, received));
       setNow(received);
-      setCheckError("");
+      setCheckError(null);
       return next;
     } catch (reason) {
       if (controller.signal.aborted || session.aborted) return;
@@ -58,8 +58,11 @@ export function useRemoteAccess(watch: boolean, report?: (state: RemoteActivity)
       // validation rejection leaves the current settings available to edit.
       const rejected = reason instanceof ApiError && [400, 422].includes(reason.status);
       if (action === "status" || !rejected) {
-        setCheckError(action === "status" && reason instanceof ApiError
-          ? reason.message : "请检查本机服务并刷新。");
+        // Repeated failed polls must not turn an unconfirmed install into a sharing warning.
+        setCheckError(before => ({
+          action: action === "status" && before ? before.action : action,
+          message: action === "status" && reason instanceof ApiError ? reason.message : "请检查本机服务并刷新。",
+        }));
       }
       if (action !== "status" && reason instanceof ApiError) setError(reason.message);
     } finally {
@@ -82,7 +85,7 @@ export function useRemoteAccess(watch: boolean, report?: (state: RemoteActivity)
       setStatus(null);
       setPending(null);
       setError("");
-      setCheckError("");
+      setCheckError(null);
     }
     session.addEventListener("abort", reset);
     document.addEventListener("visibilitychange", refresh);

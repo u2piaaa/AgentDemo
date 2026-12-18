@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import time
 from typing import Literal
+import zlib
 
 from fastapi import HTTPException
 from starlette.requests import ClientDisconnect, Request
@@ -118,34 +119,67 @@ def current_visitor(request: Request, visit: Visit) -> Visitor | None:
     return None
 
 
+def _current_tab(request: Request, visit: Visit) -> bool:
+    guest = current_visitor(request, visit)
+    return guest is not None and request.headers.getlist("x-agentdemo-viewer") == [guest.viewer]
+
+
 def body_timeout(request: Request, visit: Visit, action: str) -> int:
     # A slow upload may take longer than an ordinary command. Only a current visitor
     # in their own tab can occupy a connection for longer. Recheck after reading.
-    if action == "text":
-        guest = current_visitor(request, visit)
-        if guest and request.headers.getlist("x-agentdemo-viewer") == [guest.viewer]:
-            return 30
-    return 8
+    return 30 if action == "text" and _current_tab(request, visit) else 8
 
 
-async def body(request: Request, action: str, *, seconds: int) -> dict:
+def _unpack_upload(data: bytearray) -> bytes:
+    # A single bounded inflate verifies the gzip trailer without following extra members.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        raw = decoder.decompress(data, MAX_REQUEST + 1)
+    except zlib.error:
+        raise bad() from None
+    if len(raw) > MAX_REQUEST:
+        raise HTTPException(413, "请求过大，请缩短内容。")
+    if not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:
+        raise bad()
+    return raw
+
+
+async def body(request: Request, visit: Visit, action: str) -> dict:
     if request.headers.getlist("content-type") != ["application/json"]:
         raise bad()
-    if request.headers.get("content-encoding") is not None:
-        raise bad()
+    encodings = request.headers.getlist("content-encoding")
+    if encodings:
+        if action != "text" or len(encodings) != 1 or encodings[0].lower() != "gzip":
+            raise bad()
+        if not _current_tab(request, visit):
+            raise HTTPException(401, "访客身份已变化，请重新打开页面。")
     size = request.headers.getlist("content-length")
     if size and (
         len(size) != 1 or not re.fullmatch(r"[0-9]{1,6}", size[0]) or int(size[0]) > MAX_REQUEST
     ):
         raise HTTPException(413, "请求过大，请缩短内容。")
     parts = bytearray()
-    async with asyncio.timeout(seconds):
-        async for part in request.stream():
-            if len(parts) + len(part) > MAX_REQUEST:
-                raise HTTPException(413, "请求过大，请缩短内容。")
-            parts.extend(part)
     try:
-        obj = json.loads(parts.decode("utf8"))
+        async with asyncio.timeout(body_timeout(request, visit, action)):
+            async for part in request.stream():
+                if len(parts) + len(part) > MAX_REQUEST:
+                    raise HTTPException(413, "请求过大，请缩短内容。")
+                parts.extend(part)
+    except TimeoutError:
+        if action == "text":
+            visit.prune()
+            if _current_tab(request, visit):
+                raise HTTPException(408, "上传超时，请核对保存状态，必要时缩短资料再试。") from None
+        raise
+    if encodings:
+        visit.prune()
+        if not _current_tab(request, visit):
+            raise HTTPException(401, "访客身份已变化，请重新打开页面。")
+        raw = _unpack_upload(parts)
+    else:
+        raw = parts
+    try:
+        obj = json.loads(raw.decode("utf8"))
         if not isinstance(obj, dict) or obj.keys() != SHAPES[action]:
             raise bad()
         for val in obj.values():
@@ -199,6 +233,7 @@ def snapshot(
         data[text_status] = True
     elif with_text:
         data["text"] = guest.text
+        data["upload_encoding"] = "gzip"
     return JSONResponse(data)
 
 
@@ -271,7 +306,7 @@ class VisitorGateway:
         checks = headers.getlist("x-agentdemo-check")
         if checks and (action != "state" or checks != ["1"]):
             raise bad()
-        values = await body(request, action, seconds=body_timeout(request, visit, action))
+        values = await body(request, visit, action)
         visit.prune()
         if not visit.active:
             raise HTTPException(410, "本次访问已结束。")
