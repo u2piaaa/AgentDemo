@@ -46,6 +46,11 @@
 - Test remote changes with `backend/scripts/check_remote.py` and the [isolated installer](docs/desktop/architecture.md#验证与恢复). Exercise the visitor and owner separately, including stale tabs, rotation, expiry, locking and shutdown. Use synthetic data and loopback relays for routine tests. Obtain explicit approval for any live Internet tunnel and close it after testing.
 - For repository moves, check `python -B scripts/check_docs.py`, the example configuration and compatibility entry points. A clean source checkout should not need personal service credentials.
 
+# Account Server Checks
+
+- Keep the [account server](deploy/server/README.md) independent of the desktop and temporary visitor services. Use a fresh test database and synthetic accounts. Never point a deployment or acceptance script at a personal profile.
+- For server changes exercise `backend/scripts/check_server.py` with the built frontend and a disposable PostgreSQL cluster. Include sign-in, writes, cross-account isolation, restart and revocation. Check the Linux `server` job on each branch for the real Compose rebuild and backup restore. See [server verification](docs/development/server-verification.md).
+
 # Architecture Notes
 
 - AgentDemo is a local-first personal AI agent app, not just a chat UI. It combines FastAPI, React/Vite, PostgreSQL/pgvector, conversation persistence, RAG, tool execution, MCP integration, task tracking, and memory summaries.

@@ -20,6 +20,7 @@ from app.models.task import Task
 from app.models.tool import ToolCall
 from app.schemas import ToolRunResponse
 from app.services.plugin_registry import TOOL_PROVIDER_MCP_SERVER, RegisteredTool
+from app.services.web_search import get_search_provider
 from app.services.tool_schema import validate_tool_schema
 from app.services.task_lease import block_replay, current_task_lease, lock_task_lease, TaskLeaseLost
 
@@ -51,15 +52,22 @@ class ToolExecutor:
     ) -> ToolRunResponse:
         trace_id = uuid4().hex
         started = perf_counter()
-        if not tool.manifest.enabled:
+        if not tool.manifest.enabled or (
+            self.settings.is_server
+            and (not tool.is_server_search() or get_search_provider(self.settings).problem)
+        ):
             response = self._response(tool, "failed", started, trace_id, error="Tool is disabled")
             await self._record_audit(
                 session, tool, arguments, response, user_id, conversation_id, task_id
             )
             return response
         if not confirmed and (
-            require_confirmation or tool.manifest.requires_confirmation
-            or (tool.manifest.name == "web_search" and self.settings.web_search_require_confirmation)
+            self.settings.is_server
+            or require_confirmation
+            or tool.manifest.requires_confirmation
+            or (
+                tool.manifest.name == "web_search" and self.settings.web_search_require_confirmation
+            )
         ):
             response = self._response(
                 tool,

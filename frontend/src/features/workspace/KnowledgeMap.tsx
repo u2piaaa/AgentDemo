@@ -43,7 +43,7 @@ function MapActions({ space }: { space: string }) {
 export function KnowledgeMap({ embedded = false, space = "", entry }: {
   embedded?: boolean; space?: string; entry?: BodyEntry;
 }) {
-  const { revision, spaces, navigate, refresh, catalog } = useWorkspace();
+  const { revision, spaces, navigate, refresh, catalog, server } = useWorkspace();
   const [view, setView] = useState<"graph" | "cloud">(entry?.view ?? (embedded ? "cloud" : "graph"));
   const [bodyEntry, setBodyEntry] = useState(entry);
   const [q, search] = useState("");
@@ -363,7 +363,7 @@ export function KnowledgeMap({ embedded = false, space = "", entry }: {
               </Empty>
             ))}
           {!trying && !embedded && catalog && !catalog.local_encoder && (
-            <p className="muted">本机语义模型不可用，仍可根据来源、标签和项目关系浏览。</p>
+            <p className="muted">{server ? "服务器" : "本机"}语义模型不可用，仍可根据来源、标签和项目关系浏览。</p>
           )}
         </>
       )}

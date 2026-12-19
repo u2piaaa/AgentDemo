@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · 2.3.0 的服务器入口
+
+在独立进程和临时数据库测试服务器登录前后行为、隔离、迁移及恢复。真实 Chrome 通过 HTTP 与本机 Caddy HTTPS 验证。已有访客路径单独回归两浏览器、窄屏、旧页面和撤销。容器运行独立列入 Linux 检查。见[复现步骤及限制](../development/server-verification.md)。
+
 ## 2026-12-20 · Windows 2.2.5
 
 在真实安装版写入虚构年鉴，核对「历史与期间任职」只包含两条适用的任职关系。打开高亮原文，检查时期限定和箭头方向。另用真实浏览器验证反向查找、沿途依据、窄屏和键盘返回。常规检查各通过 2,614 项，3.14 的覆盖率 92.44%。前端 460 项和 Windows 原生 195 项通过。见[任职关系的验证与边界](../memory-workspace/tenure.md#验证记录)。

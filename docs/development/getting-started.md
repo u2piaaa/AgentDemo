@@ -2,6 +2,11 @@
 
 [Documentation](../README.md) · [Components](../reference/components.md) · [Windows installer](../desktop/architecture.md) · [Remote access](../desktop/remote-access.md)
 
+For persistent accounts on an independently hosted Linux machine, follow
+the [server guide](../../deploy/server/README.md). That deployment reads
+its own private `server.json` and uses its own database. The following
+instructions cover the development checkout and its `backend/.env`.
+
 ## Local Setup
 
 **On Windows, use CPython 3.14.11** for development and Chrome checks.

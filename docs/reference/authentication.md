@@ -11,14 +11,26 @@ New accounts require a 15–128-character passphrase; existing accounts keep the
 original login compatibility. Spaces and Unicode are supported, with no silent
 truncation. The API returns generic invalid-credential errors.
 
+## Independently hosted accounts
+
+The [account server](../../deploy/server/README.md) accepts accounts created
+by the operator with `python -m app.server create-user NAME`. It disables
+public registration and desktop identities. Its status response has
+`server: true`, `registration: false` and `required: false`. The last field
+refers to the optional project access gate. A signed-in user is still required
+for workspace data. Resetting a password revokes that user's sessions.
+The server ignores forwarded client addresses. Connections through a single
+proxy may share a login limit. See [deployment checks](../development/server-verification.md).
+
 ## Sessions and admission
 
 The existing opaque bearer-token API is preserved. Tokens contain 256 bits of
 randomness and only their SHA-256 hashes are stored. Login and registration now
 also return `expires_at`. Defaults are seven days absolute lifetime, one day
 without an authenticated API request, and five active sessions per user.
-Activity timestamps are written at most once per minute. Workspace polling
-counts as API activity; this is not a measure of keyboard or pointer activity.
+Activity timestamps are written at most once per minute. Passive polling of
+`/api/workspace/changes` does not extend the idle timeout. Other authenticated
+requests can renew it independently of keyboard or pointer activity.
 
 `POST /api/auth/logout` revokes the current token and returns 204, including
 when it was already revoked. `POST /api/auth/logout-all` revokes the current
@@ -36,7 +48,8 @@ are hashes; this is data minimization, not anonymous analytics. The app does not
 parse forwarding headers. Configure trusted proxies in the ASGI deployment;
 otherwise clients behind a proxy may share its source-IP bucket.
 
-Environment settings are documented in `backend/.env.example`:
+See `backend/.env.example` for the development defaults. The separate server
+only accepts fields in its [profile](../../backend/app/core/server_config.py).
 
 | Setting | Default |
 | --- | --- |

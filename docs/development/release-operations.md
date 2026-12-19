@@ -9,6 +9,12 @@ An installed application serves its bundled frontend and backend. Updating a Git
 does not update that copy. Exit via the tray, rebuild the setup program after verification,
 install the checked update, and verify the live executable and assets.
 
+The [account server](../../deploy/server/README.md) has its own versioned image,
+private configuration and volume. Use the [server backup and recovery steps](../../deploy/server/README.md#备份升级与恢复)
+before changing it. Verify the Linux [server checks](server-verification.md) for
+both branches. The 2.3.0 release keeps schema `0016_body_atlas` and extraction
+version 6. It does not migrate a desktop workspace into a server.
+
 ## Before updating the running app
 
 1. Check `git worktree list`, `git branch --show-current` and

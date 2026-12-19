@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from functools import lru_cache
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -216,6 +217,14 @@ class Settings(BaseSettings):
         return items
 
     @property
+    def server_origin(self) -> str | None:
+        return None
+
+    @property
+    def is_server(self) -> bool:
+        return self.server_origin is not None
+
+    @property
     def mcp_client_active(self) -> bool:
         return bool(self.mcp_enabled and self.mcp_client_enabled
                     and self.mcp_access_policy != "disabled" and self.mcp_server_names != [])
@@ -301,4 +310,9 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
+    if "AGENTDEMO_SERVER_CONFIG" in os.environ:
+        # An explicitly requested server must never fall back to a desktop .env.
+        from app.core.server_config import read_server_config
+
+        return read_server_config(os.environ["AGENTDEMO_SERVER_CONFIG"])
     return Settings()

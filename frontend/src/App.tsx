@@ -35,6 +35,7 @@ import {
 import {
   cancelTask,
   ApiError,
+  type AuthStatus,
   cancelToolApproval,
   checkAccessToken,
   clearAccessToken,
@@ -120,7 +121,7 @@ import type {
   User
 } from "./types";
 
-import { consumeChatLink, inClient, onDevice, WebEntry } from "./features/workspace/LocalAccess";
+import { consumeChatLink, inClient, onDevice, ServerInfo, WebEntry } from "./features/workspace/LocalAccess";
 import { ChatDrafts, useChatDrafts } from "./features/workspace/ChatDrafts";
 import { useWorkspaceChanges } from "./features/workspace/useWorkspaceChanges";
 import { approvalMessage, useChatWindow } from "./features/workspace/useChatWindow";
@@ -149,11 +150,14 @@ export function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [citations, setCitations] = useState<Citation[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [accessRequired, setAccessRequired] = useState(false);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>({ required: false });
+  const server = authStatus.server === true;
+  const registration = !server && authStatus.registration !== false;
   const [hasAccess, setHasAccess] = useState(false);
   const [accessTokenInput, setAccessTokenInput] = useState("");
   const [accessError, setAccessError] = useState("");
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [requestedMode, setAuthMode] = useState<"login" | "register">("login");
+  const authMode = registration ? requestedMode : "login";
   const [authUsername, setAuthUsername] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
@@ -212,7 +216,7 @@ export function App() {
     setAuthRetry((value) => value + 1);
   }
   const localAccount = useLocalAccount(setCurrentUser, resetWorkspace, reconnect, desk.notify);
-  const identity = localAccount.identity;
+  const identity = server ? undefined : localAccount.identity;
   const compactLayout = useMediaQuery("(max-width: 1100px)");
   const sidebarRef = useModalLayer<HTMLElement>(compactLayout && isSidebarOpen, () => setIsSidebarOpen(false));
   const inspectorRef = useModalLayer<HTMLElement>(compactLayout && isInspectorOpen, () => setIsInspectorOpen(false), ".mobile-inspector-button");
@@ -285,7 +289,9 @@ export function App() {
       try {
         const accessStatus = await getAuthStatus();
         if (!active) return;
-        setAccessRequired(accessStatus.required);
+        setAuthStatus(accessStatus);
+        // Do not forward a project token left by an earlier deployment on this origin.
+        if (accessStatus.server && !accessStatus.required) clearAccessToken();
         if (accessStatus.required) {
           const isAllowed = await checkAccessToken();
           if (!active) return;
@@ -297,7 +303,7 @@ export function App() {
           }
         }
         setHasAccess(true);
-        if (accessStatus.local) {
+        if (accessStatus.local && !accessStatus.server) {
           const result = await openLocalWorkspace();
           if (active) localAccount.restore(result);
           return;
@@ -333,7 +339,7 @@ export function App() {
     function accessRequired() {
       resetWorkspace();
       clearAccessToken();
-      setAccessRequired(true);
+      setAuthStatus((previous) => ({ ...previous, required: true }));
       setHasAccess(false);
     }
     window.addEventListener("agent-session-expired", expired);
@@ -656,7 +662,7 @@ export function App() {
   }, [viewKey, activeConversationId]);
 
   const workspace: Workspace = {
-    ...desk, navigate, compose, identity, selectChat: handleSelectConversation,
+    ...desk, navigate, compose, identity, server, selectChat: handleSelectConversation,
     resume(conversation) {
       if (session.aborted) return;
       setConversations(items => [conversation, ...items.filter(c => c.id !== conversation.id)]);
@@ -745,7 +751,8 @@ export function App() {
       setAuthPassword("");
     } catch (error) {
       clearAuthToken();
-      setAuthError(error instanceof Error ? displayLabel(error.message) : "登录验证失败");
+      setAuthError(server && error instanceof TypeError ? "无法连接当前服务器，请检查网络后重试。"
+        : error instanceof Error ? displayLabel(error.message) : "登录验证失败");
     } finally {
       setIsAuthenticating(false);
     }
@@ -1377,7 +1384,7 @@ export function App() {
     </div></main>;
   }
 
-  if (accessRequired && !hasAccess) {
+  if (authStatus.required && !hasAccess) {
     return (
       <main className="auth-screen">
         <form className="auth-panel" onSubmit={handleAccessSubmit}>
@@ -1403,7 +1410,7 @@ export function App() {
     );
   }
 
-  if (localAccount.gate) {
+  if (!server && localAccount.gate) {
     return <LocalGate mode={localAccount.gate} unlock={localAccount.unlock} reconnect={reconnect}/>;
   }
 
@@ -1412,12 +1419,12 @@ export function App() {
       <main className="auth-screen">
         <form className="auth-panel" onSubmit={handleAuthSubmit}>
           <div className="auth-brandmark"><Mark size={37}/>AgentDemo</div>
-          <h1>{authMode === "login" ? "登录工作区" : "创建本地账户"}</h1>
-          <p className="auth-lead">{onDevice()
+          <h1>{server ? "登录服务器工作区" : authMode === "login" ? "登录工作区" : "创建本地账户"}</h1>
+          {server ? <ServerInfo /> : <p className="auth-lead">{onDevice() && registration
             ? authMode === "register" ? "账号和资料保存在这台电脑上，无需邮箱。"
               : "首次使用请先注册。已有本机账号可直接登录。"
-            : "在对话中查找资料，接续上一次的工作。"}</p>
-          <div className="auth-tabs" role="group" aria-label="登录方式">
+            : "在对话中查找资料，接续上一次的工作。"}</p>}
+          {registration && <div className="auth-tabs" role="group" aria-label="登录方式">
             <button
               className={authMode === "login" ? "auth-tab active" : "auth-tab"}
               type="button"
@@ -1442,7 +1449,7 @@ export function App() {
               <UserPlus size={16} aria-hidden="true" />
               注册
             </button>
-          </div>
+          </div>}
           <label htmlFor="auth-username">用户名</label>
           <input
             id="auth-username"
@@ -1476,7 +1483,7 @@ export function App() {
             {authMode === "login" ? <LogIn size={18} aria-hidden="true" /> : <UserPlus size={18} aria-hidden="true" />}
             {isAuthenticating ? "正在验证…" : authMode === "login" ? "进入工作区" : "创建账户"}
           </button>
-          {onDevice() && <div className="auth-device">
+          {!server && onDevice() && <div className="auth-device">
             <span><CircleDot size={13} aria-hidden="true" />{inClient() ? "本机客户端" : "本机网页版"}</span>
             {inClient() ? <WebEntry /> : <span>与客户端共用资料</span>}
           </div>}
@@ -1636,7 +1643,7 @@ export function App() {
           </div>
           <div className="topbar-actions">
             <RemoteShortcut/>
-            <WebEntry compact chat={activeConversationId} />
+            {!server && <WebEntry compact chat={activeConversationId} />}
             <button className="icon-button app-shortcut" title="常用应用" aria-label="打开常用应用" onClick={() => navigate("workflows")}>
               <Sparkles size={17}/>应用
             </button>
@@ -1689,7 +1696,7 @@ export function App() {
                     desk.options.scope.mode === "spaces" ? "想了解项目的哪一部分？" :
                     desk.local ? "想记住或找回什么？" : "今天想聊点什么？"}</h3>
                   {desk.local && desk.options.scope.mode === "universal" &&
-                    <p className="local-hint">{desk.preferences.memory_enabled === false ? "导入资料后，可在本机查找原文。" : "告诉我一项决定，或导入资料。下次换个说法也能找回。"}</p>}
+                    <p className="local-hint">{desk.preferences.memory_enabled === false ? `导入资料后，可在${server ? "服务器" : "本机"}查找原文。` : "告诉我一项决定，或导入资料。下次换个说法也能找回。"}</p>}
                   <SelectedSources/>
                 </div>
               ) : (
@@ -1890,7 +1897,7 @@ export function App() {
             </section>
 
             {isInspectorOpen && inspectorTab === "tools" && (
-              <ToolCatalog tools={tools} onTools={setTools} />
+              <ToolCatalog tools={tools} onTools={setTools} server={server} />
             )}
 
             <section hidden={inspectorTab !== "tools"}>
@@ -1939,7 +1946,7 @@ export function App() {
                       <span>第 {citation.chunk_index + 1} 段 · {citation.retrieval_method === "hybrid_rrf" ? "混合检索 (RRF)" : citation.retrieval_method === "vector" ? "语义" : citation.retrieval_method === "keyword" ? "关键词" : "附件上下文"}</span>
                       {citation.metadata?.selection_method === "mmr" && <span>多样性筛选 · MMR</span>}
                       {citation.metadata?.reranker && <span>重排 · {citation.metadata.reranker}</span>}
-                      {citation.metadata?.rerank_status === "fallback" && <span>重排服务不可用，已在本机排序</span>}
+                      {citation.metadata?.rerank_status === "fallback" && <span>重排服务不可用，已在{server ? "服务器" : "本机"}排序</span>}
                       {citation.metadata?.retrieval_context && <span>{citation.metadata.retrieval_context}</span>}
                       {citation.source_uri && <span>{citation.source_uri}</span>}
                       {citation.metadata?.start_char != null && citation.metadata.end_char != null && (
@@ -2011,7 +2018,7 @@ export function App() {
       ) : null}
       {sync.offline && !desk.sheet && !conversationToDelete && (
         <div className="local-reconnect" role="status">
-          正在重新连接本机工作区，请确认 AgentDemo 已打开。
+          {server ? "正在重新连接服务器工作区，请检查网络连接。" : "正在重新连接本机工作区，请确认 AgentDemo 已打开。"}
           <button type="button" onClick={sync.retry}>立即重试</button>
         </div>
       )}

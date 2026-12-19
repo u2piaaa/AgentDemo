@@ -8,6 +8,15 @@ export const onDevice = () => location.protocol === "http:" &&
   ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 export const inClient = () => onDevice() && /\bAgentDemoDesktop\/[0-9]/.test(navigator.userAgent);
 
+export function ServerInfo() {
+  return (
+    <p className="auth-lead server-info">
+      <strong><Globe2 size={15} aria-hidden="true" /><bdi>{location.host}</bdi></strong>
+      账号由部署者创建。对话和资料保存在当前服务器，共享模型由部署者配置。
+    </p>
+  );
+}
+
 export function consumeChatLink() {
   const id = chatHash.exec(location.hash)?.[1];
   if (id) history.replaceState(null, "", "#chat");

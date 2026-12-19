@@ -156,7 +156,7 @@ export function McpServices({ onTools }: { onTools?: ToolSetter }) {
   </div>;
 }
 
-export function ToolCatalog({ tools, onTools }: { tools: ToolManifest[]; onTools: ToolSetter }) {
+export function ToolCatalog({ tools, onTools, server }: { tools: ToolManifest[]; onTools: ToolSetter; server?: boolean }) {
   const [query, setQuery] = useState("");
   const [approvalOnly, setApprovalOnly] = useState(false);
   const [limit, setLimit] = useState(12);
@@ -166,7 +166,7 @@ export function ToolCatalog({ tools, onTools }: { tools: ToolManifest[]; onTools
       .toLowerCase().includes(query.trim().toLowerCase())
   ), [tools, query, approvalOnly]);
   return <>
-    <section><McpServices onTools={onTools}/></section>
+    {!server && <section><McpServices onTools={onTools}/></section>}
     <section className="catalog-tools">
       <div className="section-title">
         <Hammer size={17} aria-hidden="true" /><h3>工具</h3>
@@ -186,7 +186,7 @@ export function ToolCatalog({ tools, onTools }: { tools: ToolManifest[]; onTools
         {filtered.slice(0, limit).map(tool => <div className="mini-card" key={tool.name}>
           <div className="history-card-title">
             <strong>{tool.name}</strong>
-            <span className="provider-pill">{tool.server_name ? "MCP" : "本机"}</span>
+            <span className="provider-pill">{tool.server_name ? "MCP" : server ? "服务器" : "本机"}</span>
           </div>
           <span>{displayLabel(tool.permission)}{!tool.enabled ? " · 已停用" :
             tool.requires_confirmation ? " · 需确认" : " · 已启用"}</span>

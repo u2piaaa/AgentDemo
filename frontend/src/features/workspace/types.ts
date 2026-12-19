@@ -48,6 +48,9 @@ export type Preset = Appearance & {
 export type Model = {
   id: string; name: string; provider: string; host: string; group?: string; protocol?: string;
 };
+export function modelLabel(model: Model | undefined, server?: boolean, fallback = "不可用") {
+  return server && model?.id === "local" ? "原文摘录" : model?.name ?? fallback;
+}
 export type Catalog = {
   models: Model[];
   default_id: string;

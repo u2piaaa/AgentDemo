@@ -2,6 +2,9 @@
 *.ps1 text eol=crlf
 *.cmd text eol=crlf
 *.sh text eol=lf
+.dockerignore text eol=lf
+deploy/server/Dockerfile text eol=lf
+deploy/server/compose.yaml text eol=lf
 *.docx binary
 *.png binary
 *.ico binary

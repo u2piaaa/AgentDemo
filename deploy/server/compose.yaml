@@ -1,0 +1,72 @@
+name: agentdemo-server
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: agentdemo_server
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --auth-host=scram-sha-256"
+    secrets:
+      - postgres-password
+      - app-password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: ./init-db.sh
+        target: /docker-entrypoint-initdb.d/10-agentdemo.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # The first-boot server accepts only Unix sockets while it runs init scripts.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "agentdemo_app", "-d", "agentdemo_server"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  app:
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 40s
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AGENTDEMO_SERVER_CONFIG: /run/secrets/server.json
+    secrets:
+      - source: server-config
+        target: server.json
+    ports:
+      - target: 8787
+        host_ip: "127.0.0.1"
+        published: "${AGENTDEMO_PORT:-8787}"
+        protocol: tcp
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.server", "probe"]
+      interval: 15s
+      timeout: 10s
+      retries: 6
+      start_period: 45s
+
+volumes:
+  pgdata:
+
+secrets:
+  postgres-password:
+    file: ./.local/postgres-password
+  app-password:
+    file: ./.local/app-password
+  server-config:
+    file: ./.local/server.json

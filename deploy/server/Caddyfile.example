@@ -1,0 +1,11 @@
+# Dedicated Caddy instance with a certificate supplied by the operator.
+# Leave the listener on loopback for a local check. Never forward the desktop ports.
+{
+    auto_https off
+}
+
+https://workspace.example.org {
+    bind 127.0.0.1
+    tls /etc/caddy/workspace.pem /etc/caddy/workspace.key
+    reverse_proxy 127.0.0.1:8787
+}

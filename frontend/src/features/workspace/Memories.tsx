@@ -53,7 +53,8 @@ const assignment: Record<string, string> = {
 };
 
 function Backfill() {
-  const { revision, refresh, notify } = useWorkspace();
+  const { revision, refresh, notify, server } = useWorkspace();
+  const destination = server ? "服务器" : "本机";
   const { data } = useResource<IndexState>("memories/index", revision);
   const [current, update] = useState<IndexState>();
   const action = useAction();
@@ -78,14 +79,14 @@ function Backfill() {
         update(next);
       } while (!cancel.current && next.available && next.missing > 0);
       refresh();
-      notify(next.missing ? "已保留完成的索引，可以稍后继续" : "本机语义索引已补齐");
+      notify(next.missing ? "已保留完成的索引，可以稍后继续" : `${destination}语义索引已补齐`);
     });
   }
   return (
     <div className="memory-backfill">
       <div>
-        <strong>还有 {status.missing} 段资料可以补建本机语义索引</strong>
-        <p className="muted">只在这台电脑运行，保留原文、历史版本与外部索引。</p>
+        <strong>还有 {status.missing} 段资料可以补建{destination}语义索引</strong>
+        <p className="muted">只在{server ? "当前服务器" : "这台电脑"}运行，保留原文、历史版本与外部索引。</p>
         {action.busy && (
           <progress max={status.total} value={status.total - status.missing} aria-label="索引进度" />
         )}
@@ -102,14 +103,14 @@ function Backfill() {
         }
       >
         {action.busy ? <LoaderCircle size={16} className="spin" /> : <ScanText size={16} />}
-        {action.busy ? "完成本批后暂停" : "补建本机索引"}
+        {action.busy ? "完成本批后暂停" : `补建${destination}索引`}
       </button>
     </div>
   );
 }
 
 function ReviewHistory({ close }: { close: () => void }) {
-  const { spaces, refresh, notify } = useWorkspace();
+  const { spaces, refresh, notify, server } = useWorkspace();
   const [preview, setPreview] = useState<Review>();
   const [chosen, select] = useState<string[]>([]);
   const [problem, setProblem] = useState("");
@@ -129,7 +130,7 @@ function ReviewHistory({ close }: { close: () => void }) {
     <Modal title="整理历史对话" close={close} busy={action.busy} wide>
       <div className="work-form">
         <p className="muted">
-          在本机检查最近 100
+          在{server ? "服务器" : "本机"}检查最近 100
           条短消息，只提取你亲自说过的内容。跳过暂停、仅本对话、无记忆、归档与后台任务。只保存下方勾选的内容。
         </p>
         <Status loading={!problem && !preview} error={problem} />
@@ -277,7 +278,8 @@ function ChangeFact({
 }
 
 export function Memories({ focus = "" }: { focus?: string }) {
-  const { navigate, spaces, revision, refresh, preferences, notify, focusHistory, catalog } = useWorkspace();
+  const { navigate, spaces, revision, refresh, preferences, notify, focusHistory, catalog, server } = useWorkspace();
+  const destination = server ? "服务器" : "本机";
   const [q, query] = useState("");
   const [filter, setFilter] = useState("");
   const [history, archive] = useState(false);
@@ -331,11 +333,11 @@ export function Memories({ focus = "" }: { focus?: string }) {
           <h3>{active ? "自动记忆已开启" : "自动记忆已暂停"}</h3>
           <p>
             {active
-              ? "通用对话和单个空间会在本机整理你明确说出的信息。提问时，相关内容会随问题交给所选模型。"
+              ? `通用对话和单个空间会在${destination}整理你明确说出的信息。提问时，相关内容会随问题交给所选模型。`
               : "停止自动提取和跨对话调用，已存记录仍可管理。当前对话历史、手动保存的资料和片段不受影响。"}
           </p>
           <small>
-            {catalog?.local_encoder ? "本机语义检索已就绪" : "本机关键词检索"} · 无记忆模式不读写长期记忆
+            {destination}{catalog?.local_encoder ? "语义检索已就绪" : "关键词检索"} · 无记忆模式不读写长期记忆
           </small>
         </div>
         <button

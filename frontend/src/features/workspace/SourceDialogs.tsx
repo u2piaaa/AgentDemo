@@ -53,7 +53,7 @@ function FileQueue({
   locked: boolean;
   setLocked: (v: boolean) => void;
 }) {
-  const { refresh, open, notify } = useWorkspace();
+  const { refresh, open, notify, server } = useWorkspace();
   const picker = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<FileState[]>([]);
@@ -122,7 +122,7 @@ function FileQueue({
           update(
             file,
             "done",
-            `已入库 · v${saved.version} · ${saved.retrieval_mode === "hybrid" ? "混合索引" : saved.local_index ? "本机语义索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
+            `已入库 · v${saved.version} · ${saved.retrieval_mode === "hybrid" ? "混合索引" : saved.local_index ? server ? "服务器语义索引" : "本机语义索引" : "关键词索引"} · ${saved.space_ids.length} 个空间`,
           );
           done++;
         } catch (e) {
@@ -230,6 +230,7 @@ function FileQueue({
         </div>
       )}
       <p className="muted">
+        {server && "导入时文件会上传到当前服务器。"}
         {changed
           ? `有 ${changed} 份文件内容变化。请逐项核对相对路径，关闭后未确认的文件会保留原版。`
           : "文件夹保留相对路径，不监视本机。重新选择时复用未变内容，变更须确认，不会删除缺失文件。导入前请移出私密文件。"}
@@ -273,7 +274,7 @@ function FileQueue({
 }
 
 export function AddSource({ sheet }: { sheet: AddSheet }) {
-  const { open, refresh, notify, catalog, options, compose } = useWorkspace();
+  const { open, refresh, notify, catalog, options, compose, server } = useWorkspace();
   const [mode, setMode] = useState(sheet.mode);
   const [title, setTitle] = useState(
     () => sheet.title ?? (sheet.url ? new URL(sheet.url).hostname.slice(0, 260) : ""),
@@ -286,7 +287,7 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
   const [embed, setEmbed] = useState(false);
   const action = useAction();
   const disabled = locked || action.busy;
-  const addWeb = mode === "web" && !content.trim();
+  const addWeb = !server && mode === "web" && !content.trim();
   function save() {
     void action.run(async () => {
       if (mode === "web") {
@@ -298,6 +299,7 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
         }
         if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password)
           throw new Error("请选择不含凭据的 HTTP(S) 地址");
+        if (server && !content.trim()) throw new Error("请粘贴需要保存的网页正文。");
         if (addWeb) {
           if (options.model_ids.includes("local") || !catalog)
             throw new Error("读取网页需要选择对话模型，也可以直接粘贴正文。");
@@ -373,7 +375,8 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
                 />
               </label>
               <p className="muted">
-                {sheet.content && sheet.mode === "web"
+                {server ? "当前服务器不读取网页。请粘贴正文，保存后会与来源网址一起存入资料库。"
+                  : sheet.content && sheet.mode === "web"
                   ? "正文来自本次网页工具返回的段落，可能已截断。请检查链接参数与内容，保存时不会再次访问网页。"
                   : addWeb
                     ? "可粘贴正文直接入库。留空会在新对话中准备请求，发送并确认后才会读取网页。未选空间时仅使用本对话。"
@@ -398,7 +401,7 @@ export function AddSource({ sheet }: { sheet: AddSheet }) {
                 <textarea
                   rows={6}
                   value={content}
-                  required={mode !== "web"}
+                  required={mode !== "web" || server}
                   maxLength={1000000}
                   onChange={(e) => setContent(e.target.value)}
                 />
@@ -598,7 +601,7 @@ function SourceEditor({
   select: (n?: number) => void;
   lock: (busy: boolean) => void;
 }) {
-  const { open, refresh, notify, spaces, catalog, navigate, focusHistory, local, compose, options } =
+  const { open, refresh, notify, spaces, catalog, navigate, focusHistory, local, compose, options, server } =
     useWorkspace();
   const { item, versions, content, version } = detail;
   const [title, setTitle] = useState(item.title);
@@ -674,7 +677,7 @@ function SourceEditor({
               {version === item.version
                 ? item.retrieval_mode === "hybrid"
                   ? "混合索引"
-                  : item.local_index ? "本机语义与关键词索引" : "关键词索引"
+                  : item.local_index ? server ? "服务器语义与关键词索引" : "本机语义与关键词索引" : "关键词索引"
                 : "历史版本"}
             </span>
             {version === item.version && (
@@ -833,7 +836,7 @@ function SourceEditor({
       )}
       {mode === "index" && (
         <>
-          <p>重建当前版本的标题和分段索引。默认在本机运行，保留已存在的向量和引用位置。</p>
+          <p>重建当前版本的标题和分段索引。默认在{server ? "服务器" : "本机"}运行，保留已存在的向量和引用位置。</p>
           {!local && catalog?.embedding_host && (
             <label className="check-option">
               <input type="checkbox" checked={embed} onChange={(e) => setEmbed(e.target.checked)} />

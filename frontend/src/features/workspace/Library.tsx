@@ -93,7 +93,7 @@ export function SourceCard({
   checked?: boolean;
   select?: () => void;
 }) {
-  const { open, spaces } = useWorkspace();
+  const { open, spaces, server } = useWorkspace();
   const Icon = item.kind === "episode" ? Bookmark : item.source_type === "web" ? Globe2 : FileText;
   return (
     <article className={`source-card${checked ? " selected" : ""}`}>
@@ -145,7 +145,7 @@ export function SourceCard({
         <span className="source-tail">
           <span>
             <Check size={13} />
-            {item.retrieval_mode === "hybrid" ? "混合索引" : item.local_index ? "本机语义" : "可检索"}
+            {item.retrieval_mode === "hybrid" ? "混合索引" : item.local_index ? (server ? "服务器语义" : "本机语义") : "可检索"}
           </span>
           {item.chunk_count} 段 · v{item.version}
         </span>

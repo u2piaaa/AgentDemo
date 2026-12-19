@@ -1,6 +1,6 @@
 # AgentDemo
 
-**个人记忆工作区 · 2.2.5**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
+**个人记忆工作区 · 2.3.0**　[使用指南](docs/desktop/guide.md) · [服务器部署](deploy/server/README.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
 
 把文件、对话和长期记忆放在一起。可以在 Windows 客户端或本机浏览器里提问，按引用核对原文，从知识图谱回到最初的记录。没有模型密钥也可以导入文字、做本地摘录、查看资料之间的关系。
 
@@ -15,6 +15,19 @@
 3. 试用 [两份检修日志](examples/README.md) 或在「知识图谱」里点「试画图谱」。需要生成式回答时，从输入框旁的模型菜单打开[模型设置](docs/desktop/model-services.md)。
 
 默认仅监听本机。**工作区设置 → 远程访问** 可以主动邀请其他网络的访客。默认选 Cloudflare。也可手动选 [tunnl.gg 或 localhost.run 临时地址](docs/desktop/remote-access.md#用-windows-自带的-openssh-开启备用地址)或使用自管 HTTPS 隧道。核对时长、模型和第三方数据去向，确认开启后分开发送网址和一次性安全码。访客只能使用各自的临时内容。不要将隧道指向本机工作区的 5173、8000 或数据库端口。参见[操作与数据边界](docs/desktop/remote-access.md)。
+
+## 自己开一台长期服务器
+
+希望在不同设备上登录同一个账号时，可按[服务器指南](deploy/server/README.md)在自己的 Linux 主机部署独立工作区。准备 Docker Engine 28 以上、Compose 和 Python 3.11 以上。在稳定版检出目录中执行以下步骤。
+
+```sh
+cd deploy/server
+python3 init.py
+docker compose up --build --detach --wait
+docker compose exec app python -m app.server create-user reader
+```
+
+在服务器本机打开 [127.0.0.1:8787](http://127.0.0.1:8787/)，其他设备用 [SSH 或私网 HTTPS](deploy/server/README.md#从另一台电脑打开)。管理员在主机上建号并按需配置服务。服务器有自己的数据库，不会自动同步你的桌面资料。参见[实施与验收](docs/development/server-verification.md)。
 
 ## Local setup
 
@@ -38,6 +51,7 @@ Open [the local workspace](http://127.0.0.1:5173/). [Configure providers](docs/d
 | [desktop](desktop/) | Windows 客户端、安装程序、打包与升级验证 |
 | [plugins](plugins/) · [mcp](mcp/) | 本地工具和独立的 Fetch 运行环境 |
 | [config](config/) · [examples](examples/) | 可复制配置、试用资料、隧道转发示例 |
+| [deploy/server](deploy/server/) | 账号服务器、独立数据库、配置模板、反代示例与恢复检查 |
 | [scripts](scripts/) · [.github](.github/) | 开发命令、贡献模板与质量检查 |
 | [docs](docs/README.md) | 使用、开发、接口、发布记录和[历史归档](docs/archive/README.md) |
 

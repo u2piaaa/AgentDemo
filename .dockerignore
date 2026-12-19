@@ -1,0 +1,27 @@
+# The server build uses the repository root. Only these build inputs may
+# leave the checkout, even when the builder runs on a different host.
+**
+!deploy/server/Dockerfile
+!backend/pyproject.toml
+!backend/uv.lock
+!backend/alembic.ini
+!backend/app/**/*.py
+!backend/app/evals/scenarios.json
+!backend/migrations/**/*.py
+!plugins/web_search/manifest.json
+!plugins/web_search/tool.py
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/index.html
+!frontend/public/mark.svg
+!frontend/src/**/*.ts
+!frontend/src/**/*.tsx
+!frontend/src/**/*.css
+
+# Keep private and generated subdirectories excluded inside source trees.
+**/.*
+**/node_modules
+**/__pycache__
+**/dist

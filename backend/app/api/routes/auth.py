@@ -17,19 +17,25 @@ from app.schemas import AuthCredentials, AuthResponse, RegisterCredentials, User
 from app.services.auth_limits import admit_auth_request
 from app.services.local_access import local_origin
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+# The account server mounts only session routes. Registration stays on the
+# ordinary application router, including for callers that embed it directly.
+session_router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter()
 
 
-@router.get("/status")
+@session_router.get("/status")
 async def auth_status(request: Request = None) -> dict[str, bool]:
-    result = {"required": bool(get_settings().agent_access_token)}
+    settings = get_settings()
+    if settings.is_server:
+        return {"required": False, "server": True, "registration": False}
+    result = {"required": bool(settings.agent_access_token)}
     local = getattr(request.app.state, "local_access", None) if request is not None else None
     if local is not None and local_origin(request, local.port):
         result["local"] = True
     return result
 
 
-@router.post("/check")
+@session_router.post("/check")
 async def auth_check(request: Request) -> dict[str, bool]:
     expected = get_settings().agent_access_token
     if not expected:
@@ -37,7 +43,12 @@ async def auth_check(request: Request) -> dict[str, bool]:
     return {"ok": secrets_equal(request.headers.get("x-agent-access-token"), expected)}
 
 
-@router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/auth/register",
+    tags=["auth"],
+    response_model=AuthResponse,
+    status_code=status.HTTP_201_CREATED,
+)
 async def register(
     payload: RegisterCredentials,
     request: Request,
@@ -63,7 +74,7 @@ async def register(
     return AuthResponse(token=token, user=UserRead.model_validate(user), expires_at=expires_at)
 
 
-@router.post("/login", response_model=AuthResponse)
+@session_router.post("/login", response_model=AuthResponse)
 async def login(
     payload: AuthCredentials,
     request: Request,
@@ -102,9 +113,12 @@ async def authenticate_credentials(
 async def create_user_session(
     session: AsyncSession, user: User, *, local: bool = False,
 ) -> tuple[str, datetime]:
+    settings = get_settings()
+    if local and settings.is_server:
+        raise HTTPException(status_code=403, detail="Desktop sessions are disabled")
     # User row lock serializes the session cap with concurrent login/logout-all.
     await session.execute(select(User.id).where(User.id == user.id).with_for_update())
-    settings, now = get_settings(), datetime.now(UTC)
+    now = datetime.now(UTC)
     # A refresh in a linked desktop must never evict a password login (or vice versa).
     is_local = UserSession.token_hash.startswith(LOCAL_SESSION_TAG)
     active_ids = (await session.scalars(select(UserSession.id).where(
@@ -125,14 +139,22 @@ async def create_user_session(
     return token, expires_at
 
 
-async def require_session_token(
+async def optional_session_token(
     authorization: Annotated[str | None, Header()] = None,
-) -> str:
+) -> str | None:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Authentication required")
+        return None
 
     token = authorization.removeprefix("Bearer ").strip()
-    if not 32 <= len(token) <= 128:
+    if token.startswith("local.") and get_settings().is_server:
+        raise HTTPException(status_code=401, detail="Authentication required")
+    return token if 32 <= len(token) <= 128 else None
+
+
+async def require_session_token(
+    token: Annotated[str | None, Depends(optional_session_token)],
+) -> str:
+    if token is None:
         raise HTTPException(status_code=401, detail="Authentication required")
     return token
 
@@ -171,32 +193,35 @@ async def get_current_user(
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-@router.get("/me", response_model=UserRead)
+@session_router.get("/me", response_model=UserRead)
 async def me(current_user: CurrentUser) -> UserRead:
     return UserRead.model_validate(current_user)
 
 
-@router.post("/logout", status_code=204)
+@session_router.post("/logout", status_code=204)
 async def logout(
     request: Request,
-    authorization: Annotated[str | None, Header()] = None,
+    token: Annotated[str | None, Depends(optional_session_token)],
     session: AsyncSession = Depends(get_session),
 ) -> Response:
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.removeprefix("Bearer ").strip()
-        if 32 <= len(token) <= 128:
-            await session.execute(update(UserSession).where(
-                UserSession.token_hash == hash_session_token(token), UserSession.revoked_at.is_(None),
-            ).values(revoked_at=datetime.now(UTC)))
-            await session.commit()
-            device = getattr(request.app.state, "local_access", None)
-            if device is not None and token.startswith("local."):
-                async with device.mutex:
-                    device.forget(token)
+    if token is not None:
+        await session.execute(
+            update(UserSession)
+            .where(
+                UserSession.token_hash == hash_session_token(token),
+                UserSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=datetime.now(UTC))
+        )
+        await session.commit()
+        device = getattr(request.app.state, "local_access", None)
+        if device is not None and token.startswith("local."):
+            async with device.mutex:
+                device.forget(token)
     return Response(status_code=204)
 
 
-@router.post("/logout-all", status_code=204)
+@session_router.post("/logout-all", status_code=204)
 async def logout_all(
     request: Request, current_user: CurrentUser, session: AsyncSession = Depends(get_session),
 ) -> Response:
@@ -206,7 +231,7 @@ async def logout_all(
     ).values(revoked_at=datetime.now(UTC)))
     await session.commit()
     device = getattr(request.app.state, "local_access", None)
-    if device is not None:
+    if device is not None and not get_settings().is_server:
         # Wait for any pending start after releasing DB locks. A queued request
         # that already passed the SQL check must also fail the device recheck.
         async with device.mutex:
@@ -215,3 +240,6 @@ async def logout_all(
             if remote and remote.owner == current_user.id:
                 remote.revoke()
     return Response(status_code=204)
+
+
+router.include_router(session_router)

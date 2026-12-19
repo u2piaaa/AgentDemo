@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -67,7 +68,7 @@ class AuthResponseHeadersMiddleware(BaseHTTPMiddleware):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    app.state.plugin_registry = PluginRegistry(settings.plugin_dir)
+    app.state.plugin_registry = PluginRegistry(settings.plugin_dir, server=settings.is_server)
     app.state.plugin_registry.load()
     search = app.state.plugin_registry.get("web_search")
     if search is not None:
@@ -75,7 +76,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             search.manifest.enabled = False
         if settings.web_search_require_confirmation:
             search.manifest.requires_confirmation = True
-    app.state.mcp_client = McpClientManager(active_mcp_config(settings))
+    app.state.mcp_client = McpClientManager(
+        None if settings.is_server else active_mcp_config(settings)
+    )
     app.state.tool_registry = UnifiedToolRegistry(app.state.plugin_registry, app.state.mcp_client)
     await app.state.tool_registry.start()
     app.state.task_scheduler = TaskScheduler(tool_registry=app.state.tool_registry)
@@ -87,22 +90,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await app.state.tool_registry.shutdown()
 
 
+async def server_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # FastAPI's default validation details can include entire submitted credentials.
+    return JSONResponse({"detail": "请求参数不符合要求。"}, status_code=422)
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
-    app = FastAPI(title=settings.app_name, version=__version__, lifespan=lifespan)
+    options = (
+        {"openapi_url": None, "docs_url": None, "redoc_url": None} if settings.is_server else {}
+    )
+    app = FastAPI(title=settings.app_name, version=__version__, lifespan=lifespan, **options)
     app.state.changes = WorkspaceChanges()
     app.add_middleware(ChangeMiddleware, changes=app.state.changes)
     app.add_middleware(AccessTokenMiddleware)
     app.add_middleware(AuthResponseHeadersMiddleware)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=settings.cors_origins,
-        allow_origin_regex=settings.cors_origin_regex,
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    app.include_router(auth.router, prefix="/api")
+    if settings.is_server:
+        from app.server_http import ServerOriginMiddleware
+
+        app.add_exception_handler(RequestValidationError, server_validation_error)
+        app.add_middleware(ServerOriginMiddleware, origin=settings.server_origin)
+        app.include_router(auth.session_router, prefix="/api")
+    else:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origins,
+            allow_origin_regex=settings.cors_origin_regex,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+        app.include_router(auth.router, prefix="/api")
     app.include_router(health.router, prefix="/api")
     app.include_router(conversations.router, prefix="/api")
     app.include_router(tasks.router, prefix="/api")

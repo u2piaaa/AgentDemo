@@ -27,7 +27,7 @@ vi.mock("./api", async (importOriginal) => ({
   getTaskSchedules: vi.fn().mockResolvedValue([]), streamChat: vi.fn(), streamConfirmedTool: vi.fn(),
   createConversation: vi.fn().mockResolvedValue({id: "c3", title: "New chat"}),
   createTaskSchedule: vi.fn().mockResolvedValue({id: "s1", name: "Test schedule"}),
-  login: vi.fn().mockResolvedValue({ token: "fixture", user: {id: "u2", username: "other"} }),
+  register: vi.fn(), login: vi.fn().mockResolvedValue({ token: "fixture", user: {id: "u2", username: "other"} }),
   setAuthToken: vi.fn(), logout: vi.fn().mockResolvedValue(undefined), uploadDocument: vi.fn(),
   deleteConversation: vi.fn(), updateConversationTitle: vi.fn(),
 }));
@@ -43,6 +43,106 @@ async function openWorkspace() {
   render(<App />);
   await screen.findByText("First saved answer");
 }
+
+describe("independent server accounts", () => {
+  const server = { required: false, server: true, registration: false };
+  const button = (name: string) => screen.getByRole("button", { name });
+  function expectServerLogin() {
+    expect(screen.getByRole("heading", { name: "登录服务器工作区" })).toBeTruthy();
+    expect(screen.getByText(location.host)).toBeTruthy();
+    expect(screen.getByText(/账号由部署者创建/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "注册" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/本机|客户端|首次使用|访问令牌/);
+    expect((screen.getByLabelText("密码") as HTMLInputElement).autocomplete).toBe("current-password");
+  }
+
+  it("uses the current host, keeps server login after sign-out, and never offers local or guest access", async () => {
+    api.setAccessToken("previous-project");
+    vi.mocked(api.getAuthStatus).mockResolvedValueOnce(server);
+    vi.mocked(api.getCurrentUser).mockRejectedValueOnce(new api.ApiError(401, "expired"));
+    render(<App />);
+    await screen.findByLabelText("用户名");
+    expectServerLogin();
+    expect(localStorage.getItem("agent_access_token")).toBeNull();
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "reader" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "fixture-sign-in" } });
+    fireEvent.click(button("进入工作区"));
+    await screen.findByText("First saved answer");
+    expect(api.login).toHaveBeenCalledWith("reader", "fixture-sign-in");
+    expect(api.register).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("other"));
+    await act(() => vi.dynamicImportSettled());
+    const settings = await screen.findByRole("region", { name: "当前服务器" });
+    expect(settings.textContent).toContain(location.host);
+    expect(settings.textContent).toContain("对话和资料保存在当前服务器");
+    expect(settings.textContent).toContain("共享模型由部署者配置");
+    expect(button("使用原文摘录")).toBeTruthy();
+    expect(document.querySelector(".service-local")?.textContent).toContain("原文摘录");
+    expect(document.body.textContent).not.toMatch(/本机|桌面|系统托盘|远程访问|注册|打开模型设置|backend\//);
+    expect(document.querySelector(".service-template")).toBeNull();
+    expect(document.querySelector('[data-service="primary"]')?.textContent).toContain("已配置");
+    expect(document.querySelector('[data-service="secondary"]')?.textContent).toContain("未接入");
+    fireEvent.click(button("导入项目文档"));
+    await screen.findByText(/文件会上传到当前服务器/);
+    fireEvent.click(button("网页"));
+    expect(screen.getByText(/当前服务器不读取网页/)).toBeTruthy();
+    expect((screen.getByLabelText("正文") as HTMLTextAreaElement).required).toBe(true);
+    expect(screen.queryByRole("button", { name: "准备读取请求" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(button("退出登录"));
+    await screen.findByLabelText("用户名");
+    expectServerLogin();
+    expect((screen.getByLabelText("密码") as HTMLInputElement).value).toBe("");
+    expect(api.openLocalWorkspace).not.toHaveBeenCalled();
+    expect(api.checkLocalSession).not.toHaveBeenCalled();
+    expect(api.manageRemoteAccess).not.toHaveBeenCalled();
+  });
+
+  it("restores a server session with only excerpts, then expires without offering account creation", async () => {
+    vi.mocked(api.getAuthStatus).mockResolvedValueOnce({ ...server, local: true });
+    const excerpt = { id: "local", name: "本地摘录", group: "extractive", host: "本机" };
+    vi.mocked(api.getChatWindow).mockResolvedValueOnce({
+      offset: 0, total: 1, earlier_tools: [], matches: [],
+      items: [{ id: "saved", conversation_id: "c1", role: "assistant", created_at: "",
+        content: "First saved answer\n\n原文中写着本地摘录。",
+        metadata: { workspace: { options: { scope: { mode: "universal", space_ids: [] } }, spaces: [], models: [excerpt] } },
+      }],
+    });
+    const original = vi.mocked(api.workspaceApi).getMockImplementation()!;
+    vi.mocked(api.workspaceApi).mockImplementation(async (path, ...args) => path === "models"
+      ? { models: [excerpt], default_id: "local" }
+      : original(path, ...args));
+    try {
+      await openWorkspace();
+      await screen.findByText(/服务器关键词检索/);
+      expect(screen.getByText("原文中写着本地摘录。")).toBeTruthy();
+      expect(document.querySelector(".trace-scope")?.textContent).toContain("原文摘录");
+      fireEvent.click(button("选择模型，原文摘录"));
+      expect(screen.getByRole("dialog", { name: "选择模型" }).textContent).toContain("原文摘录");
+      fireEvent.click(button("关闭"));
+      fireEvent.click(screen.getByText("fixture"));
+      await act(() => vi.dynamicImportSettled());
+      await screen.findByRole("region", { name: "当前服务器" });
+      expect(screen.getByText(/未配置对话模型/)).toBeTruthy();
+      expect(document.querySelector(".service-state.active")).toBeNull();
+      act(() => { window.dispatchEvent(new Event("agent-session-expired")); });
+      expectServerLogin();
+      expect(screen.getByRole("alert").textContent).toContain("过期");
+      expect(api.openLocalWorkspace).not.toHaveBeenCalled();
+    } finally {
+      vi.mocked(api.workspaceApi).mockImplementation(original);
+    }
+  });
+
+  it("keeps registration for source workspaces on the same hostname", async () => {
+    vi.mocked(api.getCurrentUser).mockRejectedValueOnce(new api.ApiError(401, "expired"));
+    render(<App />);
+    await screen.findByRole("heading", { name: "登录工作区" });
+    fireEvent.click(button("注册"));
+    expect(screen.getByRole("heading", { name: "创建本地账户" })).toBeTruthy();
+    expect((screen.getByLabelText("密码") as HTMLInputElement).autocomplete).toBe("new-password");
+  });
+});
 
 it("shows a local sharing shortcut across pages and focuses the remote controls without losing a draft", async () => {
   const off = {

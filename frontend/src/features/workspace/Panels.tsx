@@ -27,24 +27,33 @@ import { GlobalTraits, NewChatDefaults, SavePreference } from "./Preferences";
 import { LocalIdentitySettings } from "./LocalIdentity";
 import { RemoteAccess } from "../remote/RemoteAccess";
 import { RemoteShortcut } from "../remote/RemoteShortcut";
-import { LocalAccess } from "./LocalAccess";
+import { LocalAccess, ServerInfo } from "./LocalAccess";
 import { ModelServices } from "./ModelServices";
 import { labels, useWorkspace } from "./Workspace";
 import { freshOptions } from "./types";
 
 function SettingsPage() {
-  const { refresh, navigate, open, compose } = useWorkspace();
+  const { refresh, navigate, open, compose, server, catalog, loadError } = useWorkspace();
   return (
     <>
-      <PageHeading title="工作区设置" subtitle="模型服务、数据去向与本地使用方式">
+      <PageHeading title="工作区设置" subtitle={server ? "服务器、模型服务与数据去向" : "模型服务、数据去向与本地使用方式"}>
         <button className="secondary-action" onClick={refresh}>
           <RefreshCw size={16} />
           刷新配置
         </button>
       </PageHeading>
       <div className="settings-stack">
-        <LocalIdentitySettings />
-        <RemoteAccess />
+        {server ? (
+          <section aria-labelledby="server-heading">
+            <h3 id="server-heading"><ShieldCheck size={18} />当前服务器</h3>
+            <ServerInfo />
+          </section>
+        ) : (
+          <>
+            <LocalIdentitySettings />
+            <RemoteAccess />
+          </>
+        )}
         <section>
           <h3>
             <CircleHelp size={18} />
@@ -69,7 +78,7 @@ function SettingsPage() {
             </button>
           </div>
         </section>
-        <LocalAccess />
+        {!server && <LocalAccess />}
         <ModelServices />
         <NewChatDefaults />
         <section>
@@ -82,18 +91,18 @@ function SettingsPage() {
             1 至 8 份资料。模型仍会收到当前会话的历史。切换范围会开始新对话，防止旧消息进入新项目。
           </p>
           <p>
-            无记忆只向选择的模型发送当前问题，不读取历史、画像、文档或工具。记录仍保存在本机，可以在对话历史中删除。
+            无记忆只向选择的模型发送当前问题，不读取历史、画像、文档或工具。记录仍保存在{server ? "服务器" : "本机"}，可以在对话历史中删除。
           </p>
           <p>
             对话模型会收到问题、相关上下文和启用的画像。并排对照时每个模型都会收到同一批资料。外部工具依据各自权限运行。已保存的回答可能包含资料原文，即使原件后来被删除。
           </p>
-          <button
+          {(!server || (!loadError && catalog?.models.some((model) => model.id === "local"))) && <button
             className="text-link"
             onClick={() => compose({ ...freshOptions(), model_ids: ["local"] }, "")}
           >
-            使用本地摘录
+            {server ? "使用原文摘录" : "使用本地摘录"}
             <ArrowUpRight size={15} />
-          </button>
+          </button>}
         </section>
         <Transfer />
       </div>

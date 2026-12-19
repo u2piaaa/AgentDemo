@@ -111,8 +111,10 @@ export function clearAccessToken() {
   removeBrowserStorage("agent_access_token");
 }
 
-export async function getAuthStatus(): Promise<{ required: boolean; local?: boolean }> {
-  const response = await request("/api/auth/status");
+export type AuthStatus = { required: boolean; local?: boolean; server?: boolean; registration?: boolean };
+
+export async function getAuthStatus(): Promise<AuthStatus> {
+  const response = await request("/api/auth/status", { cache: "no-store" });
   if (!response.ok) throw new Error("无法连接工作区服务");
   return response.json();
 }

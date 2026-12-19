@@ -28,7 +28,7 @@ function verified(value: Projection, source: BodySource) {
     row.evidence.every(e => e.item_id === doc.item_id && e.version === doc.version && e.title === doc.title));
 }
 
-const unverified = new Error("未能核对单篇范围，结果已隐藏。请确认本机服务已更新后重试。");
+const unverified = new Error("未能核对单篇范围，结果已隐藏。请确认工作区服务已更新后重试。");
 function sourceError(reason: unknown) {
   if (reason === unverified) return unverified.message;
   const status = reason && typeof reason === "object" && "status" in reason ? Number(reason.status) : 0;
@@ -76,7 +76,7 @@ function LocalLink({ space, entry }: { space: string; entry: BodyEntry }) {
 }
 
 export function BodyPanel({ space, view, entry, onScope }: Props) {
-  const { revision, open, options, compose } = useWorkspace();
+  const { revision, open, options, compose, server } = useWorkspace();
   const [source, setSource] = useState(entry?.source);
   const banner = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -341,7 +341,7 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
       {progress && (
         <div className="map-meta body-count">
           <span>
-            {building ? paused || writeError ? "已暂停" : "正在本地提取" : "已分析正文"}
+            {building ? paused || writeError ? "已暂停" : server ? "正在服务器提取" : "正在本地提取" : "已分析正文"}
             {" · "}{progress.ready.toLocaleString()} / {progress.total.toLocaleString()} 份文档
           </span>
           {building && <>
@@ -356,7 +356,7 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
               </button>
             )}
           </>}
-          {data && !neighbor && !loading && !error && !!data.nodes.length && (!query || focus) &&
+          {!server && data && !neighbor && !loading && !error && !!data.nodes.length && (!query || focus) &&
             <LocalLink space={space} entry={{ view, focus, tag, kind, source }} />}
           {progress.redacted > 0 &&
             <span title="疑似敏感的标题或段落已跳过，包括网址和凭据等。">有 {progress.redacted.toLocaleString()} 份跳过了疑似敏感内容</span>}

@@ -1,0 +1,21 @@
+{
+  "origin": "http://127.0.0.1:8787",
+  "llm_base_url": "",
+  "llm_chat_model": "",
+  "llm_api_key": "",
+  "llm_api_key_required": true,
+  "llm_options": {
+    "protocol": "chat-completions",
+    "endpoint_mode": "base",
+    "auth": "auto"
+  },
+  "secondary_llm_base_url": "",
+  "secondary_llm_chat_model": "",
+  "secondary_llm_api_key": "",
+  "chat_services": [],
+  "embedding_base_url": "",
+  "embedding_model": "",
+  "embedding_api_key": "",
+  "rag_rerank_mode": "local",
+  "web_search_provider": "disabled"
+}

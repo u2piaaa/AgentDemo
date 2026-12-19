@@ -32,6 +32,15 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it("labels server search without mounting desktop discovery controls", () => {
+  const search = { ...tool, name: "web_search", server_name: null, provider: "local_plugin" };
+  render(<ToolCatalog tools={[search]} onTools={vi.fn()} server />);
+  expect(screen.getByText("服务器")).toBeTruthy();
+  expect(screen.queryByText("本机")).toBeNull();
+  expect(screen.queryByText("MCP 服务")).toBeNull();
+  expect(api.getMcpServers).not.toHaveBeenCalled();
+});
+
 it("loads metadata only, refreshes one service and reads catalogs on request", async () => {
   render(<McpServices/>);
   const alpha = within(await screen.findByRole("article", { name: "alpha" }));

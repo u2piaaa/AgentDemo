@@ -51,7 +51,9 @@ class TestIdentity:
         self.payload = data
 
 
-def certificate(root):
+def certificate(root, *, host="visit.example.test"):
+    if host not in {"visit.example.test", "workspace.example.test"}:
+        raise ValueError("Only the isolated test hosts can request a certificate.")
     program = shutil.which("openssl")
     if not program and os.name == "nt":
         program = Path(shutil.which("git")).resolve().parents[1] / "usr/bin/openssl.exe"
@@ -73,9 +75,9 @@ def certificate(root):
             "-out",
             cert,
             "-subj",
-            "/CN=visit.example.test",
+            f"/CN={host}",
             "-addext",
-            "subjectAltName=DNS:visit.example.test",
+            f"subjectAltName=DNS:{host}",
         ],
         check=True,
         capture_output=True,
@@ -242,6 +244,13 @@ async def caddy_relay(program, root, front, visitor, cert):
         "\n".join(lines[1:]).replace("guest.example.org", host).replace("17837", str(visitor), 1)
         + "\n"
     )
+    async with run_test_caddy(program, root, front, cert, config, "visit.example.test"):
+        yield
+
+
+@asynccontextmanager
+async def run_test_caddy(program, root, front, cert, config, hostname):
+    https = front[0].getsockname()[1]
     (root / "Caddyfile").write_text(config, encoding="utf-8")
     env = {
         k: v for k, v in os.environ.items() if k.upper() in {"PATH", "SYSTEMROOT", "TEMP", "TMP"}
@@ -276,7 +285,7 @@ async def caddy_relay(program, root, front, visitor, cert):
                     raise RuntimeError("Caddy could not start the loopback test")
                 try:
                     _, writer = await asyncio.open_connection(
-                        "127.0.0.1", https, ssl=tls, server_hostname="visit.example.test"
+                        "127.0.0.1", https, ssl=tls, server_hostname=hostname
                     )
                 except ConnectionRefusedError:
                     await asyncio.sleep(0.1)

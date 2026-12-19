@@ -185,6 +185,7 @@ export function useWorkspaceState(userId?: string) {
 }
 
 export type Workspace = ReturnType<typeof useWorkspaceState> & {
+  server?: boolean;
   identity?: LocalIdentity;
   navigate: (next: Page, spaceId?: string) => void;
   compose: (options: Options, prompt?: string) => void;

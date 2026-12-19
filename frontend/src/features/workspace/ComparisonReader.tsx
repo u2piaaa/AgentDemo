@@ -40,7 +40,7 @@ export function ComparisonReader({ request, rows, close, draft, verifying, inval
   request: ComparisonRequest; rows: Preview[]; close: () => void;
   draft: (edition: Edition, query: string) => void; verifying: boolean; invalidate: (reason: unknown) => void;
 }) {
-  const { sheet, open } = useWorkspace();
+  const { sheet, open, server } = useWorkspace();
   const [edition, setEdition] = useState<Edition>("current");
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<Result[]>();
@@ -178,7 +178,7 @@ export function ComparisonReader({ request, rows, close, draft, verifying, inval
             <Search size={16} />提取原文
           </button>
         </form>
-        <p className="muted">在本机逐份查找。问题留空或未找到匹配时显示开头摘录。</p>
+        <p className="muted">在{server ? "服务器" : "本机"}逐份查找。问题留空或未找到匹配时显示开头摘录。</p>
         <Status loading={busy} error={error} />
         {result && result.length > 1 && (
           <nav className="comparison-jumps" aria-label="跳转对照资料">

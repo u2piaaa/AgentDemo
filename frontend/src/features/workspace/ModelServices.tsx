@@ -43,6 +43,17 @@ const roles = [
   },
 ] as const;
 
+const serverHelp: Record<ServiceRole, string> = {
+  primary: "生成回答和摘要时，模型会收到问题、必要历史及选中的上下文。",
+  secondary: "选中后会收到问题和上下文。并排对照时，所选服务都会收到同一批资料。",
+  local: "由服务器上的推理服务生成回答。联网搜索和外部向量化会另行发送数据。",
+  embedding: "建立向量索引时会发送资料分段，语义检索时会发送问题。",
+  rerank: "启用语义检索后，重排服务会收到问题和候选片段。",
+  custom: "选中后，模型会收到问题、必要历史及选中的上下文。",
+  search: "每次搜索前都需要确认。搜索引擎会收到查询词，不自动读取网页正文。",
+  mcp: "服务器工作区不连接 MCP 服务。可在资料库手动粘贴网页正文。",
+};
+
 const protocols: Record<string, string> = {
   "chat-completions": "Chat Completions", responses: "Responses", messages: "Messages",
   searxng: "SearXNG", tavily: "Tavily", brave: "Brave", "http-json": "HTTP JSON", mock: "测试服务",
@@ -77,12 +88,13 @@ function detailsFor(id: ServiceRole, catalog: Catalog) {
 }
 
 function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
+  const { server } = useWorkspace();
   const search = catalog.search;
   if (id === "search" && search?.configured) return (
     <p className="service-current">
       当前每次最多 {search.max_results} 条，超时 {search.timeout} 秒。
       {search.require_confirmation ? "发送前确认。" : "允许自动发送。"}
-      {search.rewrite && !search.require_confirmation ? "自动搜索可由模型改写。" : "发送前在本机整理搜索词。"}
+      {search.rewrite && !search.require_confirmation ? "自动搜索可由模型改写。" : `发送前在${server ? "服务器" : "本机"}整理搜索词。`}
       {search.fetch && search.max_pages !== 0 && catalog.mcp_servers?.some((s) => s.name === "fetch" && s.status !== "disabled")
         ? `可申请读取最多 ${search.max_pages ?? 3} 页原文。` : "仅使用搜索摘要。"}
       {!!search.allowed_count && `只保留 ${search.allowed_count} 个域名及其子域名。`}
@@ -98,28 +110,35 @@ function LiveSettings({ id, catalog }: { id: ServiceRole; catalog: Catalog }) {
 }
 
 export function ModelServices() {
-  const { identity, catalog } = useWorkspace();
+  const { identity, catalog: cached, server, loadError } = useWorkspace();
+  const catalog = server && loadError ? null : cached;
   const [showMcp, setShowMcp] = useState(false);
   const native = inClient() || (onDevice() && !!identity);
   return (
     <section className="model-services" aria-labelledby="service-title">
       <div className="service-heading">
         <h3 id="service-title"><Box size={18} />模型与外部服务</h3>
-        <ModelSettingsLink />
+        {!server && <ModelSettingsLink />}
       </div>
-      <div className="service-local">
+      {(!server || catalog?.models.some((model) => model.id === "local")) && <div className="service-local">
         <ScanText size={18} />
-        <span><strong>本地摘录始终可用</strong>
-          {catalog?.local_encoder ? " · 本机语义检索已就绪" : " · 无需配置 API"}
-        </span>
-      </div>
+        {server ? (
+          <span><strong>原文摘录</strong> · 在服务器上查找原文，不调用对话模型。
+            {catalog?.models.every((model) => model.id === "local") && "当前未配置对话模型。"}
+          </span>
+        ) : (
+          <span><strong>本地摘录始终可用</strong>
+            {catalog?.local_encoder ? " · 本机语义检索已就绪" : " · 无需配置 API"}
+          </span>
+        )}
+      </div>}
       <p>
-        {native
+        {server ? "展开查看数据去向。需要增删服务或检查连接时，请联系部署者。" : native
           ? "打开模型设置，可增删服务、获取模型列表和测试连接。保存后可立即重连或下次启动时生效。"
           : "展开服务并选择协议，复制空白模板。在后端私有 backend/.env 填入服务信息后重启后端。"}
         浏览器不会收到密钥。
       </p>
-      {!catalog ? <p role="status">正在读取服务配置…</p> : roles.map(({ id, title, icon: Icon, fallback, help }) => {
+      {!catalog ? <p role="status">{server && loadError ? "无法核对服务器的模型配置，请刷新重试。" : "正在读取服务配置…"}</p> : roles.map(({ id, title, icon: Icon, fallback, help }) => {
         const detail = detailsFor(id, catalog);
         const incomplete = catalog.incomplete_services?.includes(id);
         return (
@@ -127,26 +146,26 @@ export function ModelServices() {
             onToggle={id === "mcp" ? e => setShowMcp(e.currentTarget.open) : undefined}>
             <summary>
               <Icon size={17} />
-              <strong>{title}</strong>
-              <span className="service-destination">{detail || fallback}</span>
+              <strong>{server && id === "local" ? "服务端推理" : title}</strong>
+              <span className="service-destination">{detail || (server ? "" : fallback)}</span>
               <span className={"service-state" + (incomplete ? " invalid" : detail ? " active" : "")}>
                 {incomplete ? "检查配置" : detail ? "已配置" : id === "mcp" && !catalog.mcp_client ? "已停用" : "未接入"}
               </span>
               <ChevronDown className="service-chevron" size={16} />
             </summary>
             <div className="service-explanation">
-              {incomplete && <p className="service-warning">{id === "mcp"
+              {incomplete && <p className="service-warning">{server ? "部分服务未启用，请联系部署者检查配置。" : id === "mcp"
                 ? "部分服务未启用。检查服务名是否重复，是否允许此连接和传输方式。"
                 : "部分配置未启用。请核对协议、地址、模型、维度及密钥。远程地址需使用 HTTPS。"}</p>}
               <LiveSettings id={id} catalog={catalog} />
-              <p>{help}</p>
+              <p>{server ? serverHelp[id] : help}</p>
               {id === "mcp" && showMcp && catalog.mcp_client && <McpServices />}
-              <ServiceTemplate id={id} title={title} />
+              {!server && <ServiceTemplate id={id} title={title} />}
             </div>
           </details>
         );
       })}
-      <p className="service-note">“已配置”表示已读取设置。实际可用性请用测试连接核对。外部服务仅按所选用途接收数据。</p>
+      <p className="service-note">“已配置”表示已读取设置。{server ? "当前页面不测试连接。" : "实际可用性请用测试连接核对。"}外部服务仅按所选用途接收数据。</p>
     </section>
   );
 }

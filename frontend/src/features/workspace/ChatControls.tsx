@@ -46,6 +46,7 @@ import {
   agentLimit,
   allowsAgent,
   freshOptions,
+  modelLabel,
   sameScope,
   spaceLabel,
   toggle,
@@ -176,7 +177,7 @@ function Choice({
 }
 
 function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
-  const { options, spaces, compose, setOptions, open, navigate, selection } = useWorkspace();
+  const { options, spaces, compose, setOptions, open, navigate, selection, server } = useWorkspace();
   const [scope, setScope] = useState(options.scope);
   const [earlier, setEarlier] = useState(options.recall_earlier ?? false);
   const change = bound && !sameScope(scope, options.scope);
@@ -226,7 +227,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
       <Choice
         label="无记忆"
         icon={ShieldOff}
-        hint="只发送本次问题，不读历史、不调用工具。对话仍保存在本机。"
+        hint={`只发送本次问题，不读历史、不调用工具。对话仍保存在${server ? "服务器" : "本机"}。`}
         active={scope.mode === "none"}
         click={() => setScope({ ...freshOptions().scope, mode: "none" })}
       />
@@ -309,7 +310,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
 }
 
 function ModelEditor() {
-  const { options, setOptions, catalog, local, identity, navigate } = useWorkspace();
+  const { options, setOptions, catalog, local, identity, navigate, server } = useWorkspace();
   const [compare, setCompare] = useState(!options.auto_route && options.model_ids.length > 1);
   const targets = catalog?.models ?? [];
   const ids = options.model_ids;
@@ -374,14 +375,14 @@ function ModelEditor() {
                     .filter((t) => group.includes(t.id))
                     .map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name}
+                        {modelLabel(t, server)}
                       </option>
                     ))}
                 </select>
               </label>
             ))}
             <p className="control-hint">
-              本机按问题文本判断。长问题、推导、重构或多项问题用深度分析模型。其余使用常用模型。每轮只选一个，同一服务内切换。
+              {server ? "服务器" : "本机"}按问题文本判断。长问题、推导、重构或多项问题用深度分析模型。其余使用常用模型。每轮只选一个，同一服务内切换。
             </p>
             <p className="control-hint">取消自动选择后可手动选模型、调整推理强度或并排对照。</p>
           </div>
@@ -406,13 +407,13 @@ function ModelEditor() {
           {targets.map((t) => (
             <Choice
               key={t.id}
-              label={t.name}
+              label={modelLabel(t, server)}
               icon={t.id === "local" ? ScanText : Box}
               hint={
                 t.id === "local"
-                  ? "本机查找原文，不联网、不生成回答"
+                  ? server ? "在服务器查找原文，不调用对话模型" : "本机查找原文，不联网、不生成回答"
                   : t.provider === "loopback"
-                    ? "本机推理 · " + t.host
+                    ? (server ? "服务器推理 · " : "本机推理 · ") + t.host
                     : t.group === "secondary" || t.id === "openai"
                       ? "第二对话 · " + t.host
                       : t.group?.includes(":") ? t.group.split(":")[1] + " · " + t.host : t.host
@@ -446,15 +447,15 @@ function ModelEditor() {
       )}
       <div className="model-setup">
         {targets.length === 1 && targets[0].id === "local" && (
-          <p className="control-hint">需要生成回答时，可以接入本机模型或兼容服务。</p>
+          <p className="control-hint">{server ? "当前未配置对话模型。需要生成回答时，请联系部署者。" : "需要生成回答时，可以接入本机模型或兼容服务。"}</p>
         )}
-        {inClient() || (identity && onDevice()) ? (
+        {!server && (inClient() || (identity && onDevice())) ? (
           <ModelSettingsLink />
         ) : (
           <>
-            {onDevice() && <p className="control-hint">使用 Windows 客户端时，右键系统托盘中的 AgentDemo 图标，选择「模型设置」。</p>}
+            {!server && onDevice() && <p className="control-hint">使用 Windows 客户端时，右键系统托盘中的 AgentDemo 图标，选择「模型设置」。</p>}
             <button className="text-link" type="button" onClick={() => navigate("settings")}>
-              查看模型配置方法<ArrowUpRight size={14} />
+              {server ? "查看服务器模型与数据去向" : "查看模型配置方法"}<ArrowUpRight size={14} />
             </button>
           </>
         )}
@@ -482,6 +483,7 @@ export function ChatControls({
 }) {
   const {
     options: opts,
+    server,
     setOptions,
     spaces,
     presets,
@@ -494,9 +496,10 @@ export function ChatControls({
   const scope = opts.scope;
   const stepLimit = agentLimit(catalog);
   const steps = Math.min(opts.agent_steps ?? 4, stepLimit);
-  const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "不可用");
+  const models = opts.model_ids.map((id) => modelLabel(catalog?.models.find((m) => m.id === id), server));
   const persona = presets.find((p) => p.id === opts.persona_id);
   const canRemember = scope.space_ids.length === 1 && scope.edition === "current" && !local;
+  const hasTools = !server || catalog?.search?.configured === true;
   return (
     <div className="chat-controls">
       <Menu icon={Plus} title="添加与操作" disabled={busy} style="add-control">
@@ -522,7 +525,7 @@ export function ChatControls({
                     hint={
                       opts.semantic
                         ? "不加入资料库，提取的文本会发送至向量服务"
-                        : "不加入资料库，仅在本机建立索引"
+                        : server ? "上传到当前服务器，仅在本对话建立索引" : "不加入资料库，仅在本机建立索引"
                     }
                     click={() => {
                       close();
@@ -530,7 +533,7 @@ export function ChatControls({
                     }}
                   />
                 )}
-                {!local && (
+                {!local && !server && (
                   <Choice
                     icon={Globe2}
                     label="读取网页"
@@ -669,16 +672,18 @@ export function ChatControls({
               {canRemember && (
                 <p className="control-hint">问题和主回答会成为可检索的记忆片段。没有结果的工具提示仅留在对话中。删除源对话会一并删除片段。</p>
               )}
-              <label className="check-option">
+              {hasTools && <label className="check-option">
                 <input
                   type="checkbox"
                   checked={toolsEnabled(opts)}
                   onChange={(e) => setOptions({ ...opts, tools_enabled: e.target.checked })}
                 />
                 允许使用工具
-              </label>
+              </label>}
               <p className="control-hint">
-                关闭后仅用对话与选定资料回答，不执行搜索、网页读取、插件或 MCP 工具。待审批操作需单独取消。
+                {!hasTools ? "当前服务器未接入联网搜索。" : server
+                  ? "仅支持联网搜索，每次发送查询前都需要确认。待审批操作需单独取消。"
+                  : "关闭后仅用对话与选定资料回答，不执行搜索、网页读取、插件或 MCP 工具。待审批操作需单独取消。"}
               </p>
               {(catalog?.embedding_host || catalog?.rerank_host) && (
                 <>
@@ -700,7 +705,7 @@ export function ChatControls({
           )}
         </Menu>
       )}
-      {!local && scope.mode !== "none" && (
+      {!local && scope.mode !== "none" && (hasTools || opts.agent_mode) && (
         <Menu icon={Workflow} title="分步执行" style={opts.agent_mode ? "agent-control active" : "agent-control"}
           label={opts.agent_mode ? `分步 · ${steps}` : "分步"} disabled={busy || !catalog}>
           {() => (
@@ -713,7 +718,7 @@ export function ChatControls({
                   })} />
                 开启分步执行
               </label>
-              {!allowsAgent(opts)
+              {!hasTools ? <p className="control-hint">当前服务器未接入联网搜索，请关闭分步执行。</p> : !allowsAgent(opts)
                 ? <p className="control-hint">请先选择一个对话模型，并关闭自动选择或并排回答。</p>
                 : (
                   <>
@@ -731,7 +736,7 @@ export function ChatControls({
                       </select>
                     </label>
                     <p className="control-hint">
-                      问题、候选工具说明和已执行的结果片段会发给所选模型。搜索和逐页读取各占一步，达到上限后按已有内容回答。
+                      问题、候选工具说明和已执行的结果片段会发给所选模型。{server ? "每次搜索占一步" : "搜索和逐页读取各占一步"}，达到上限后按已有内容回答。
                     </p>
                   </>
                 )}
@@ -773,7 +778,7 @@ export function SelectedSources() {
   );
 }
 export function RoutingHint() {
-  const { catalog, options, local, unavailable, loadError, refresh, selection, preferences } = useWorkspace();
+  const { catalog, options, local, unavailable, loadError, refresh, selection, preferences, server } = useWorkspace();
   if (loadError)
     return (
       <button className="text-link inline-error" type="button" onClick={refresh}>
@@ -799,7 +804,7 @@ export function RoutingHint() {
       <span>
         {options.scope.mode === "none"
           ? "无记忆已关闭本地检索，生成回答需要对话模型"
-          : catalog.local_encoder ? "本机语义检索 · 不调用对话模型或工具" : "本机关键词检索 · 不调用对话模型或工具"}
+          : `${server ? "服务器" : "本机"}${catalog.local_encoder ? "语义" : "关键词"}检索 · 不调用对话模型或工具`}
         {memory}
       </span>
     );
@@ -866,7 +871,7 @@ export function AnswerBody({
   conversation: string | null;
   busy: boolean;
 }) {
-  const { open, resume, spaces, focusHistory, navigate } = useWorkspace();
+  const { open, resume, spaces, focusHistory, navigate, server } = useWorkspace();
   const action = useAction();
   const meta = message.metadata ?? message.metadata_ ?? {};
   const trace = meta.workspace as WorkspaceTrace | undefined;
@@ -1018,12 +1023,12 @@ export function AnswerBody({
           )}
           {trace.answer_origin === "runtime" ? (
             <span title="本条回答由程序直接返回。搜索和工具调用可在执行过程中核对。">
-              本机直接返回
+              {server ? "服务器直接返回" : "本机直接返回"}
             </span>
           ) : (
             <span>
               {trace.auto_choice && "自动选择 · "}
-              {trace.models.map((m) => m.name).join(" / ")}
+              {trace.models.map((m) => modelLabel(m, server)).join(" / ")}
               {trace.auto_choice && "（" + trace.auto_choice.reason + "）"}
             </span>
           )}

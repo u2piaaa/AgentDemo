@@ -39,6 +39,7 @@ function Breakdown({ label, entries }: { label: string; entries: string[] }) {
 }
 
 function Preview({ report, restored }: { report: Report; restored: boolean }) {
+  const { server } = useWorkspace();
   return (
     <>
       <strong role="status">
@@ -49,7 +50,7 @@ function Preview({ report, restored }: { report: Report; restored: boolean }) {
       <Breakdown label="沿用相同空间" entries={report.reused} />
       <Breakdown label="新增资料" entries={report.titles} />
       <Breakdown label="同名改名" entries={report.renamed} />
-      <Breakdown label="保留本机已有资料" entries={report.skipped} />
+      <Breakdown label={server ? "保留服务器已有资料" : "保留本机已有资料"} entries={report.skipped} />
       <Breakdown label="新增画像或应用" entries={report.presets} />
       <Breakdown label="新增特征（默认关闭）" entries={report.traits} />
       {report.detached > 0 && <p>{report.detached} 条对话片段会独立保存，无法跳转回原始对话。</p>}
@@ -60,7 +61,7 @@ function Preview({ report, restored }: { report: Report; restored: boolean }) {
 }
 
 export function Transfer() {
-  const { spaces, refresh, navigate } = useWorkspace();
+  const { spaces, refresh, navigate, server } = useWorkspace();
   const [scope, setScope] = useState("");
   const [profiles, setProfiles] = useState(false);
   const [file, setFile] = useState<File>();
@@ -84,7 +85,7 @@ export function Transfer() {
     );
   function download() {
     run(async () => {
-      setProgress("正在整理本机资料与历史版本…");
+      setProgress(server ? "正在整理服务器资料与历史版本…" : "正在整理本机资料与历史版本…");
       const params = new URLSearchParams({ profiles: String(profiles) });
       if (scope) params.set("space_id", scope);
       const owner = new AbortController();
@@ -114,7 +115,7 @@ export function Transfer() {
   function restore() {
     if (!file || !plan || !changed || restored) return;
     run(async () => {
-      setProgress("正在迁入资料并重建本机索引，请稍候…");
+      setProgress(`正在迁入资料并重建${server ? "服务器" : "本机"}索引，请稍候…`);
       const form = new FormData();
       form.append("file", file);
       form.append("stamp", plan.stamp);
@@ -129,7 +130,7 @@ export function Transfer() {
     <section className="transfer">
       <h3>
         <Database size={18} />
-        本机数据迁移
+        {server ? "工作区数据迁移" : "本机数据迁移"}
       </h3>
       <p>
         导出资料正文、全部版本、标签和空间归属。文件为<strong>未加密的 JSON 明文</strong>
@@ -169,6 +170,7 @@ export function Transfer() {
       </div>
       {scope && <p>仅包含此空间及其资料，其他空间的归属关系不会导出。</p>}
       <p>
+        {server && "选中文件后会立即上传到当前服务器预览，确认后才迁入。"}
         只迁入可信文件。迁入会追加新内容，跳过相同记录和目录路径。画像和应用需手动选择，当前偏好保持不变。迁入的资料可用于通用检索。
       </p>
       <input

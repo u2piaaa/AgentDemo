@@ -19,11 +19,13 @@ export function parseTranscriptFile(file: File) {
 }
 
 export function TranscriptReview({
+  server,
   data,
   proceed,
   cancel,
   busy,
 }: {
+  server?: boolean;
   data: Transcript;
   proceed: (file: File) => void;
   cancel: () => void;
@@ -64,7 +66,7 @@ export function TranscriptReview({
       </div>
       <p className="muted">
         原始 JSONL
-        留在浏览器。请取消不需要的消息或修改敏感文字，确认预览后仅把选中的文字、来源平台、标题和日期交给本地后端。工具、附件等未识别内容会跳过。
+        留在浏览器。请取消不需要的消息或修改敏感文字，确认预览后仅把选中的文字、来源平台、标题和日期交给{server ? "当前服务器" : "本地后端"}。工具、附件等未识别内容会跳过。
       </p>
       <label>
         对话标题

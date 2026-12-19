@@ -18,6 +18,7 @@ def pytest_configure(config):
     config.add_cleanup(patch.undo)
     config.add_cleanup(get_settings.cache_clear)
     patch.setitem(Settings.model_config, "env_file", None)
+    patch.delenv("AGENTDEMO_SERVER_CONFIG", raising=False)
     for name in tuple(os.environ):
         if name.lower() in Settings.model_fields:
             patch.delenv(name)

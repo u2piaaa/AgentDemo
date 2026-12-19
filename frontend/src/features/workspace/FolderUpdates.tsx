@@ -29,7 +29,7 @@ export function TrackingButton({ ids }: { ids: string[] }) {
 
 const step = 10;
 export function FolderUpdates({ ids }: { ids: string[] }) {
-  const { open, tracker, refresh } = useWorkspace();
+  const { open, tracker, refresh, server } = useWorkspace();
   const { rows, paused, checked, checking } = useSyncExternalStore(tracker.subscribe, tracker.snapshot);
   const [spaces, setSpaces] = useState(ids);
   const [files, setFiles] = useState<Source[]>([]);
@@ -210,8 +210,8 @@ export function FolderUpdates({ ids }: { ids: string[] }) {
           </>
         )}
         <p className="muted">
-          {active ? "关闭此窗口可继续跟踪。" : "请先排除敏感文件。选中的文件会立即导入本地资料库。"}
-          当前页面可见时每分钟检查一次，正文变化就保留旧版并建立本机索引。已有其他版本变动时暂停该文件，等待确认。
+          {active ? "关闭此窗口可继续跟踪。" : server ? "请先排除敏感文件。选中的文件会立即上传到当前服务器。" : "请先排除敏感文件。选中的文件会立即导入本地资料库。"}
+          当前页面可见时每分钟检查一次，{server ? "变更文件会自动上传到服务器，保留旧版并建立索引。" : "正文变化就保留旧版并建立本机索引。"}已有其他版本变动时暂停该文件，等待确认。
           不自动加入新文件，不删除缺失项。刷新页面或退出登录会停止跟踪，已入库的资料保留。
         </p>
         <div className="dialog-actions">

@@ -8,6 +8,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field, ValidationError
 
 from app.schemas import ToolManifestRead
+from app.services.web_search import get_search_provider, search_web
 
 TOOL_PROVIDER_LOCAL_PLUGIN = "local_plugin"
 TOOL_PROVIDER_MCP_SERVER = "mcp_server"
@@ -39,6 +40,14 @@ class RegisteredTool:
     code_digest: str | None = None
     operation: str = "tools/call"
 
+    def is_server_search(self) -> bool:
+        # A matching name alone could also describe a plugin or an MCP action.
+        return (
+            self.provider == TOOL_PROVIDER_LOCAL_PLUGIN
+            and self.manifest.name == "web_search"
+            and self.handler is search_web
+        )
+
     def to_read_model(self) -> ToolManifestRead:
         return ToolManifestRead(
             name=self.manifest.name,
@@ -58,12 +67,17 @@ class RegisteredTool:
 
 
 class PluginRegistry:
-    def __init__(self, plugin_dir: Path) -> None:
+    def __init__(self, plugin_dir: Path, *, server: bool = False) -> None:
         self.plugin_dir = plugin_dir
+        self._server = server
         self._tools: dict[str, RegisteredTool] = {}
 
     def load(self) -> None:
         self._tools.clear()
+        if self._server:
+            if not get_search_provider().problem:
+                self._load_server_search()
+            return
         if not self.plugin_dir.exists():
             return
         for manifest_path in self.plugin_dir.glob("*/manifest.json"):
@@ -73,7 +87,28 @@ class PluginRegistry:
                 continue
             self._tools[tool.manifest.name] = tool
 
+    def _load_server_search(self) -> None:
+        """Use the public search schema, never plugin discovery or an external entrypoint."""
+        path = self.plugin_dir / "web_search" / "manifest.json"
+        try:
+            if path.resolve() != self.plugin_dir.resolve() / "web_search" / "manifest.json":
+                return
+            manifest = PluginManifest.model_validate_json(path.read_bytes())
+            if (
+                not manifest.enabled
+                or manifest.name != "web_search"
+                or manifest.entrypoint != "tool.py:run"
+            ):
+                return
+            digest = sha256(Path(__file__).with_name("web_search.py").read_bytes()).hexdigest()
+        except (OSError, RuntimeError, ValidationError):
+            return
+        manifest.requires_confirmation = True
+        self.register_tool(RegisteredTool(manifest, search_web, path.parent, code_digest=digest))
+
     def register_tool(self, tool: RegisteredTool) -> None:
+        if self._server and not tool.is_server_search():
+            return
         self._tools[tool.manifest.name] = tool
 
     def list_tools(self) -> list[RegisteredTool]:

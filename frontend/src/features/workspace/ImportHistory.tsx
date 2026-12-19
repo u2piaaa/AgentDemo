@@ -19,7 +19,7 @@ type ImportPlan = { stamp: string; items: PreviewRow[] };
 const pageSize = 8;
 
 export function ImportHistory() {
-  const { open, refresh, navigate, notify, focusHistory } = useWorkspace();
+  const { open, refresh, navigate, notify, focusHistory, server } = useWorkspace();
   const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [transcript, review] = useState<Transcript>();
@@ -83,6 +83,7 @@ export function ImportHistory() {
         <div className="work-form">
           <Status error={action.error} />
           <TranscriptReview
+            server={server}
             data={transcript}
             busy={action.busy}
             proceed={choose}
@@ -127,7 +128,7 @@ export function ImportHistory() {
         </div>
         {!plan && (
           <p className="muted">
-            JSONL 先在浏览器检查文字，ZIP 和 JSON 直接交给本地后端预览。ZIP 根目录需包含
+            JSONL 先在浏览器检查文字，ZIP 和 JSON {server ? "直接上传到当前服务器预览" : "直接交给本地后端预览"}。ZIP 根目录需包含
             conversations.json。只导入当前分支中用户和助手的可见文本，跳过系统消息与附件。每批最大 64
             MiB，最多 5000 条对话、5 万条消息。
           </p>

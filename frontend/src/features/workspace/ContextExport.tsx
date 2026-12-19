@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Check, Copy, Download, FileOutput } from "lucide-react";
 import { workspaceApi } from "../../api";
-import { useAction } from "./Workspace";
+import { useAction, useWorkspace } from "./Workspace";
 import { downloadText, Modal, Status } from "./Shared";
 import { contextMarkdown, type ContextPassage } from "./contextMarkdown";
 
@@ -24,6 +24,7 @@ export function ContextExport({ ids, disabled }: { ids: string[]; disabled: bool
 }
 
 function ContextEditor({ ids, close }: { ids: string[]; close: () => void }) {
+  const { server } = useWorkspace();
   const action = useAction();
   const [filter, search] = useState("");
   const [first, original] = useState(false);
@@ -66,7 +67,7 @@ function ContextEditor({ ids, close }: { ids: string[]; close: () => void }) {
           <>
             <p>
               从所选 {ids.length}{" "}
-              份资料中各取一段。用关键词或问题在本地查找，可用中文查询已选的英文资料。留空或未命中时取开头。问题不会写入导出文本。
+              份资料中各取一段。用关键词或问题在{server ? "服务器" : "本地"}查找，可用中文查询已选的英文资料。留空或未命中时取开头。问题不会写入导出文本。
             </p>
             <label>
               检索关键词
@@ -99,7 +100,7 @@ function ContextEditor({ ids, close }: { ids: string[]; close: () => void }) {
                 隐藏资料标题
               </label>
             </div>
-            <p className="muted">只在本机检索和预览，不调用远程模型。不会额外附加路径、对话、画像或工具记录。</p>
+            <p className="muted">{server ? "检索请求会发送到当前服务器" : "只在本机检索和预览"}，不调用远程模型。不会额外附加路径、对话、画像或工具记录。</p>
             <Status error={action.error} />
             <div className="dialog-actions">
               <button type="button" className="secondary-action" disabled={action.busy} onClick={close}>

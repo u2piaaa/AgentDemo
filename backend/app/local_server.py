@@ -3,12 +3,10 @@
 import argparse
 import asyncio
 from pathlib import Path
-import re
 import sys
 
 from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.staticfiles import StaticFiles
 import uvicorn
 
 from app.api.routes.health import readiness
@@ -19,6 +17,8 @@ from app.remote.service import RemoteService
 from app.desktop_protocol import ROOT, identity, publish_instance, watch_parent
 from app.db.database import SessionLocal, engine
 from app.main import create_app
+from app.core.config import get_settings
+from app.web_assets import WorkspaceFiles, built_workspace
 
 
 class WorkspaceServer(uvicorn.Server):
@@ -31,34 +31,10 @@ class WorkspaceServer(uvicorn.Server):
         await super().shutdown(sockets=sockets)
 
 
-class WorkspaceFiles(StaticFiles):
-    async def get_response(self, path, scope):
-        response = await super().get_response(path, scope)
-        response.headers["Referrer-Policy"] = "no-referrer"
-        if response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Cache-Control"] = "no-cache"
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data:; connect-src 'self'; worker-src 'self'; "
-                "frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
-            )
-        elif path.replace("\\", "/").startswith("assets/"):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        if path.endswith(".js"):
-            response.headers["Content-Type"] = "text/javascript; charset=utf-8"
-        return response
-
-
 def create_local_app(dist: Path | None = None) -> FastAPI:
-    root = dist or Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    index = root / "index.html"
-    if not index.is_file():
-        raise FileNotFoundError("请先在 frontend 目录执行 npm ci 和 npm run build。")
-    assets = re.findall(
-        r"""(?:src|href)=["']/assets/([a-zA-Z0-9._-]+)["']""", index.read_text(encoding="utf-8")
-    )
-    if not assets or any(not (root / "assets" / name).is_file() for name in assets):
-        raise FileNotFoundError("前端入口引用的构建文件不完整，请重新执行 npm run build。")
+    if get_settings().is_server:
+        raise RuntimeError("Use python -m app.server for the server configuration.")
+    root = built_workspace(dist)
     app = create_app()
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.get("/api/health/desktop", include_in_schema=False)(identity)

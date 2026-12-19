@@ -3,7 +3,7 @@ import { ArrowUp, BadgeCheck, BookOpen, Plus, RotateCcw, Settings2, X } from "lu
 import { workspaceApi } from "../../api";
 import { Modal, Status } from "./Shared";
 import { useAction, useResource, useWorkspace } from "./Workspace";
-import { toolsEnabled, spaceLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
+import { toolsEnabled, spaceLabel, modelLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
 
 function Evidence({ id }: { id: string }) {
   const [shown, show] = useState(false);
@@ -126,7 +126,7 @@ export function GlobalSummary() {
 }
 
 export function GlobalTraits() {
-  const { open, refresh, notify, preferences } = useWorkspace();
+  const { open, refresh, notify, preferences, server } = useWorkspace();
   const [traits, change] = useState(preferences.traits);
   const [revision] = useState(preferences.revision);
   const action = useAction();
@@ -148,7 +148,7 @@ export function GlobalTraits() {
         }}
       >
         <p className="muted">
-          在「画像与记忆」中勾选使用后，已启用的特征会随问题发送。与场景画像冲突时优先采用场景画像。无记忆和本地摘录不会读取偏好。
+          在「画像与记忆」中勾选使用后，已启用的特征会随问题发送。与场景画像冲突时优先采用场景画像。无记忆和{server ? "原文摘录" : "本地摘录"}不会读取偏好。
         </p>
         <TraitFields traits={traits} change={change} />
         <Status error={action.error} />
@@ -275,11 +275,11 @@ export function SavePreference({ sheet }: { sheet: Extract<Sheet, { type: "prefe
 }
 
 export function NewChatDefaults() {
-  const { options, preferences, notify, refresh, spaces, presets, catalog, unavailable } = useWorkspace();
+  const { options, preferences, notify, refresh, spaces, presets, catalog, unavailable, server } = useWorkspace();
   const action = useAction();
   const defaults = preferences.defaults;
   function describe(opts: Options) {
-    const models = opts.model_ids.map((id) => catalog?.models.find((m) => m.id === id)?.name ?? "模型不可用");
+    const models = opts.model_ids.map((id) => modelLabel(catalog?.models.find((m) => m.id === id), server, "模型不可用"));
     const profile = opts.persona_id && (presets.find((p) => p.id === opts.persona_id)?.name ?? "画像不可用");
     const effort = opts.effort && { low: "低强度", medium: "中强度", high: "高强度" }[opts.effort];
     return [
