@@ -1093,6 +1093,9 @@ export function AnswerBody({
                 </small>
                 <ChevronDown size={15} />
               </summary>
+              {c.retrieval_method === "local_multilingual" && (
+                <span className="muted">本地多语匹配 · 请核对原句和版本。</span>
+              )}
               {c.retrieval_method === "selected_excerpt" && (
                 <span className="muted">未命中关键词或语义匹配，摘录所选资料的开头段落。</span>
               )}

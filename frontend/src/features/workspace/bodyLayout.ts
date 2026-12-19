@@ -1,0 +1,219 @@
+import { cloudLayout, graphLayout, type Box } from "./mapLayout";
+
+export type BodyEvidence = {
+  item_id: string;
+  title: string;
+  version: number;
+  excerpt: string;
+  start: number;
+  end: number;
+  tags: string[];
+};
+export type BodyNode = {
+  id: string;
+  label: string;
+  kind: "person" | "house" | "place" | "region" | "event" | "culture" | "object" | "group" | "topic";
+  mentions: number;
+  matched?: boolean;
+  documents: number;
+  score: number;
+  evidence: BodyEvidence[];
+};
+export type BodyEdge = {
+  left: string;
+  right: string;
+  predicate: string;
+  inferred: boolean;
+  documents: number;
+  evidence: BodyEvidence[];
+};
+export type BodyProjection = { nodes: BodyNode[]; edges: BodyEdge[] };
+
+export const relation = (edge: BodyEdge) => edge.inferred ? "同段出现" : edge.predicate;
+
+export function filterProjection(
+  data: BodyProjection,
+  focus: string,
+  kind: string,
+  predicate: string,
+  explicit: boolean,
+): BodyProjection {
+  const center = data.nodes.find(n => n.id === focus);
+  const others = data.nodes.filter(n => n !== center && (!kind || n.kind === kind));
+  const nodes = center ? [center, ...others] : others;
+  const ids = new Set(nodes.map(n => n.id));
+  const edges = data.edges
+    .filter(e => e.left !== e.right && ids.has(e.left) && ids.has(e.right) &&
+      (!center || e.left === focus || e.right === focus) &&
+      (!explicit || !e.inferred) && (!predicate || relation(e) === predicate))
+    .sort((a, b) => Number(a.inferred) - Number(b.inferred));
+  // An isolated entity is still useful. Only constrain the node set when
+  // specifically visiting neighbours or asking for a particular relation.
+  if (!center && !predicate && !explicit) return { nodes, edges };
+  const endpoints = new Set(edges.flatMap(e => [e.left, e.right]));
+  return { nodes: nodes.filter(n => n === center || endpoints.has(n.id)), edges };
+}
+
+export function bodyCloud(nodes: BodyNode[], focus: string, width: number, height: number) {
+  const ordered = [...nodes].sort((a, b) => b.score - a.score || b.mentions - a.mentions);
+  const selected = ordered.find(n => n.id === focus);
+  if (selected) ordered.unshift(...ordered.splice(ordered.indexOf(selected), 1));
+  const largest = Math.max(1, ...nodes.map(n => n.score));
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const words = ordered.map(n => ({
+    id: n.id, label: n.label, kind: "word" as const,
+    score: Math.sqrt(n === selected ? largest : n.score), connections: new Map(),
+  }));
+  return cloudLayout(words, width, height).map(({ topic, ...word }) => ({ ...word, node: byId.get(topic.id)! }));
+}
+
+type Dot = Box & { node: BodyNode; radius: number };
+type Line = {
+  edge: BodyEdge;
+  from: Dot;
+  to: Dot;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  badge?: Box;
+};
+
+function intersects(a: Box, b: Box, gap: number) {
+  return Math.abs(a.x - b.x) < (a.w + b.w) / 2 + gap &&
+    Math.abs(a.y - b.y) < (a.h + b.h) / 2 + gap;
+}
+
+// Fit an ellipse to the *container*, testing the actual label boxes. Pin
+// the selected item at the centre, including on the last page of neighbours.
+function orbit(w: number, h: number, count: number) {
+  const width = Math.min(117, Math.floor(w / 3));
+  const center = { x: w / 2, y: h / 2, w: Math.min(w - 16, width + 14), h: 80 };
+  for (let size = Math.min(12, count); size > 0; size--) {
+    for (const offset of [0, 0.5]) {
+      const slots = [center];
+      for (let i = 0; i < size; i++) {
+        const theta = ((i + offset) * 2 * Math.PI) / size - Math.PI / 2;
+        const box = {
+          x: center.x + (w / 2 - width / 2 - 12) * Math.cos(theta),
+          y: center.y + (h / 2 - 46) * Math.sin(theta),
+          w: width, h: 64,
+        };
+        if (slots.some(slot => intersects(slot, box, 9))) break;
+        slots.push(box);
+      }
+      if (slots.length > size) return slots;
+    }
+  }
+  return [center];
+}
+
+function connectors(dots: Dot[], edges: BodyEdge[], width: number, height: number, selected?: BodyEdge) {
+  const byId = new Map(dots.map(d => [d.node.id, d]));
+  const lines: Line[] = [];
+  const occupied: Box[] = [...dots];
+  // Several predicates can describe the same pair. Keep all of them in
+  // the inspector, drawing just the selected or strongest one at a time.
+  const pairs = new Set<string>();
+  const covered = new Set<string>();
+  const first: BodyEdge[] = [], extra: BodyEdge[] = [];
+  for (const edge of selected ? [selected, ...edges] : edges) {
+    if (!byId.has(edge.left) || !byId.has(edge.right)) continue;
+    const key = JSON.stringify([edge.left, edge.right].sort());
+    if (pairs.has(key)) continue;
+    pairs.add(key);
+    if (covered.has(edge.left) && covered.has(edge.right)) extra.push(edge);
+    else first.push(edge);
+    covered.add(edge.left).add(edge.right);
+  }
+  // Give each endpoint a line before spending space on additional links.
+  for (const edge of first.concat(extra).slice(0, Math.floor(dots.length * 1.25))) {
+    const from = byId.get(edge.left)!;
+    const to = byId.get(edge.right)!;
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const distance = Math.hypot(dx, dy);
+    const gap = to.radius + 5 + (dy < 0 ? 18 * -dy / distance : 0);
+    const line: Line = {
+      edge, from, to, x1: from.x, y1: from.y - 10,
+      x2: to.x - dx * gap / distance, y2: to.y - 10 - dy * gap / distance,
+    };
+    const w = Math.min(108, 18 + Array.from(relation(edge)).length * 13);
+    for (const t of [0.5, 0.38, 0.62]) {
+      const badge = { x: from.x + dx * t, y: from.y + dy * t - 10, w, h: 27 };
+      if (badge.x < w / 2 + 4 || badge.x > width - w / 2 - 4 ||
+        badge.y < 18 || badge.y > height - 18) continue;
+      if (!occupied.some(other => intersects(badge, other, 4))) {
+        line.badge = badge;
+        occupied.push(badge);
+        break;
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+// A dense hub can settle against one wall. Re-centre the bounding boxes
+// and spread along the available axes without shrinking any hit targets.
+function fit(dots: Dot[], width: number, height: number) {
+  if (!dots.length) return;
+  for (const [axis, span, extent] of [["x", "w", width], ["y", "h", height]] as const) {
+    const values = dots.map(d => d[axis]);
+    const range = Math.max(...values) - Math.min(...values);
+    const free = extent - Math.max(...dots.map(d => d[span])) - 20;
+    const scale = range ? Math.max(1, Math.min(1.8, free / range)) : 1;
+    const lo = Math.min(...dots.map(d => d[axis] * scale - d[span] / 2));
+    const hi = Math.max(...dots.map(d => d[axis] * scale + d[span] / 2));
+    for (const d of dots) d[axis] = d[axis] * scale + (extent - lo - hi) / 2;
+  }
+}
+
+export function bodyGraph(
+  { nodes, edges }: BodyProjection,
+  focus: string,
+  selected: BodyEdge | undefined,
+  width: number,
+  height: number,
+  requested: number,
+) {
+  let page = 0, pages = 1;
+  let dots: Dot[];
+  const center = nodes.find(n => n.id === focus);
+  if (center) {
+    const neighbours = nodes.filter(n => n !== center);
+    const slots = orbit(width, height, neighbours.length);
+    const capacity = Math.max(1, slots.length - 1);
+    pages = Math.max(1, Math.ceil(neighbours.length / capacity));
+    const target = selected
+      ? neighbours.findIndex(n => n.id === selected.left || n.id === selected.right)
+      : -1;
+    page = target < 0 ? Math.max(0, Math.min(pages - 1, requested)) : Math.floor(target / capacity);
+    const start = page * capacity;
+    const visible = [center, ...neighbours.slice(start, start + capacity)];
+    dots = visible.map((node, i) => ({ node, ...slots[i], radius: i ? 18 : 26 }));
+  } else {
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const limit = Math.max(5, Math.min(21, Math.floor(width * height / 15000)));
+    const priority = new Set<string>();
+    // Prefer a few prominent terms and the endpoints of strong connections.
+    nodes.slice(0, Math.ceil(limit / 3)).forEach(n => priority.add(n.id));
+    for (const edge of edges) priority.add(edge.left).add(edge.right);
+    nodes.forEach(n => priority.add(n.id));
+    const overview = [...priority].slice(0, limit);
+    const visible = selected && (!overview.includes(selected.left) || !overview.includes(selected.right))
+      ? [...new Set([selected.left, selected.right, ...overview])].slice(0, limit)
+      : overview;
+    const links = edges.filter(e => visible.includes(e.left) && visible.includes(e.right));
+    const high = Math.max(1, ...nodes.map(n => n.score));
+    dots = graphLayout(
+      visible.map(id => {
+        const node = byId.get(id)!;
+        return { id, label: node.label, count: node.documents, kind: "topic", weight: Math.sqrt(Math.max(0, node.score) / high) };
+      }),
+      links.map(edge => ({ from: edge.left, to: edge.right, label: relation(edge), inferred: edge.inferred })),
+      width, height,
+    ).map(dot => ({ ...dot, node: byId.get(dot.id)! }));
+    fit(dots, width, height);
+  }
+  return { dots, links: connectors(dots, edges, width, height, selected), page, pages };
+}

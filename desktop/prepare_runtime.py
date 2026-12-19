@@ -160,15 +160,17 @@ def build_postgres(cache: Path, target: Path):
         run(target / "bin/postgres.exe", "--version")
 
 
-def prepare_encoder(cache: Path, target: Path):
+def prepare_encoder(cache: Path, target: Path, *, multilingual=False):
     # The source module contains only constants and lazy imports. The installer
     # does not need a network connection and never imports code from the Hub.
     from runpy import run_path
 
-    spec = run_path(str(ROOT / "backend/app/services/local_encoder.py"))
+    module = "multilingual.py" if multilingual else "local_encoder.py"
+    model = "multilingual-e5-small" if multilingual else "bge-small-zh-v1.5"
+    spec = run_path(str(ROOT / "backend/app/services" / module))
     target.mkdir(parents=True, exist_ok=True)
     cache.mkdir(parents=True, exist_ok=True)
-    base = f"https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/{spec['REVISION']}"
+    base = f"https://huggingface.co/Xenova/{model}/resolve/{spec['REVISION']}"
     for name, (remote, expected) in spec["ASSETS"].items():
         source = fetch(cache / name, f"{base}/{remote}", expected)
         if source.resolve() != (target / name).resolve():
@@ -216,6 +218,13 @@ def build_python(cache, target):
     install_wheels(py, ROOT / "mcp/fetch", target / "fetch")
     model = target / "models/bge-small-zh-v1.5-q8"
     prepare_encoder(cache / "bge", model)
+    multilingual = target / "models/multilingual-e5-small-q8"
+    prepare_encoder(cache / "e5", multilingual, multilingual=True)
+    run(py, "-I", "-B", "-c", "from pathlib import Path; import runpy, sys, time; "
+        "encoder = runpy.run_path(sys.argv[1])['Encoder'](Path(sys.argv[2])); "
+        "scores = encoder.rank('在哪里买火车票？', ['Train tickets are sold here.', "
+        "'We had coffee.'], time.monotonic()+30); assert scores[0] > scores[1]",
+        ROOT / "backend/app/services/multilingual.py", multilingual)
     run(py, "-I", "-B", "-c", "import asyncpg, langgraph, mcp, fastapi, pgvector, sqlalchemy; "
         "from pathlib import Path; import runpy, sys; "
         "encoder = runpy.run_path(sys.argv[1])['Encoder'](Path(sys.argv[2])); "
@@ -236,7 +245,8 @@ def files(directory):
 def input_key():
     key = sha256()
     for path in (Path(__file__), ROOT / "backend/uv.lock", ROOT / "mcp/fetch/uv.lock",
-                 ROOT / "backend/app/services/local_encoder.py", ROOT / "desktop/model-NOTICE.txt"):
+                 ROOT / "backend/app/services/local_encoder.py",
+                 ROOT / "backend/app/services/multilingual.py", ROOT / "desktop/model-NOTICE.txt"):
         key.update(path.read_bytes().replace(b"\r\n", b"\n"))
     return key.hexdigest()
 
@@ -267,11 +277,16 @@ def verify(cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path)
-    parser.add_argument("--model-only", action="store_true", help="Prepare just the optional source checkout model")
+    models = parser.add_mutually_exclusive_group()
+    models.add_argument("--model-only", action="store_true", help="Prepare only the local Chinese encoder")
+    models.add_argument("--multilingual-only", action="store_true", help="Prepare only multilingual ranking")
     args = parser.parse_args()
     cache = args.cache.resolve() if args.cache else default_cache()
     if args.model_only:
         prepare_encoder(cache / "bge", ROOT / ".local/memory-models/bge")
+        return
+    if args.multilingual_only:
+        prepare_encoder(cache / "e5", ROOT / ".local/memory-models/multilingual-e5-small-q8", multilingual=True)
         return
     cache.mkdir(exist_ok=True, parents=True)
     location = cache / "prepared"

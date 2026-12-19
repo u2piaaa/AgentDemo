@@ -1,0 +1,291 @@
+"""Aggregate the active owner's current documents first, then resolve exact evidence."""
+
+from collections import defaultdict
+import re
+from uuid import UUID
+
+from sqlalchemy import case, func, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    BodyLink as Edge,
+    BodyTerm as Term,
+    KnowledgeDocument as Doc,
+    LibraryItem as Item,
+)
+from app.services.body_index import eligibility, normalize, progress, scoped
+from app.services.library import require_spaces
+from app.services.memory_extract import sensitive
+
+NODE_LIMIT = 90
+EDGE_LIMIT = 150
+EXAMPLES = 3
+MARGIN = 64
+# A repeated token in one long file cannot displace a named entity sourced in many.
+WEIGHTS = {
+    "house": 2.6,
+    "region": 2.2,
+    "person": 1.7,
+    "event": 2.0,
+    "object": 1.65,
+    "culture": 1.9,
+    "group": 1.5,
+    "place": 1.8,
+    "topic": 0.38,
+}
+
+
+async def tags(db, owner, space):
+    rows = (
+        select(func.jsonb_array_elements_text(Item.tags).label("tag"))
+        .select_from(Doc)
+        .join(Item, Item.id == Doc.item_id)
+        .where(*eligibility(owner, space))
+    ).subquery()
+    labels = await db.scalars(
+        select(rows.c.tag).group_by(rows.c.tag).order_by(func.count().desc(), rows.c.tag).limit(160)
+    )
+    return [label for label in labels if not sensitive(label)]
+
+
+def term_ranks(corpus):
+    weight = case(WEIGHTS, value=func.min(Term.kind), else_=1.0)
+    # Saturate within-file mentions and give broad, repeated coverage priority.
+    points = (func.count() * 2.0 + func.sum(func.ln(1 + func.least(Term.mentions, 24)))) * weight
+    return (
+        select(
+            Term.node.label("id"),
+            func.min(Term.label).label("label"),
+            func.min(Term.kind).label("kind"),
+            func.count().label("documents"),
+            func.sum(Term.mentions).label("mentions"),
+            points.label("score"),
+        )
+        .select_from(Term)
+        .join(corpus, Term.document_id == corpus.c.doc)
+        .group_by(Term.node)
+        .order_by(points.desc(), Term.node)
+    )
+
+
+def edge_ranks(corpus):
+    return (
+        select(
+            Edge.left_node.label("left"),
+            Edge.right_node.label("right"),
+            Edge.predicate,
+            Edge.inferred,
+            func.count().label("documents"),
+        )
+        .select_from(Edge)
+        .join(corpus, Edge.document_id == corpus.c.doc)
+        .group_by(Edge.left_node, Edge.right_node, Edge.predicate, Edge.inferred)
+    )
+
+
+def balance_scripts(rows):
+    """Keep both naming systems visible without assuming two labels are aliases."""
+    leaders = defaultdict(list)
+    for row in rows:
+        row["score"] = float(row["score"])
+        han = bool(re.search(r"[\u3400-\u9fff]", row["label"]))
+        if len(leaders[han]) < 5 and row["documents"] >= 3:
+            leaders[han].append(row["score"])
+    if len(leaders[True]) == len(leaders[False]) == 5:
+        # The third score resists a single extremely common place or person.
+        # Bound the boost so a small secondary collection cannot dominate.
+        peak = max(values[2] for values in leaders.values())
+        for row in rows:
+            han = bool(re.search(r"[\u3400-\u9fff]", row["label"]))
+            row["score"] *= min(4, peak / leaders[han][2])
+        rows.sort(key=lambda row: (-row["score"], row["id"]))
+    return rows
+
+
+async def choose(db, corpus, query: str, focus: str, kind: str):
+    ranking = term_ranks(corpus)
+    statement = ranking
+    if focus:
+        statement = ranking.where(Term.node == focus)
+    elif kind:
+        statement = ranking.where(Term.kind == kind)
+    if query and not focus:
+        stem = func.substr(Term.node, func.strpos(Term.node, ":") + 1)
+        # Apply exactness before truncation. Popular longer names must never hide a direct match.
+        statement = (
+            statement.where(stem.contains(query, autoescape=True))
+            .order_by(None)
+            .order_by(
+                case((stem == query, 0), else_=1), ranking.selected_columns.score.desc(), Term.node
+            )
+        )
+    top = NODE_LIMIT + 1 if focus or query else NODE_LIMIT * 6
+    found = [dict(row) for row in (await db.execute(statement.limit(top))).mappings()]
+    if not (focus or query):
+        balance_scripts(found)
+    if not found:
+        return [], [], False
+    # Reserve space for endpoints outside the cloud's most common terms.
+    initial = found[: 1 if focus else (40 if query else 68)]
+    chosen = {row["id"]: None for row in initial}
+    edges = edge_ranks(corpus)
+    order = [Edge.inferred, func.count().desc(), Edge.left_node, Edge.right_node, Edge.predicate]
+    left, right = Edge.left_node.in_(list(chosen)), Edge.right_node.in_(list(chosen))
+    if focus and kind:
+        # Keep the focal node. Only the opposite endpoint must have the chosen type.
+        left &= Edge.right_node.startswith(kind + ":")
+        right &= Edge.left_node.startswith(kind + ":")
+    if not (query or focus or kind):
+        # For the overview, first try to connect the high-scoring head terms.
+        order.insert(1, case((left & right, 0), else_=1))
+    links = (
+        (await db.execute(edges.where(left | right).order_by(*order).limit(EDGE_LIMIT * 2)))
+        .mappings()
+        .all()
+    )
+    limited = len(found) > NODE_LIMIT
+    for e in links:
+        if len(chosen) >= NODE_LIMIT:
+            break
+        if len(chosen | {e["left"]: None, e["right"]: None}) <= NODE_LIMIT:
+            chosen[e["left"]] = chosen[e["right"]] = None
+    for row in found:
+        if len(chosen) >= NODE_LIMIT:
+            break
+        chosen[row["id"]] = None
+    nodes = {r["id"]: dict(r) for r in found if r["id"] in chosen}
+    more = set(chosen) - set(nodes)
+    if more:
+        rows = (await db.execute(ranking.where(Term.node.in_(list(more))))).mappings()
+        nodes.update((r["id"], dict(r)) for r in rows)
+    selected = []
+    for row in links:
+        if row["left"] not in nodes or row["right"] not in nodes or len(selected) == EDGE_LIMIT:
+            limited = True
+            continue
+        selected.append(dict(row))
+    roots = {r["id"] for r in found}
+    for row in nodes.values():
+        row["matched"] = row["id"] in roots
+        row["score"] = round(float(row["score"]), 3)
+    return [nodes[k] for k in chosen if k in nodes], selected, limited
+
+
+def window(row):
+    """Return exact Python/Unicode offsets; trim adjacent lines to avoid leaking hidden text."""
+    initial = max(0, row.start_char - MARGIN)
+    start = row.start_char - initial
+    stop = row.end_char - initial
+    excerpt = row.piece
+    if not 0 <= start < stop <= len(excerpt):
+        return None
+    a = max(excerpt.rfind("\n", 0, start), excerpt.rfind("\r", 0, start)) + 1
+    b = min(
+        [j for j in (excerpt.find("\n", stop), excerpt.find("\r", stop), len(excerpt)) if j >= 0]
+    )
+    if sensitive(excerpt[a:b]):
+        a, b = start, stop
+    quoted = excerpt[a:b]
+    if not quoted or sensitive(quoted) or sensitive(row.title):
+        return None
+    return {
+        "item_id": str(row.item_id),
+        "title": row.title,
+        "version": row.version,
+        "excerpt": quoted,
+        "start": a + initial,
+        "end": b + initial,
+        "tags": [t for t in row.tags if not sensitive(t)],
+    }
+
+
+async def evidence(db, corpus, targets, *, edge=False):
+    result = defaultdict(list)
+    if not targets:
+        return result
+    model = Edge if edge else Term
+    keys = [Edge.left_node, Edge.right_node, Edge.predicate] if edge else [Term.node]
+    match = tuple_(*keys).in_(targets) if edge else Term.node.in_(targets)
+    # Limit source snippets in SQL. The server never sends the other documents or raw offsets
+    # for a different space, hidden revision or unselected tag.
+    order = [model.end_char - model.start_char] if edge else [Term.mentions.desc()]
+    ranked = (
+        select(
+            *keys,
+            model.document_id,
+            model.start_char,
+            model.end_char,
+            func.row_number()
+            .over(partition_by=keys, order_by=[*order, model.document_id])
+            .label("rn"),
+        )
+        .select_from(model)
+        .join(corpus, model.document_id == corpus.c.doc)
+        .where(match)
+    ).subquery()
+    start = func.greatest(ranked.c.start_char - MARGIN, 0)
+    stmt = (
+        select(
+            *[ranked.c[k.key] for k in keys],
+            ranked.c.start_char,
+            ranked.c.end_char,
+            Item.id.label("item_id"),
+            Doc.title,
+            Doc.version,
+            Item.tags,
+            ranked.c.rn,
+            func.substr(Doc.library_text, start + 1, ranked.c.end_char - start + MARGIN).label(
+                "piece"
+            ),
+        )
+        .select_from(ranked)
+        .join(Doc, Doc.id == ranked.c.document_id)
+        .join(Item, Item.id == Doc.item_id)
+        .where(ranked.c.rn <= EXAMPLES)
+        .order_by(ranked.c.rn, ranked.c.document_id)
+    )
+    for row in await db.execute(stmt):
+        value = window(row)
+        if value:
+            key = (row.left_node, row.right_node, row.predicate) if edge else row.node
+            result[key].append(value)
+    return result
+
+
+async def body_map(
+    db: AsyncSession,
+    owner: UUID,
+    space: UUID | None,
+    tag: str = "",
+    query: str = "",
+    focus: str = "",
+    kind: str = "",
+):
+    await require_spaces(db, owner, [space] if space else [])
+    status = await progress(db, owner, space, tag)
+    labels = await tags(db, owner, space)
+    result = {**status, "tags": labels, "nodes": [], "edges": [], "limited": False}
+    if not status["ready"]:
+        return result
+    corpus = scoped(owner, space, tag).subquery()
+    nodes, edges, limited = await choose(db, corpus, normalize(query), focus, kind)
+    sources = await evidence(db, corpus, [n["id"] for n in nodes])
+    typed = {normalize(n["label"]) for n in nodes if n["kind"] != "topic" and sources[n["id"]]}
+    visible = {
+        row["id"]
+        for row in nodes
+        if sources[row["id"]]
+        and (row["id"] == focus or row["kind"] != "topic" or normalize(row["label"]) not in typed)
+    }
+    hits = [(row["left"], row["right"], row["predicate"]) for row in edges]
+    refs = await evidence(db, corpus, hits, edge=True)
+    result["nodes"] = [
+        dict(row, evidence=sources[row["id"]]) for row in nodes if row["id"] in visible
+    ]
+    result["edges"] = [
+        dict(row, evidence=refs[key])
+        for row, key in zip(edges, hits, strict=True)
+        if refs[key] and row["left"] in visible and row["right"] in visible
+    ]
+    result["limited"] = limited
+    return result

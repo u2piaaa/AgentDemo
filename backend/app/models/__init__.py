@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.body_map import BodyIndex, BodyLink, BodyTerm
 from app.models.conversation import Conversation, Message, MemorySummary
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.task import Task
@@ -9,6 +10,9 @@ from app.models.user import AuthRateLimit, User, UserSession
 
 __all__ = [
     "Base",
+    "BodyIndex",
+    "BodyLink",
+    "BodyTerm",
     "AuthRateLimit",
     "Conversation",
     "KnowledgeChunk",

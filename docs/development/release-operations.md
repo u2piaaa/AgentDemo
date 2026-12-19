@@ -51,12 +51,18 @@ uv run --locked --extra dev alembic current
 cd ..
 ```
 
-The required migration is `0015_workspace_memory`. From `0010_auth_sessions`
+The required migration is `0016_body_atlas`. From `0010_auth_sessions`
 this adds the library and spaces, schedule settings, preferences and excerpt
-ranges, scoped memory facts, local chunk embeddings and a preference switch.
+ranges, scoped memory facts, local chunk embeddings, a preference switch and the
+three derived tables for [in-document evidence](../memory-workspace/body-atlas.md).
 Back up the database and the local identity together. For linked workspaces
 migrate with Alembic before opening the updated client. A client-managed
-private database can advance from `0014_episode_ranges` at startup.
+private database can advance from `0014_episode_ranges` or `0015_workspace_memory` at startup.
+Rehearse with a restored copy. When rolling back to 2.1.6, close both listeners,
+keep a new dump, then use the 2.2.0 migration scripts to downgrade that copy
+to `0015_workspace_memory` and verify every original table count. The reverse
+step drops the three derived tables. A verified pre-upgrade database and its
+matching local identity are an alternative when no later changes need preserving.
 Check every prior table's count before starting the scheduler. Keep
 the dump, checksum, restore listing, original settings and verification counts
 off Git. See the [schema notes](../memory-workspace/architecture.md) for revision

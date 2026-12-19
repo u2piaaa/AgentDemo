@@ -44,7 +44,7 @@ _PRIVATE = re.compile(
     r"do(?:n't| not) (?:remember|store|save|record)|forget (?:this|my)|off the record|"
     r"pass(?:word|phrase)|(?:api|private|secret)[ _-]?key|token\b|secret\b|bearer\s|"
     r"sk-[a-z0-9_-]{6,}|gh[pousr]_[\w-]+|[a-z\d_-]{30,}|@|(?:\d[ -]?){10,}|"
-    r"(?i:https?://)|www\.|[a-z]:\\|```|<[^>]*>|[\x00-\x08]",
+    r"(?i:https?://)|www\.|[a-z]:\\|```|<[^<>]*>|[\x00-\x08]",
     re.I,
 )
 _UNSAFE = re.compile(

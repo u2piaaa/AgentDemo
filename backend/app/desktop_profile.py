@@ -244,9 +244,11 @@ def upgrade_private(root: Path, current: Profile):
         revision = asyncio.run(private_schema(current))
         if revision == REQUIRED_SCHEMA:
             return
-        if (revision, REQUIRED_SCHEMA) != ("0014_episode_ranges", "0015_workspace_memory"):
+        if REQUIRED_SCHEMA != "0016_body_atlas" or revision not in (
+            "0014_episode_ranges", "0015_workspace_memory",
+        ):
             raise StartupError("SCHEMA")
-        # PostgreSQL runs the additive revision as one transaction. A failure
+        # PostgreSQL runs the additive migrations in a transaction. A failure
         # keeps the previous schema, profile, and credentials intact on disk.
         report("MIGRATIONS")
         migrate(root)

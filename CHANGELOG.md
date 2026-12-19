@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2.2.0
+
+- [正文词云与关系图](docs/memory-workspace/body-atlas.md)按空间分批索引，支持名称、类别和来源筛选。可沿关系回到具体原句，区分直接表达与同段出现。保留来源与记忆视图。
+- Windows 安装版增加离线多语段落排序，改进英文姓名的匹配。用户明确选择的少量资料支持中英跨语言查找。
+- 数据库升级到 `0016_body_atlas`，增加三张派生索引表。见[迁移说明](docs/development/release-operations.md)与[验收记录](docs/memory-workspace/body-atlas-verification.md)。
+
 ## 2.1.6
 
 - Windows「远程访问」增加 [tunnl.gg 临时地址](docs/desktop/remote-access.md#用-windows-自带的-openssh-开启备用地址)。仍默认关闭，优先 Cloudflare。申请受限时可手动选择两种 OpenSSH 入口之一，核对中继方并重新授权。

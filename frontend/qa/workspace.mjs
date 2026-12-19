@@ -102,6 +102,96 @@ async function open(mobile = false, desktopShell = false) {
   return { page, ctx, q, b, send, scan, compare, user, password };
 }
 
+async function bodyMap() {
+  const { page, ctx, q, b, scan } = await open();
+  try {
+    const dialog = q("dialog");
+    const start = calls().length;
+    await b("知识图谱").click();
+    for (const [edition, town] of [["初版", "雨鸣堡"], ["改编", "松竹堡"]]) {
+      await b("写笔记").click();
+      await dialog.getByLabel("标题", { exact: true }).fill(edition + "·航海志");
+      await dialog.getByLabel("正文", { exact: true }).fill(
+        "🌊 记事\n银隼家族的封地是" + town + "。" + town + "位于雾枝郡。\n白鹭家族与砂鲸家族联姻。",
+      );
+      await dialog.getByLabel("标签", { exact: true }).fill(edition);
+      await b("保存", dialog).click();
+      await q(".document-reader").waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+    }
+    await b("文章正文").click();
+    await b("主题词云").click();
+    const label = (name) => page.getByLabel(name, { exact: true });
+    const house = q('[data-entity="house:银隼家族"]');
+    await house.waitFor();
+    await q(".body-count").filter({ hasText: "2 / 2" }).waitFor();
+    await scan("Document word cloud");
+    await capture(page, "body-cloud");
+    await house.click();
+    await q(".atlas-caption").filter({ hasText: "2 份资料" }).waitFor();
+    await b("关系图").click();
+    const first = b("查看关系依据 银隼家族 封地 雨鸣堡");
+    const other = b("查看关系依据 银隼家族 封地 松竹堡");
+    await first.waitFor();
+    await other.waitFor();
+    await label("按来源标签筛选").selectOption({ label: "初版" });
+    await q(".body-count").filter({ hasText: "1 / 1" }).waitFor();
+    await first.click();
+    assert.equal(await other.count(), 0);
+    assert.doesNotMatch(await q(".body-panel").innerText(), /松竹堡/);
+    const excerpt = await q(".atlas-source blockquote").first().innerText();
+    assert.match(excerpt, /银隼家族的封地是雨鸣堡/);
+    await scan("Document relationship evidence");
+    await capture(page, "body-evidence");
+    await b("打开原文 初版·航海志 第1版").click();
+    assert.equal(await q(".document-reader mark").innerText(), excerpt);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    await page.setViewportSize({ width: 360, height: 740 });
+    await label("按来源标签筛选").selectOption({ label: "改编" });
+    await other.waitFor();
+    assert.equal(await first.count(), 0);
+    await label("查找正文实体").fill("松竹");
+    await q('[data-entity="place:松竹堡"]').waitFor();
+    await label("只看明确关系").check();
+    await scan("Narrow entity search");
+    await capture(page, "body-search-mobile");
+    await b("来源与记忆").click();
+    await label("图谱来源").waitFor();
+    await page.setViewportSize({ width: 1366, height: 858 });
+    await b("文章正文").click();
+    await house.waitFor();
+    await label("实体类别").selectOption("house");
+    await q(".atlas-tools").getByLabel("实体类别").waitFor();
+    await house.click();
+    await label("实体类别").selectOption("place");
+    await first.click();
+    await b("用这 1 份资料提问").click();
+    await b("选择模型，本地摘录").waitFor();
+    assert.match(await q("#chat-input").inputValue(), /银隼家族.*雨鸣堡/);
+    assert.equal(await q(".message.assistant").count(), 0);
+    const [answer] = await Promise.all([
+      page.waitForResponse(res => res.url().endsWith("/api/conversations/chat/stream")),
+      b("发送消息").click(),
+    ]);
+    const selection = answer.request().postDataJSON().workspace;
+    assert.deepEqual(selection.model_ids, ["local"]);
+    assert.equal(selection.scope.mode, "items");
+    assert.equal(selection.scope.item_ids.length, 1);
+    await q(".citation-list details").first().waitFor();
+    assert.match(await q(".citation-list").first().innerText(), /初版·航海志/);
+    assert.doesNotMatch(await q(".message-list").innerText(), /松竹堡/);
+    assert.equal(calls().length, start, "Indexing and exploration must never call an LLM");
+    console.log("PASS document body cloud, typed relations, edition filters, original Unicode citation, mobile");
+  } catch (error) {
+    await capture(page, "body-failure");
+    throw error;
+  } finally {
+    await ctx.close();
+  }
+}
+
 async function desktop() {
   const { page, ctx, q, b, send, scan, compare } = await open();
   const start = calls().length;
@@ -1089,6 +1179,7 @@ try {
   if (realPlanner) {
     await localPlanner();
   } else {
+    await bodyMap();
     await webRun();
     await guidedRun();
     await desktop();

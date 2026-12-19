@@ -80,6 +80,7 @@ class ContextPassage(StrictInput):
     passage: int
     content: str
     opening: bool
+    matching: Literal["multilingual", "semantic", "hybrid"] | None = None
 
 
 class SpaceInput(StrictInput):

@@ -3,12 +3,16 @@ export type ContextPassage = {
   version: number;
   passage: number;
   opening: boolean;
+  matching?: "multilingual" | "semantic" | "hybrid";
   content: string;
 };
 
 export function contextMarkdown(items: ContextPassage[], titles: boolean) {
   const sources = items.map((item, i) => {
-    const label = `## 资料 ${i + 1} · v${item.version} · 第 ${item.passage} 段 · ${item.opening ? "开头摘录" : "关键词匹配"}`;
+    const method = item.matching
+      ? { multilingual: "本地多语匹配", semantic: "语义匹配", hybrid: "混合匹配" }[item.matching]
+      : "关键词匹配";
+    const label = `## 资料 ${i + 1} · v${item.version} · 第 ${item.passage} 段 · ${item.opening ? "开头摘录" : method}`;
     const body = (titles ? item.title + "\n\n" : "") + item.content;
     // Treat user files as literal data. A fence found inside a source must
     // not terminate our block and turn image links into live remote requests.

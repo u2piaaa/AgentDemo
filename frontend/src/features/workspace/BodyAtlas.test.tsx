@@ -1,0 +1,203 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { BodyAtlas, type BodyEvidence, type BodyProjection } from "./BodyAtlas";
+
+afterEach(cleanup);
+const excerpt: BodyEvidence = {
+  item_id: "folio", title: "星绢档案", version: 4,
+  excerpt: "  逐灯者保管着雾弦。\n霜织台在远处。", start: 17, end: 36,
+  tags: ["卷首", "织影录"],
+};
+const data: BodyProjection = {
+  nodes: [
+    { id: "keeper", label: "逐灯者", kind: "person", mentions: 12, documents: 3, score: 5, evidence: [excerpt] },
+    { id: "string", label: "雾弦", kind: "object", mentions: 9, documents: 2, score: 3, evidence: [excerpt] },
+    { id: "hall", label: "霜织台", kind: "place", mentions: 6, documents: 1, score: 2, evidence: [excerpt] },
+  ],
+  edges: [
+    { left: "keeper", right: "string", predicate: "保管", inferred: false, documents: 2, evidence: [excerpt] },
+    { left: "hall", right: "keeper", predicate: "保管", inferred: true, documents: 1, evidence: [excerpt] },
+  ],
+};
+const params = () => ({
+  data, view: "graph" as const, focus: "", onFocus: vi.fn(), onOpen: vi.fn(),
+});
+const by = (name: string | RegExp) => screen.getByRole("button", { name });
+const panel = () => within(screen.getByRole("region", { name: "正文依据" }));
+const graph = () => within(screen.getByRole("region", { name: "正文实体关系图" }));
+
+it("keeps statement direction, verbatim evidence, offsets, tags and source revision", () => {
+  const props = params();
+  render(<BodyAtlas {...props} focus="string" />);
+  fireEvent.click(by("查看关系依据 逐灯者 保管 雾弦"));
+  expect(panel().getByText("明确陈述")).toBeTruthy();
+  expect(panel().getByText("卷首")).toBeTruthy();
+  expect(panel().getByText("织影录")).toBeTruthy();
+  expect(screen.getByRole("blockquote").textContent).toBe(excerpt.excerpt);
+  fireEvent.click(by("打开原文 星绢档案 第4版"));
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(excerpt);
+  fireEvent.click(by("聚焦 逐灯者"));
+  expect(props.onFocus).toHaveBeenCalledExactlyOnceWith("keeper");
+});
+
+it("never labels or draws a co-mention as a directed fact", () => {
+  const { container } = render(<BodyAtlas {...params()} />);
+  const inferred = container.querySelector('svg [data-inferred="true"]');
+  expect(inferred).toBeTruthy();
+  expect(inferred!.hasAttribute("marker-end")).toBe(false);
+  expect(container.querySelector('svg [data-inferred="false"][marker-end]')).toBeTruthy();
+  fireEvent.click(by("查看关系依据 霜织台 同段出现 逐灯者"));
+  expect(panel().getByText(/不能据此确定/)).toBeTruthy();
+  expect(panel().queryByText("保管")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看明确关系" }));
+  expect(container.querySelector('svg [data-inferred="true"]')).toBeNull();
+  expect(panel().queryByText(/不能据此确定/)).toBeNull();
+  expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
+});
+
+it("lets users inspect each predicate between the same endpoints and clear stale evidence", () => {
+  const other = { ...excerpt, excerpt: "逐灯者修补了雾弦。", version: 3 };
+  const props = params();
+  const expanded = {
+    nodes: data.nodes,
+    edges: [...data.edges, { ...data.edges[0], predicate: "修补", evidence: [other] }],
+  };
+  const { rerender } = render(<BodyAtlas {...props} data={expanded} />);
+  fireEvent.change(screen.getByRole("combobox", { name: "关系类型" }), { target: { value: "修补" } });
+  expect(screen.queryByRole("button", { name: /查看关系依据.*保管/ })).toBeNull();
+  fireEvent.click(by("查看关系依据 逐灯者 修补 雾弦"));
+  expect(by("打开原文 星绢档案 第3版")).toBeTruthy();
+  rerender(<BodyAtlas {...props} />);
+  expect(screen.queryByText(other.excerpt)).toBeNull();
+  expect(screen.queryByRole("button", { name: /打开原文.*第3版/ })).toBeNull();
+  expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
+});
+
+it("focuses an entity outside the canvas from the searchable catalogue, even without edges", () => {
+  const props = params();
+  const nodes = Array.from({ length: 90 }, (_, i) => ({ ...data.nodes[1], id: "n" + i, label: "雾弦" + i }));
+  const isolated = { nodes, edges: [] };
+  const { rerender } = render(<BodyAtlas {...props} data={isolated} />);
+  expect(graph().queryByRole("button", { name: /雾弦89/ })).toBeNull();
+  fireEvent.click(by("本图实体 · 90"));
+  fireEvent.change(screen.getByRole("searchbox", { name: "在本图中查找实体" }), {
+    target: { value: "雾弦89" },
+  });
+  fireEvent.click(by("选择实体 雾弦89"));
+  expect(props.onFocus).toHaveBeenCalledWith("n89");
+  rerender(<BodyAtlas {...props} data={isolated} view="cloud" focus="n89" />);
+  const cloud = within(screen.getByRole("region", { name: "正文词云" }));
+  expect(cloud.getByRole("button", { name: /雾弦89/ }).getAttribute("aria-pressed")).toBe("true");
+  expect(by("打开原文 星绢档案 第4版")).toBeTruthy();
+  fireEvent.click(by("返回总览"));
+  expect(props.onFocus).toHaveBeenLastCalledWith("");
+});
+
+it("filters by entity kind, supports keyboard movement and exposes empty results", () => {
+  const props = params();
+  const { rerender } = render(<BodyAtlas {...props} />);
+  expect(screen.queryByRole("option", { name: "文化" })).toBeNull();
+  const first = graph().getByRole("button", { name: /人物 逐灯者，12 次提及/ });
+  fireEvent.keyDown(first, { key: "End" });
+  expect(document.activeElement?.getAttribute("data-entity")).toBe("hall");
+  fireEvent.change(screen.getByRole("combobox", { name: "实体类别" }), { target: { value: "place" } });
+  expect(graph().queryByRole("button", { name: /逐灯者/ })).toBeNull();
+  fireEvent.click(graph().getByRole("button", { name: /霜织台/ }));
+  expect(props.onFocus).toHaveBeenCalledWith("hall");
+  rerender(<BodyAtlas {...props} data={{ nodes: [], edges: [] }} />);
+  expect(screen.queryByText(/霜织台/)).toBeNull();
+  expect(screen.getByText(/暂无.*实体/)).toBeTruthy();
+});
+
+const category = () => screen.getByRole("combobox", { name: "实体类别" }) as HTMLSelectElement;
+it("delegates all nine categories to corpus browsing without trimming other endpoints", () => {
+  const change = vi.fn();
+  const props = params();
+  render(<BodyAtlas {...props} browse={{ kind: "person", change }} />);
+  expect([...category().options].map(option => option.text)).toEqual([
+    "全部类别", "人物", "家族", "地点", "地区", "事件", "文化", "器物", "组织", "主题",
+  ]);
+  expect(category().value).toBe("person");
+  expect(graph().getByRole("button", { name: /器物 雾弦/ })).toBeTruthy();
+  expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
+  expect(by("查看关系依据 霜织台 同段出现 逐灯者")).toBeTruthy();
+  fireEvent.change(category(), { target: { value: "culture" } });
+  expect(change).toHaveBeenCalledExactlyOnceWith("culture");
+  expect(category().value).toBe("person");
+  fireEvent.change(screen.getByRole("combobox", { name: "关系类型" }), { target: { value: "保管" } });
+  expect(screen.queryByRole("button", { name: /查看关系依据.*同段出现/ })).toBeNull();
+  expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
+});
+
+it("keeps the category control accessible for empty, missing and isolated focused entities", () => {
+  const change = vi.fn();
+  const props = { ...params(), view: "cloud" as const, browse: { kind: "culture", change } };
+  const empty = { nodes: [], edges: [] };
+  const { rerender } = render(<BodyAtlas {...props} data={empty} />);
+  expect(category().value).toBe("culture");
+  expect(screen.getByText(/暂无.*实体/)).toBeTruthy();
+  fireEvent.change(category(), { target: { value: "object" } });
+  expect(change).toHaveBeenCalledExactlyOnceWith("object");
+  rerender(<BodyAtlas {...props} data={empty} focus="keeper" />);
+  expect(category().options[0].text).toBe("全部邻居");
+  fireEvent.click(by("返回总览"));
+  expect(props.onFocus).toHaveBeenCalledExactlyOnceWith("");
+  rerender(<BodyAtlas {...props} data={{ nodes: [data.nodes[0]], edges: [] }} focus="keeper" />);
+  expect(category().value).toBe("culture");
+  expect(by("打开原文 星绢档案 第4版")).toBeTruthy();
+  fireEvent.change(category(), { target: { value: "" } });
+  expect(change).toHaveBeenLastCalledWith("");
+});
+
+it("clears both the local explicit-only filter and the controlled category from an empty graph", () => {
+  const change = vi.fn();
+  const inferred = { nodes: data.nodes, edges: [data.edges[1]] };
+  render(<BodyAtlas {...params()} data={inferred} browse={{ kind: "place", change }} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看明确关系" }));
+  expect(screen.queryByRole("button", { name: /查看关系依据/ })).toBeNull();
+  fireEvent.click(by("清除图内筛选"));
+  expect(change).toHaveBeenCalledExactlyOnceWith("");
+  expect(by("查看关系依据 霜织台 同段出现 逐灯者")).toBeTruthy();
+});
+
+it("keeps the corpus category for return to overview when following a directory entry", () => {
+  const props = params();
+  const change = vi.fn();
+  render(<BodyAtlas {...props} browse={{ kind: "place", change }} />);
+  fireEvent.click(by("本图实体 · 3"));
+  fireEvent.click(by("选择实体 霜织台"));
+  expect(props.onFocus).toHaveBeenCalledExactlyOnceWith("hall");
+  expect(change).not.toHaveBeenCalled();
+});
+
+it("restores keyboard focus at the selected node when the graph is redrawn", () => {
+  const props = params();
+  const { rerender } = render(<BodyAtlas {...props} />);
+  const current = graph().getByRole("button", { name: /器物 雾弦，9 次提及/ });
+  current.focus();
+  fireEvent.click(current);
+  rerender(<BodyAtlas {...props} focus="string" />);
+  expect(document.activeElement?.getAttribute("data-entity")).toBe("string");
+});
+
+it("does not let an unavailable relation filter hide a new set of standalone entities", () => {
+  const props = params();
+  const { rerender } = render(<BodyAtlas {...props} />);
+  fireEvent.click(screen.getByRole("checkbox", { name: "只看明确关系" }));
+  rerender(<BodyAtlas {...props} data={{ nodes: data.nodes, edges: [] }} />);
+  expect(graph().getByRole("button", { name: /地点 霜织台/ })).toBeTruthy();
+  expect(screen.queryByText("明确陈述")).toBeNull();
+});
+
+it("opens relation evidence from a focused word and highlights only literal mentions", () => {
+  const props = params();
+  render(<BodyAtlas {...props} view="cloud" focus="keeper" />);
+  fireEvent.click(by("查看关系依据 逐灯者 保管 雾弦"));
+  expect(panel().getByText("明确陈述")).toBeTruthy();
+  const quote = panel().getByRole("blockquote");
+  expect(quote.textContent).toBe(excerpt.excerpt);
+  expect([...quote.querySelectorAll("mark")].map(m => m.textContent)).toEqual(["逐灯者", "雾弦"]);
+  fireEvent.click(by("打开原文 星绢档案 第4版"));
+  expect(props.onOpen).toHaveBeenCalledWith(excerpt);
+});

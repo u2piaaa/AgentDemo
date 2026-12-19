@@ -1,0 +1,111 @@
+import { expect, it } from "vitest";
+import { bodyCloud, bodyGraph, filterProjection, type BodyProjection } from "./bodyLayout";
+
+function sample(count: number): BodyProjection {
+  const nodes = Array.from({ length: count }, (_, i) => ({
+    id: String(i),
+    kind: i % 2 ? "place" as const : "person" as const,
+    label: i % 2 ? "微光织影台与浮岛的信标" + i : "Starweave-" + i,
+    documents: 1,
+    mentions: count - i,
+    score: count - i,
+    evidence: [],
+  }));
+  const edges = nodes.slice(1).map(({ id }, i) => ({
+    left: "0", right: id, predicate: i % 2 ? "同段出现" : "造访",
+    inferred: !!(i % 2), evidence: [], documents: 1,
+  }));
+  return { nodes, edges };
+}
+
+it("distinguishes directed statements and nearby mentions, including incoming statements", () => {
+  const data = sample(5);
+  const only = filterProjection(data, "1", "person", "造访", true);
+  expect(only.nodes.map(n => n.id)).toEqual(["1", "0"]);
+  expect(only.edges).toEqual([data.edges[0]]);
+  expect(filterProjection(data, "", "", "", true).edges).toEqual([data.edges[0], data.edges[2]]);
+  expect(filterProjection(data, "0", "", "同段出现", false).edges).toEqual([data.edges[1], data.edges[3]]);
+  expect(filterProjection(data, "", "place", "", false).nodes.map(n => n.id)).toEqual(["1", "3"]);
+});
+
+it("sizes cloud words by the displayed ranking even when raw mention counts differ", () => {
+  const nodes = sample(2).nodes;
+  Object.assign(nodes[0], { label: "雾港", score: 5, mentions: 91 });
+  Object.assign(nodes[1], { label: "霞城", score: 15, mentions: 20 });
+  const words = bodyCloud(nodes, "", 680, 430);
+  expect(words.map(word => word.node.id)).toEqual(["1", "0"]);
+  expect(words[0].font).toBeGreaterThan(words[1].font);
+  expect(nodes[0].mentions).toBe(91);
+});
+
+it("keeps standalone entities accessible and ignores missing endpoints", () => {
+  const { nodes, edges } = sample(4);
+  const view = filterProjection({ nodes: nodes.slice(0, 2), edges: [edges[2]] }, "", "", "", false);
+  expect(view.edges).toEqual([]);
+  expect(bodyGraph(view, "", undefined, 258, 380, 0).dots).toHaveLength(2);
+  expect(bodyCloud(view.nodes, "", 258, 380)).toHaveLength(2);
+  expect(bodyGraph({ nodes: [], edges: [] }, "", undefined, 320, 380, 0).dots).toEqual([]);
+});
+
+it("centres the overview and keeps visible entities still when inspecting a link", () => {
+  const data = sample(12);
+  const { dots } = bodyGraph(data, "", undefined, 782, 460, 0);
+  const next = bodyGraph(data, "", data.edges[4], 782, 460, 0);
+  const coordinates = (items: typeof dots) => items.map(n => [n.node.id, n.x, n.y]);
+  expect(coordinates(next.dots)).toEqual(coordinates(dots));
+  const left = Math.min(...dots.map(n => n.x - n.w / 2));
+  const right = Math.max(...dots.map(n => n.x + n.w / 2));
+  expect(left).toBeCloseTo(782 - right);
+});
+
+it("limits dense overview lines while keeping every connected visible endpoint and the selected edge", () => {
+  const data = sample(15);
+  const edges = data.nodes.flatMap((from, i) => data.nodes.slice(i + 1).map(to => ({
+    ...data.edges[0], left: from.id, right: to.id,
+  })));
+  const selected = edges.at(-1)!;
+  const { links, dots } = bodyGraph({ nodes: data.nodes, edges }, "", selected, 890, 500, 0);
+  expect(links.some(l => l.edge === selected)).toBe(true);
+  expect(links.length).toBeLessThanOrEqual(dots.length * 1.5);
+  expect(new Set(links.flatMap(l => [l.edge.left, l.edge.right])).size).toBe(dots.length);
+});
+
+function disjoint(boxes: { x: number; y: number; w: number; h: number }[], w: number, h: number) {
+  for (const [index, dot] of boxes.entries()) {
+    expect(Math.min(dot.x - dot.w / 2, dot.y - dot.h / 2, w - dot.x - dot.w / 2, h - dot.y - dot.h / 2))
+      .toBeGreaterThanOrEqual(0);
+    expect(boxes.slice(index + 1).some(other =>
+      Math.abs(dot.x - other.x) < (dot.w + other.w) / 2 &&
+      Math.abs(dot.y - other.y) < (dot.h + other.h) / 2
+    )).toBe(false);
+  }
+}
+
+it.each([[235, 360], [278, 380], [343, 400], [491, 420], [640, 460], [864, 590]])(
+  "fits the overview, cloud, and all neighbour pages at %i × %i", (width, height) => {
+    const data = sample(90);
+    const last = data.edges.at(-1)!;
+    const overview = bodyGraph(data, "", last, width, height, 0);
+    expect(overview.links.some(({ edge }) => edge === last)).toBe(true);
+    disjoint(overview.dots, width, height);
+    const words = bodyCloud(data.nodes, "89", width, height);
+    expect(words.length).toBeGreaterThan(2);
+    expect(words[0].node.id).toBe("89");
+    expect(words[0].x).toBeCloseTo(width / 2, -1);
+    disjoint(words, width, height);
+    const first = bodyGraph(data, "0", undefined, width, height, 0);
+    expect(first.pages).toBeGreaterThan(1);
+    const ids = [];
+    for (let page = 0; page < first.pages; page++) {
+      const { dots, links } = bodyGraph(data, "0", undefined, width, height, page);
+      expect(dots[0]).toMatchObject({ x: width / 2, y: height / 2, node: { id: "0" } });
+      expect(links.length).toBe(dots.length - 1);
+      const labels = links.flatMap(link => link.badge ? [link.badge] : []);
+      disjoint([...dots, ...labels], width, height);
+      ids.push(...dots.slice(1).map(dot => dot.node.id));
+    }
+    expect(ids).toEqual(data.nodes.slice(1).map(n => n.id));
+    const chosen = bodyGraph(data, "0", last, width, height, 0);
+    expect(chosen.links.some(({ edge }) => edge === last)).toBe(true);
+  },
+);

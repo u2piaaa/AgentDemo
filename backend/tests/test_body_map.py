@@ -1,0 +1,359 @@
+"""Only synthetic material. Test the full projection on the same schema as the client."""
+
+import asyncio
+from datetime import timedelta
+import os
+from uuid import uuid4
+
+from fastapi import HTTPException
+import pytest
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.models import (
+    BodyIndex,
+    BodyLink,
+    BodyTerm,
+    KnowledgeDocument,
+    LibraryItem,
+    MemorySpace,
+    SpaceLink,
+    User,
+)
+from app.services import body_index
+from app.services.body_index import analyze, build_batch
+from app.services.body_map import balance_scripts, body_map
+
+INTRO = "伊苓·白鹭出身于白鹭家族。白鹭家族与砂鲸家族联姻。"
+WEST = "银隼家族的封地是雨鸣堡。雨鸣堡位于雾枝郡。"
+EAST = "银隼家族的封地是松竹堡。"
+
+
+def test_a_named_subject_replaces_the_same_generic_term():
+    nodes, _, _ = analyze("远行", "洛茵持有琉光权杖。寒枝剑是洛茵的佩剑。")
+    subject = [n for n in nodes if n["label"] == "洛茵"]
+    assert len(subject) == 1
+    assert subject[0]["kind"] == "person" and subject[0]["mentions"] == 2
+    assert not any(n["label"] == "佩剑" for n in nodes)
+
+
+def test_balance_does_not_merge_names_or_overpromote_an_isolated_mention():
+    english = [
+        dict(id=f"town{i}", label=f"Town {i}", documents=50, score=100 - i * 0.5) for i in range(120)
+    ]
+    chinese = [dict(id=f"place{i}", label=f"云港{i}", documents=6, score=30 - i) for i in range(7)]
+    rare = dict(id="rare", label="城西", documents=1, score=1)
+    assert balance_scripts(english + [rare])[-1]["score"] == 1
+    mixed = balance_scripts(sorted([*english, *chinese, rare], key=lambda row: -row["score"]))
+    assert any(n["label"].startswith("云港") for n in mixed[:4])
+    assert any(n["label"].startswith("Town") for n in mixed[:4])
+    assert len(mixed) == 128 and mixed[-1]["score"] <= 4
+
+
+def test_private_lines_preserve_positions_without_stitching_people_together():
+    body = "🌐 编年史\n" + INTRO + "\n密码 夏冰家族与风钩家族联姻。\n" + WEST
+    nodes, edges, redacted = analyze("正文", body)
+    assert redacted and nodes and edges
+    assert "夏冰" not in str(nodes) and "风钩" not in str(edges)
+    for node in nodes:
+        assert node["label"] == body[node["start_char"] : node["end_char"]]
+    for link in edges:
+        excerpt = body[link["start_char"] : link["end_char"]]
+        assert "\n" not in excerpt and "密码" not in excerpt
+        assert (link["predicate"] == body_index.CO_MENTION) is link["inferred"]
+    assert analyze("我的密钥", body) == ([], [], True)
+
+
+def test_no_terms_without_body_no_edges_across_paragraphs():
+    assert analyze("银隼家族", "") == ([], [], False)
+    nodes, edges, _ = analyze("说明", "白鹭家族。\n银隼家族。")
+    assert len(nodes) >= 2 and not edges
+
+
+def test_context_does_not_compete_with_an_assertion():
+    _, edges, _ = analyze("编年", WEST)
+    assert any(r["inferred"] for r in edges)
+    assert {r["predicate"] for r in edges if not r["inferred"]} >= {"封地", "位于"}
+    assert not any(
+        r["inferred"] and {r["left_node"], r["right_node"]} == {"house:银隼家族", "place:雨鸣堡"}
+        for r in edges
+    )
+
+
+@pytest.fixture
+async def archive():
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+    engine = create_async_engine(url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    owners = [uuid4(), uuid4()]
+    spaces = [uuid4(), uuid4()]
+    async with sessions() as db:
+        for owner, space in zip(owners, spaces, strict=True):
+            name = "map_" + owner.hex[:24]
+            db.add(
+                User(
+                    id=owner,
+                    username=name,
+                    username_normalized=name,
+                    password_hash="synthetic-fixture",
+                )
+            )
+            await db.flush()
+            db.add(
+                MemorySpace(
+                    id=space,
+                    user_id=owner,
+                    name=name,
+                    description="",
+                    icon="spark",
+                    color="plum",
+                    keywords=[],
+                )
+            )
+        await db.commit()
+    try:
+        yield sessions, owners, spaces
+    finally:
+        async with sessions() as db:
+            await db.execute(delete(User).where(User.id.in_(owners)))
+            await db.commit()
+        await engine.dispose()
+
+
+async def add(
+    db, owner, space, tag, text, *, decision="manual", kind="document", status="indexed", version=1
+):
+    item = LibraryItem(user_id=owner, kind=kind, title="只在标题的冬蕨家族", tags=[tag], version=1)
+    db.add(item)
+    await db.flush()
+    if space:
+        db.add(SpaceLink(item_id=item.id, space_id=space, decision=decision))
+    doc = KnowledgeDocument(
+        user_id=owner,
+        item_id=item.id,
+        source_type="note",
+        title=item.title,
+        version=version,
+        library_text=text,
+        status=status,
+    )
+    db.add(doc)
+    await db.flush()
+    return item.id, doc.id
+
+
+@pytest.mark.integration
+async def test_current_owner_scope_tag_direction_and_exact_unicode_evidence(archive):
+    sessions, (owner, other), (space, outside) = archive
+    body = "🌐" + "页首注记。" * 230 + "\n" + INTRO + WEST + "\n密码 羽河家族和星宿家族"
+    async with sessions() as db:
+        item, _ = await add(db, owner, space, "初版", body)
+        await add(db, owner, space, "改编", EAST, decision="automatic")
+        await add(db, owner, None, "未归类", "白鹭家族与纸鹤家族联姻。")
+        await add(db, owner, space, "排除", "金桑家族", decision="excluded")
+        await add(db, owner, space, "片段", "银灯家族", kind="episode")
+        await add(db, owner, space, "待处理", "紫鹭家族", status="pending")
+        await add(db, owner, space, "旧版", "墨雨家族", version=2)
+        await add(db, other, outside, "异主", "远灯家族")
+        await db.commit()
+        assert (await body_map(db, owner, space))["ready"] == 0
+        for operation in (body_map, build_batch):
+            with pytest.raises(HTTPException) as error:
+                await operation(db, owner, outside)
+            assert error.value.status_code == 404
+        await build_batch(db, other, outside)
+        assert (await build_batch(db, owner, space, "初版"))["processed"] == 1
+        assert (await build_batch(db, owner, space)) == {
+            "processed": 1,
+            "total": 2,
+            "ready": 2,
+            "redacted": 1,
+        }
+        assert (await build_batch(db, owner, space))["processed"] == 0
+        both = await body_map(db, owner, space)
+        assert set(both["tags"]) == {"初版", "改编"}
+        assert next(n for n in both["nodes"] if n["id"] == "house:银隼家族")["documents"] == 2
+        assert all(
+            forbidden not in str(both)
+            for forbidden in ["羽河", "远灯", "紫鹭", "银灯", "墨雨", "金桑", "纸鹤", "密码"]
+        )
+        assert not any(n["label"] == "冬蕨家族" for n in both["nodes"])
+        assert (await body_map(db, owner, space, query="%"))["nodes"] == []
+        assert (await body_map(db, owner, space, query="不存在"))["edges"] == []
+        assert (await body_map(db, owner, space, tag="其他"))["total"] == 0
+        first = await body_map(db, owner, space, "初版", query="银隼")
+        assert first["nodes"][0]["id"] == "house:银隼家族" and "松竹堡" not in str(first)
+        link = next(e for e in first["edges"] if e["predicate"] == "封地")
+        assert (link["left"], link["right"]) == ("house:银隼家族", "place:雨鸣堡")
+        for part in first["edges"] + first["nodes"]:
+            for ref in part["evidence"]:
+                assert ref["item_id"] == str(item) and ref["tags"] == ["初版"]
+                assert ref["excerpt"] == body[ref["start"] : ref["end"]]
+        houses = await body_map(db, owner, space, kind="house")
+        assert houses["nodes"][0]["kind"] == "house" and houses["edges"]
+        assert not (await body_map(db, owner, space, query="银隼", kind="event"))["nodes"]
+        castles = await body_map(db, owner, space, focus="house:银隼家族", kind="place")
+        assert {n["id"] for n in castles["nodes"]} == {
+            "house:银隼家族",
+            "place:松竹堡",
+            "place:雨鸣堡",
+        }
+        focus = await body_map(db, owner, space, focus="house:银隼家族")
+        assert {e["right"] for e in focus["edges"] if e["predicate"] == "封地"} == {
+            "place:雨鸣堡",
+            "place:松竹堡",
+        }
+        assert all("house:银隼家族" in (e["left"], e["right"]) for e in focus["edges"])
+        assert (await build_batch(db, owner, None))["total"] == 4
+        assert "远灯" not in str(await body_map(db, owner, None))
+
+
+@pytest.mark.integration
+async def test_exclusion_stale_text_revision_and_removal_are_immediate(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        item, doc = await add(db, owner, space, "资料", WEST)
+        await db.commit()
+        await build_batch(db, owner, space)
+        await db.execute(
+            update(KnowledgeDocument)
+            .where(KnowledgeDocument.id == doc)
+            .values(
+                library_text=EAST, updated_at=KnowledgeDocument.updated_at + timedelta(seconds=1)
+            )
+        )
+        await db.commit()
+        stale = await body_map(db, owner, space)
+        assert not stale["nodes"] and stale["ready"] == 0
+        await build_batch(db, owner, space)
+        refreshed = await body_map(db, owner, space)
+        assert "松竹堡" in str(refreshed) and "雨鸣堡" not in str(refreshed)
+        await db.execute(
+            update(SpaceLink).where(SpaceLink.item_id == item).values(decision="excluded")
+        )
+        await db.commit()
+        assert (await body_map(db, owner, space))["total"] == 0
+        assert (await body_map(db, owner, None))["ready"] == 1
+        await db.execute(update(LibraryItem).where(LibraryItem.id == item).values(version=2))
+        await db.commit()
+        assert (await body_map(db, owner, None))["ready"] == 0
+        await db.execute(delete(LibraryItem).where(LibraryItem.id == item))
+        await db.commit()
+        for model in (BodyIndex, BodyLink, BodyTerm):
+            assert (
+                await db.scalar(
+                    select(func.count()).select_from(model).where(model.document_id == doc)
+                )
+                == 0
+            )
+
+
+@pytest.mark.integration
+async def test_batched_build_is_resumable_through_parallel_tabs(archive, monkeypatch):
+    sessions, (owner, _), (space, _) = archive
+    monkeypatch.setattr(body_index, "BATCH_DOCS", 16)
+    async with sessions() as db:
+        for _ in range(137):
+            await add(db, owner, space, "资料", WEST)
+        await db.commit()
+
+        async def run():
+            async with sessions() as other:
+                return await build_batch(other, owner, space)
+
+        attempts = await asyncio.gather(run(), run(), run())
+        assert all(r["processed"] <= 16 for r in attempts)
+        for _ in range(10):
+            result = await build_batch(db, owner, space)
+            if not result["processed"]:
+                break
+        assert result["total"] == result["ready"] == 137
+        chart = await body_map(db, owner, space)
+        assert chart["ready"] == 137 and chart["edges"]
+        for edge in chart["edges"]:
+            assert edge["documents"] == 137 and len(edge["evidence"]) == 3
+
+
+@pytest.mark.integration
+async def test_body_http_controls_are_bounded_private_and_authenticated(archive):
+    from fastapi import FastAPI
+    import httpx
+    from app.api.routes.auth import get_current_user
+    from app.api.routes.workspace import router
+    from app.db.database import get_session
+    from app.services.workspace_changes import area_for
+
+    sessions, (owner, _), (space, _) = archive
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    async with sessions() as db:
+        await add(db, owner, space, "初版", WEST)
+        await db.commit()
+        user = await db.get(User, owner)
+        app.dependency_overrides[get_session] = lambda: db
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as http:
+            root = "/api/workspace/"
+            path = root + "body-map"
+            build = root + "body-index"
+            assert (await http.get(path)).status_code == 401
+            assert (await http.post(build)).status_code == 401
+            app.dependency_overrides[get_current_user] = lambda: user
+            for params in (
+                {"space_id": "-"},
+                {"q": "k" * 109},
+                {"focus": "x" * 145},
+                {"q": "\x00"},
+                {"kind": "invalid"},
+            ):
+                assert (await http.get(path, params=params)).status_code == 422
+            for tag in ["\x00", "q" * 41]:
+                assert (await http.post(build, params={"tag": tag})).status_code == 422
+            params = {"space_id": str(space), "tag": "初版"}
+            response = await http.post(build, params=params)
+            assert response.headers["cache-control"] == "no-store" and response.json()["ready"] == 1
+            response = await http.get(path, params=dict(params, kind="region"))
+            assert response.headers["cache-control"] == "no-store"
+            assert response.json()["nodes"][0]["label"] == "雾枝郡"
+            assert area_for(build) is None
+
+
+@pytest.mark.integration
+async def test_exact_name_precedes_more_than_one_window_of_popular_substrings(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        # Text includes all names. Force a long tail using the projection tables so that
+        # this test is independent of the number of per-file extraction candidates.
+        labels = ["雾港", *(f"雾港第{i}航道" for i in range(100))]
+        body = "\n".join(labels)
+        _, doc = await add(db, owner, space, "记录", body)
+        row = await db.get(KnowledgeDocument, doc)
+        db.add(
+            BodyIndex(
+                document_id=doc,
+                algorithm=body_index.ALGORITHM,
+                source_time=row.updated_at,
+                redacted=False,
+            )
+        )
+        await db.flush()
+        for i, label in enumerate(labels):
+            start = body.index(label)
+            db.add(
+                BodyTerm(
+                    document_id=doc,
+                    node="place:" + label,
+                    label=label,
+                    kind="place",
+                    mentions=1 if i == 0 else 14,
+                    start_char=start,
+                    end_char=start + len(label),
+                )
+            )
+        await db.commit()
+        result = await body_map(db, owner, space, query="雾港")
+        assert result["limited"] and len(result["nodes"]) == 90
+        assert result["nodes"][0]["label"] == "雾港"

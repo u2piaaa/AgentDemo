@@ -1,6 +1,6 @@
 # RAG and memory pipeline
 
-The current workspace requires schema `0015_workspace_memory`. PostgreSQL and
+The current workspace requires schema `0016_body_atlas`. PostgreSQL and
 pgvector remain the sole application data store. Legacy requests exclude private
 library items. For workspace requests the owner, scope and edition restrict
 every retrieval channel before ranking. Explicit selections receive a per-item pass

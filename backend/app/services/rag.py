@@ -13,7 +13,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
 from app.workspace_schemas import MemoryScope
-from app.services import local_encoder, memory_query
+from app.services import local_encoder, memory_query, multilingual
 from app.services.identifier_matching import (
     IDENTIFIER,
     MAX_KEYWORD_TERMS,
@@ -59,6 +59,14 @@ LATIN_KEYWORD_STOP_TERMS = {
     "with",
     "would",
 }
+QUESTION_OPENERS = {
+    "who", "whom", "whose", "what", "where", "which", "why", "how", "when",
+    "are", "can", "could", "did", "does", "has", "have", "should", "was", "were", "would",
+}
+QUESTION_STOP_TERMS = LATIN_KEYWORD_STOP_TERMS | QUESTION_OPENERS | {
+    "been", "being", "for", "had", "her", "him", "his", "into", "its", "our",
+    "she", "their", "them", "they", "there", "these", "those", "you", "your",
+}
 # Context words remain searchable on their own and inside precise phrases.
 # As a single isolated bigram they can otherwise give an unrelated document
 # a second vote in fusion simply for mentioning a company or project.
@@ -97,6 +105,41 @@ CONVERSATION_CONTEXT_TERMS = (
     "资料",
     "附件",
 )
+
+
+def _english_question(query: str) -> list[str]:
+    # Only natural-language questions. Preserve identifiers, technical tokens,
+    # short literal searches and mixed-script queries on their original path.
+    text = query.strip()
+    if len(text) > 2048 or not re.fullmatch(r"[A-Za-z][A-Za-z\s,'’]*[?.!]?", text):
+        return []
+    words = re.findall(r"[A-Za-z]+", text)
+    if len(words) < 4 or (not text.endswith("?") and words[0].lower() not in QUESTION_OPENERS):
+        return []
+    if any(not (w.islower() or w.isupper() or w.istitle()) for w in words):
+        return []
+    return words
+
+
+def _keyword_groups(words: list[str], keywords: list[str]) -> list[tuple[int, list[str]]]:
+    # A full name in a biography should not get two independent votes against a
+    # passage that uses a short name alongside the other entity in the question.
+    names: list[list[str]] = []
+    unused = set(keywords)
+    adjacent = False
+    for word in words:
+        term = word.lower()
+        if word[0].isupper() and term in unused:
+            if not adjacent:
+                names.append([])
+            names[-1].append(term)
+            unused.remove(term)
+            adjacent = True
+        else:
+            adjacent = False
+    if len(names) < 2:
+        return [(1, [term]) for term in keywords]
+    return [(3, name) for name in names] + [(1, [term]) for term in keywords if term in unused]
 
 
 @dataclass(frozen=True)
@@ -337,6 +380,8 @@ class RagService:
         if self.offline and len(codes) > 1 and limit > 1:
             ranked = self._cover_identifiers(ranked, [*fused, *keyword, *local], codes, limit)
         if self.scope and self.scope.mode == "items":
+            if not codes:
+                ranked = await self._rank_selection(query, ranked, limit)
             return await self._balance_selection(
                 ranked, [*fused, *keyword, *local, *vector], limit, openings=not codes
             )
@@ -367,6 +412,47 @@ class RagService:
         if all(hit in ranked for hit in first):
             return ranked
         return [*first, *(hit for hit in ranked if hit not in first)][:limit]
+
+    async def _rank_selection(
+        self, query: str, ranked: list[Citation], limit: int,
+    ) -> list[Citation]:
+        """Refine only a bounded set of documents selected for local use."""
+        if not (
+            self.offline and self.user_id and self.scope and self.scope.mode == "items"
+            and len(self.scope.item_ids) <= multilingual.MAX_FILES
+            and multilingual.supported(query)
+        ):
+            return ranked
+        doc, part = KnowledgeDocument, KnowledgeChunk
+        statement = (
+            select(part, doc)
+            .join(doc, doc.id == part.document_id)
+            .order_by(doc.item_id, part.chunk_index)
+            .limit(multilingual.MAX_CHUNKS + 1)
+        )
+        rows = (await self.session.execute(self._scope_statement(statement, None, True))).all()
+        if len(rows) > multilingual.MAX_CHUNKS:
+            return ranked
+        grouped = {}
+        for chunk, source in rows:
+            grouped.setdefault(source.item_id, []).append((chunk, source))
+        choices = await multilingual.best(query, {
+            key: [c.content for c, _ in entries] for key, entries in grouped.items()
+        })
+        if not choices:
+            return ranked
+        primary = []
+        for key in self.scope.item_ids:
+            if key not in choices:
+                continue
+            index, score = choices[key]
+            chunk, source = grouped[key][index]
+            primary.append(self._citation(chunk, source, score, "local_multilingual"))
+        slots = {(c.document_id, c.chunk_index) for c in primary}
+        return [
+            *primary,
+            *(c for c in ranked if (c.document_id, c.chunk_index) not in slots),
+        ][:limit]
 
     async def selected_passages(self, query: str) -> list[Citation]:
         """One local excerpt per selected item for an explicit, user-reviewed handoff."""
@@ -561,16 +647,21 @@ class RagService:
             keywords = [term for term in keywords if term not in CONTEXT_NOUNS] or keywords
         if not keywords:
             return []
-        matches = [
-            func.lower(KnowledgeChunk.content).contains(term, autoescape=True) for term in keywords
-        ]
+        groups = _keyword_groups(_english_question(query), keywords)
+        matches = {
+            term: func.lower(KnowledgeChunk.content).contains(term, autoescape=True)
+            for term in keywords
+        }
         context = func.lower(
             func.coalesce(
                 KnowledgeChunk.metadata_["retrieval_context"].astext, KnowledgeDocument.title
             )
         )
         context_matches = [context.contains(term, autoescape=True) for term in keywords]
-        rank = sum(case((match, 1), else_=0) for match in matches) + 0.25 * sum(
+        rank = sum(
+            case((or_(*(matches[t] for t in terms)), weight), else_=0)
+            for weight, terms in groups
+        ) + 0.25 * sum(
             case((match, 1), else_=0) for match in context_matches
         )
         # With an explicit selection take the best match per file first, so
@@ -584,7 +675,7 @@ class RagService:
         statement = (
             select(KnowledgeChunk, KnowledgeDocument)
             .join(KnowledgeDocument, KnowledgeDocument.id == KnowledgeChunk.document_id)
-            .where(or_(*matches, *context_matches))
+            .where(or_(*matches.values(), *context_matches))
             .order_by(*balance, rank.desc(), *self._retrieval_order(conversation_id))
             .limit(limit)
         )
@@ -594,9 +685,19 @@ class RagService:
         for chunk, document in result.all():
             content = chunk.content.lower()
             context_text = (chunk.metadata_ or {}).get("retrieval_context", document.title).lower()
-            score = sum(1 for keyword in keywords if keyword in content) + 0.25 * sum(
+            # Resolve word boundaries only on the bounded shortlist, not with
+            # a regex per term per database row. Prefer complete names on ties.
+            named = groups[0][0] > 1
+            if named:
+                content = set(re.findall(r"[a-z0-9_]+", content))
+                context_text = set(re.findall(r"[a-z0-9_]+", context_text))
+            score = sum(
+                weight for weight, terms in groups if any(term in content for term in terms)
+            ) + 0.25 * sum(
                 1 for keyword in keywords if keyword in context_text
             )
+            if named and score:
+                score += 0.125 * sum(term in content for term in keywords) / len(keywords)
             if score:
                 scoped_priority = self._document_scope_priority(document, conversation_id)
                 scored.append((scoped_priority, score, chunk, document))
@@ -631,6 +732,15 @@ class RagService:
             if normalized and normalized not in seen and len(terms) < MAX_KEYWORD_TERMS:
                 seen.add(normalized)
                 terms.append(normalized)
+
+        words = _english_question(query)
+        if words:
+            if len(words) > MAX_KEYWORD_TERMS:
+                words.sort(key=lambda word: not word[0].isupper())
+            for word in words:
+                if len(word) >= 3 and word.lower() not in QUESTION_STOP_TERMS:
+                    add(word)
+            return terms
 
         for code in identifiers(query):
             add(code)

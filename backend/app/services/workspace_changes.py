@@ -66,7 +66,8 @@ def area_for(path: str, method: str = "POST") -> str | None:
     if path.startswith(("/api/conversations", "/api/knowledge")):
         # A new message may also remember an episode in the library.
         return "all" if "/chat/" in path else "chats"
-    if path.endswith(("/passages", "/preview")):
+    if path.endswith(("/passages", "/preview")) or path == "/api/workspace/body-index":
+        # Building derived document projections changes no user data or library revision.
         return None
     if path.startswith(("/api/workspace/history", "/api/workspace/attachments")):
         return "all"

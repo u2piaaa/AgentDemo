@@ -27,6 +27,8 @@
 
 ## 资料、记忆与检索
 
+- [正文词云与实体关系](memory-workspace/body-atlas.md) · [设计、测试与限制](memory-workspace/body-atlas-verification.md)
+
 - **使用工作区**　[操作指南](memory-workspace/guide.md) · [前端交互](reference/frontend-workspace.md) · [数据流与代码入口](memory-workspace/architecture.md)
 - **核对证据**　[检索与记忆管线](reference/rag-memory.md) · [自动记忆与中文检索评测](memory-workspace/automatic-memory.md) · [知识图谱与词云](memory-workspace/knowledge-map.md)
 - **追溯设计**　[研究记录](memory-workspace/research.md) · [实施过程](memory-workspace/progress.md) · [工作区验收](memory-workspace/verification.md)

@@ -160,7 +160,7 @@ With backend and frontend running:
 
 ## Personal memory workspace
 
-- [ ] Verify `0015_workspace_memory` with `alembic current` and `alembic check`.
+- [ ] Verify `0016_body_atlas` with `alembic current` and `alembic check`.
       Restore the backup into a separate database and compare original counts.
 - [ ] Run the [built Chrome check](testing-strategy.md#built-workspace-in-chrome)
       with a dedicated test login. Inspect the actual payloads using only

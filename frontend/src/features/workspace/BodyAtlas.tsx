@@ -1,0 +1,542 @@
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  ArrowLeft, ArrowRight, BookOpen, Box, CalendarDays, ChevronLeft, ChevronRight, Crosshair,
+  Flag, Focus, Globe2, Landmark, ListFilter, MessageSquarePlus, MapPin, Minus, Plus, Search, UserRound, Users,
+  Waypoints, type LucideIcon,
+} from "lucide-react";
+import {
+  bodyCloud, bodyGraph, filterProjection, relation,
+  type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
+} from "./bodyLayout";
+import { findMatches } from "./passages";
+import "./map.css";
+import "./bodyAtlas.css";
+
+export type { BodyEdge, BodyEvidence, BodyNode, BodyProjection } from "./bodyLayout";
+
+type Browse = { kind: string; change: (kind: string) => void };
+type Props = {
+  data: BodyProjection;
+  view: "graph" | "cloud";
+  focus: string;
+  browse?: Browse;
+  onAsk?: (sources: BodyEvidence[], labels: string[]) => void;
+  onFocus: (id: string) => void;
+  onOpen: (evidence: BodyEvidence) => void;
+};
+
+const kinds: Record<BodyNode["kind"], [string, string, LucideIcon]> = {
+  person: ["人物", "rose", UserRound],
+  house: ["家族", "iris", Flag],
+  place: ["地点", "blue", MapPin],
+  region: ["地区", "green", Globe2],
+  event: ["事件", "coral", CalendarDays],
+  culture: ["文化", "amber", Landmark],
+  object: ["器物", "teal", Box],
+  group: ["组织", "iris", Users],
+  topic: ["主题", "slate", Waypoints],
+};
+
+const allKinds = Object.keys(kinds) as BodyNode["kind"][];
+
+export function BodyKindSelect({ kind, change, focus, options = allKinds }: Browse & {
+  focus?: string;
+  options?: BodyNode["kind"][];
+}) {
+  return (
+    <select aria-label="实体类别" value={kind} onChange={e => change(e.target.value)}>
+      <option value="">{focus ? "全部邻居" : "全部类别"}</option>
+      {options.map(k => <option key={k} value={k}>{kinds[k][0]}</option>)}
+    </select>
+  );
+}
+
+function Catalogue({ nodes, onFocus }: { nodes: BodyNode[]; onFocus: Props["onFocus"] }) {
+  const [query, setQuery] = useState("");
+  const needle = query.trim().normalize("NFKC").toLowerCase();
+  const matches = nodes.filter(n => n.label.normalize("NFKC").toLowerCase().includes(needle));
+  return (
+    <div className="atlas-directory">
+      <label className="work-search">
+        <Search size={16} aria-hidden="true" />
+        <input type="search" aria-label="在本图中查找实体" placeholder="在本图中查找实体"
+          value={query} onChange={e => setQuery(e.target.value)} />
+      </label>
+      <div className="map-topic-list">
+        {matches.map(n => (
+          <button type="button" key={n.id} className="filter-chip" data-hue={kinds[n.kind][1]}
+            aria-label={"选择实体 " + n.label} onClick={() => onFocus(n.id)}>
+            <small>{kinds[n.kind][0]}</small> {n.label}
+          </button>
+        ))}
+        {!matches.length && <p className="muted" role="status">本图中没有匹配的实体。</p>}
+      </div>
+    </div>
+  );
+}
+
+function move(event: KeyboardEvent<HTMLDivElement>) {
+  const target = event.target as HTMLElement;
+  if (!target.hasAttribute("data-entity") || event.altKey || event.metaKey || event.ctrlKey) return;
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-entity]")];
+  const i = items.indexOf(target as HTMLButtonElement);
+  const keys: Record<string, number> = {
+    Home: 0, End: items.length - 1, ArrowLeft: i - 1, ArrowUp: i - 1, ArrowRight: i + 1, ArrowDown: i + 1,
+  };
+  if (!(event.key in keys)) return;
+  event.preventDefault();
+  items[(keys[event.key] + items.length) % items.length]?.focus();
+}
+
+type CanvasProps = Omit<Props, "onOpen"> & {
+  edge?: BodyEdge;
+  select: (edge?: BodyEdge) => void;
+  clear: () => void;
+};
+
+function Canvas({ data, focus, view, edge, select, onFocus, clear }: CanvasProps) {
+  const frame = useRef<HTMLDivElement>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const [size, resize] = useState({ width: 640, height: 420 });
+  const [page, setPage] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [hover, setHover] = useState("");
+  const marker = useId().replaceAll(":", "");
+  const { width, height } = size;
+  const graph = view === "graph";
+  useLayoutEffect(() => {
+    const element = frame.current;
+    if (!element || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      const w = Math.floor(contentRect.width), h = Math.floor(contentRect.height);
+      if (w && h) resize({ width: w, height: h });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    const el = scroll.current;
+    if (el) {
+      el.scrollLeft = (el.scrollWidth - el.clientWidth) / 2;
+      el.scrollTop = (el.scrollHeight - el.clientHeight) / 2;
+    }
+  }, [width, height, zoom, page, edge, focus]);
+  const model = useMemo(() => graph ? bodyGraph(data, focus, edge, width, height, page) : null,
+    [data, focus, graph, edge, width, height, page]);
+  const words = useMemo(() => graph ? [] : bodyCloud(data.nodes, focus, width, height),
+    [data.nodes, focus, graph, width, height]);
+  const linked = new Set([hover]);
+  for (const { edge: e } of model?.links ?? []) {
+    if (e.left === hover || e.right === hover) linked.add(e.left).add(e.right);
+  }
+  function actions(node: BodyNode) {
+    const text = kinds[node.kind][0] + " " + node.label + "，" + node.mentions + " 次提及，" + node.documents + " 份资料";
+    return {
+      "aria-label": text, "aria-pressed": focus === node.id, "data-entity": node.id,
+      "data-hue": kinds[node.kind][1], title: text,
+      onClick: () => onFocus(node.id),
+      onMouseEnter: () => setHover(node.id), onMouseLeave: () => setHover(""),
+      onFocus: () => setHover(node.id), onBlur: () => setHover(""),
+    };
+  }
+  function turn(next: number) {
+    select();
+    setPage(next);
+    setZoom(1);
+  }
+
+  return (
+    <div className="map-canvas">
+      <div ref={frame} role="region" className="map-frame atlas-frame"
+        aria-label={graph ? "正文实体关系图" : "正文词云"} onKeyDown={move}>
+        {!data.nodes.length ? (
+          <div className="work-empty">
+            <p>此筛选下没有可显示的实体。</p>
+            <button type="button" className="text-link" onClick={clear}>清除图内筛选</button>
+          </div>
+        ) : (
+          <div ref={scroll} className="atlas-scroll">
+            <div className="map-world" style={{ width, height, transform: "scale(" + zoom + ")" }}>
+              {model && (
+                <svg width={width} height={height} className="atlas-lines" aria-hidden="true">
+                  <defs>
+                    <marker id={marker} markerWidth="8" markerHeight="8" viewBox="0 0 10 10"
+                      refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+                      <path d="M0 0 10 5 0 10Z" />
+                    </marker>
+                  </defs>
+                  {model.links.map(({ edge: e, x1, x2, y1, y2, from, to }, i) => {
+                    const lit = e === edge || hover === e.left || hover === e.right;
+                    return (
+                      <g key={i} data-state={lit ? "lit" : hover || edge ? "muted" : undefined}
+                        onClick={() => select(e)}>
+                        <title>{from.node.label} · {relation(e)} · {to.node.label}</title>
+                        <line x1={x1} y1={y1} x2={x2} y2={y2} data-inferred={e.inferred}
+                          markerEnd={!e.inferred ? "url(#" + marker + ")" : undefined} />
+                        <line x1={x1} y1={y1} x2={x2} y2={y2} className="atlas-hit" />
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
+              {model?.links.map(({ edge: e, from, to, badge }, i) => badge && (
+                <button type="button" key={i} className="atlas-badge"
+                  aria-label={from.node.label + " · " + relation(e) + " · " + to.node.label}
+                  aria-pressed={edge === e} data-inferred={e.inferred}
+                  style={{ left: badge.x, top: badge.y, width: badge.w, height: badge.h }}
+                  onClick={() => select(e)}>
+                  {relation(e)}
+                </button>
+              ))}
+              {model?.dots.map(({ node, radius, x, y, w, h }) => {
+                const Icon = kinds[node.kind][2];
+                return (
+                  <button type="button" key={node.id} className="map-dot atlas-node"
+                    data-dim={!!hover && !linked.has(node.id)}
+                    data-endpoint={edge?.left === node.id || edge?.right === node.id}
+                    style={{ left: x, top: y, width: w, height: h }} {...actions(node)}>
+                    <span style={{ width: radius * 2, height: radius * 2 }}>
+                      <Icon size={Math.max(15, radius)} aria-hidden="true" />
+                    </span>
+                    <strong>{node.label}</strong>
+                  </button>
+                );
+              })}
+              {words.map(({ node, label, font, x, y, w, h }) => (
+                <button type="button" key={node.id} className="map-word atlas-word"
+                  style={{ left: x, top: y, width: w, height: h, fontSize: font }} {...actions(node)}>
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="map-footer">
+        <div className="map-legend">
+          {model ? (
+            <>
+              {model.links.some(l => !l.edge.inferred) && <span><i />明确陈述</span>}
+              {model.links.some(l => l.edge.inferred) && <span><i className="inferred" />同段出现</span>}
+            </>
+          ) : <span>字号突出高频词和当前选择</span>}
+          <span>实体 {model?.dots.length ?? words.length} / {data.nodes.length}</span>
+        </div>
+        {model && model.pages > 1 && (
+          <div className="map-pages">
+            <button type="button" aria-label="上一组邻居" disabled={!model.page} onClick={() => turn(model.page - 1)}>
+              <ChevronLeft size={16} />
+            </button>
+            <span aria-live="polite">{model.page + 1} / {model.pages}</span>
+            <button type="button" aria-label="下一组邻居" disabled={model.page + 1 === model.pages}
+              onClick={() => turn(model.page + 1)}>
+              <ChevronRight size={16} />
+            </button>
+          </div>
+        )}
+        {!!data.nodes.length && (
+          <div className="map-zoom">
+            <button type="button" aria-label="缩小" disabled={zoom <= 1} onClick={() => setZoom(zoom - 0.25)}>
+              <Minus size={16} />
+            </button>
+            <output aria-label="缩放比例">{zoom * 100}%</output>
+            <button type="button" aria-label="放大" disabled={zoom >= 2} onClick={() => setZoom(zoom + 0.25)}>
+              <Plus size={16} />
+            </button>
+            <button type="button" aria-label="复位视图" title="复位视图" onClick={() => setZoom(1)}>
+              <Focus size={16} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function markedExcerpt(text: string, labels: string[]) {
+  const hits = labels.flatMap(label => findMatches(text, label, 16))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
+  const parts = [];
+  let offset = 0;
+  for (const { start, end } of hits) {
+    if (start < offset) continue;
+    parts.push(text.slice(offset, start), <mark key={start}>{text.slice(start, end)}</mark>);
+    offset = end;
+  }
+  return [...parts, text.slice(offset)];
+}
+
+function Sources({ evidence, labels, onOpen, onAsk }: {
+  evidence: BodyEvidence[];
+  labels: string[];
+  onOpen: Props["onOpen"];
+  onAsk?: Props["onAsk"];
+}) {
+  function source(e: BodyEvidence, i: number) {
+    return (
+      <article className="atlas-source" key={i}>
+        <button type="button" onClick={() => onOpen(e)} aria-label={"打开原文 " + e.title + " 第" + e.version + "版"}>
+          <BookOpen size={15} aria-hidden="true" />
+          <strong>{e.title}</strong>
+          <span>第{e.version}版</span>
+        </button>
+        {!!e.tags.length && <div>{e.tags.map((tag, j) => <span key={j}>{tag}</span>)}</div>}
+        <blockquote>{markedExcerpt(e.excerpt, labels)}</blockquote>
+      </article>
+    );
+  }
+  return (
+    <>
+      {evidence.length ? source(evidence[0], 0) : <p className="muted">暂无可展示的原文片段。</p>}
+      {evidence.length > 1 && (
+        <details className="atlas-more">
+          <summary>另有 {evidence.length - 1} 段原文</summary>
+          {evidence.slice(1).map(source)}
+        </details>
+      )}
+      {onAsk && evidence.length > 0 && (
+        <button type="button" className="text-link" onClick={() => onAsk(evidence, labels)}
+          title="用这些资料的当前版本准备提问，默认使用本地摘录。">
+          <MessageSquarePlus size={15} /> 用这 {evidence.length} 份资料提问
+        </button>
+      )}
+    </>
+  );
+}
+
+function EntityLink({ node, onFocus, frequency }: {
+  node: BodyNode;
+  onFocus: Props["onFocus"];
+  frequency?: boolean;
+}) {
+  const [kind, hue, Icon] = kinds[node.kind];
+  return (
+    <button type="button" data-hue={hue} className="atlas-entity-link"
+      aria-label={"聚焦 " + node.label} onClick={() => onFocus(node.id)}>
+      <Icon size={16} aria-hidden="true" />
+      <strong>{node.label}</strong>
+      <small>{frequency ? node.mentions + " 次" : kind}</small>
+      <Crosshair size={15} aria-hidden="true" />
+    </button>
+  );
+}
+
+function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: Props & {
+  edge?: BodyEdge;
+  select: (next?: BodyEdge) => void;
+}) {
+  const [limit, setLimit] = useState(12);
+  const nodes = new Map(data.nodes.map(n => [n.id, n]));
+  const subject = nodes.get(focus);
+  const showEdges = !!data.edges.length && (!!subject || view === "graph");
+  const list = showEdges ? data.edges : subject ? [] : view === "cloud"
+    ? [...data.nodes].sort((a, b) => b.score - a.score || b.mentions - a.mentions) : data.nodes;
+  const label = edge ? (edge.inferred ? "共同提及" : "明确陈述")
+    : subject ? kinds[subject.kind][0] : "本图概览";
+  const title = edge ? relation(edge) : subject?.label ??
+    (showEdges ? "实体关系" : view === "cloud" ? "正文提及" : "独立实体");
+  return (
+    <>
+      <div aria-live="polite" className="atlas-caption">
+        <span>{label}</span>
+        <h3>{title}</h3>
+        {edge ? (
+          <p>{edge.documents} 份资料{edge.inferred ? " · 仅在同一段落提及，不能据此确定具体关系。" : ""}</p>
+        ) : subject ? (
+          <p>{subject.mentions} 次提及 · {subject.documents} 份资料</p>
+        ) : (
+          <p>{showEdges ? "选中一条关系核对原文，或点击节点查看出处。" : "选择实体查看原文和出处。"}</p>
+        )}
+      </div>
+      {edge ? (
+        <>
+          <button type="button" className="text-link" onClick={() => select()}>
+            <ArrowLeft size={15} /> 返回关系列表
+          </button>
+          <div className="atlas-pair">
+            <EntityLink node={nodes.get(edge.left)!} onFocus={onFocus} />
+            <div>{edge.inferred ? "···" : <ArrowRight size={15} aria-hidden="true" />} {relation(edge)}</div>
+            <EntityLink node={nodes.get(edge.right)!} onFocus={onFocus} />
+          </div>
+          <Sources evidence={edge.evidence} labels={[nodes.get(edge.left)!.label, nodes.get(edge.right)!.label]}
+            onOpen={onOpen} onAsk={onAsk} />
+        </>
+      ) : (
+        <>
+          {subject && <Sources evidence={subject.evidence} labels={[subject.label]} onOpen={onOpen} onAsk={onAsk} />}
+          {!!list.length && (
+            <div className="atlas-links">
+              <h4>{showEdges ? "关系" : "实体"} · {list.length}</h4>
+              {list.slice(0, limit).map((row, i) => {
+                if ("id" in row) return (
+                  <EntityLink key={row.id} node={row} onFocus={onFocus} frequency={view === "cloud"} />
+                );
+                const from = nodes.get(row.left)!;
+                const to = nodes.get(row.right)!;
+                return (
+                  <button type="button" className="atlas-relation" key={i}
+                    aria-label={["查看关系依据", from.label, relation(row), to.label].join(" ")}
+                    onClick={() => select(row)} data-inferred={row.inferred}>
+                    <span>{from.label}</span>
+                    <b>{relation(row)}{row.inferred ? " ···" : <ArrowRight size={14} aria-hidden="true" />}</b>
+                    <span>{to.label}</span>
+                    <ChevronRight size={14} aria-hidden="true" />
+                  </button>
+                );
+              })}
+              {list.length > limit && (
+                <button type="button" className="text-link" onClick={() => setLimit(limit + 24)}>
+                  继续查看{showEdges ? "关系" : "实体"}
+                </button>
+              )}
+            </div>
+          )}
+          {subject && !showEdges && <p className="muted">当前范围内未找到相连的实体。</p>}
+        </>
+      )}
+    </>
+  );
+}
+
+export function BodyAtlas(props: Props) {
+  const { data, view, focus, onFocus, browse } = props;
+  const graph = view === "graph";
+  const [directory, setDirectory] = useState(false);
+  const [kind, setKind] = useState("");
+  const [predicate, setPredicate] = useState("");
+  const [explicit, setExplicit] = useState(false);
+  const [picked, setPicked] = useState<BodyEdge>();
+  const board = useRef<HTMLDivElement>(null);
+  const inspector = useRef<HTMLElement>(null);
+  const categories = browse ? allKinds : [...new Set(data.nodes.map(n => n.kind))];
+  const only = graph && explicit && data.edges.length > 0;
+  const predicates = [...new Set(data.edges.filter(e => !only || !e.inferred).map(relation))];
+  // Corpus queries can include other kinds as connected endpoints.
+  const category = browse ? "" : categories.find(k => k === kind) ?? "";
+  const filter = graph && predicates.includes(predicate) ? predicate : "";
+  const projected = useMemo(() => filterProjection(data, focus, category, filter, only),
+    [data, focus, category, filter, only]);
+  // Evidence belongs to a particular response, even when a later revision
+  // uses the very same endpoint ids and predicate.
+  const edge = (graph || focus) && picked && projected.edges.includes(picked) ? picked : undefined;
+  const current = projected.nodes.find(n => n.id === focus);
+  // A background refresh can replace every node without changing the reader's selection.
+  const subject = current?.id;
+  const showDetails = () => {
+    const panel = inspector.current;
+    if (!panel) return;
+    panel.scrollTop = 0;
+    panel.focus({ preventScroll: true });
+    panel.scrollIntoView?.({ block: "nearest" });
+  };
+  useLayoutEffect(() => {
+    if (inspector.current) inspector.current.scrollTop = 0;
+    const root = board.current;
+    if (!root || (document.activeElement !== document.body && !root.contains(document.activeElement))) return;
+    if (edge || (subject && root.clientWidth > 0 && root.clientWidth <= 830)) showDetails();
+    else if (subject && document.activeElement === document.body) {
+      root.querySelector<HTMLElement>('[data-entity][aria-pressed="true"]')?.focus({ preventScroll: true });
+    }
+  }, [edge, subject]);
+  function clearLocal() {
+    setKind("");
+    setPredicate("");
+    setExplicit(false);
+    setPicked(undefined);
+  }
+  function clear() {
+    clearLocal();
+    browse?.change("");
+  }
+  function choose(id: string) {
+    setPicked(undefined);
+    setDirectory(false);
+    if (id === focus && id) showDetails();
+    else onFocus(id);
+  }
+  function select(next?: BodyEdge) {
+    setPicked(next);
+    if (!next && edge) showDetails();
+  }
+  function backToCanvas() {
+    const frame = board.current?.querySelector<HTMLElement>(".atlas-frame");
+    const button = frame?.querySelector<HTMLElement>('[data-entity][aria-pressed="true"]') ??
+      frame?.querySelector<HTMLElement>("[data-entity]");
+    (button ?? frame)?.focus({ preventScroll: true });
+    frame?.scrollIntoView?.({ block: "nearest" });
+  }
+  const kindSelect = (
+    <BodyKindSelect kind={browse?.kind ?? category} focus={focus} options={categories}
+      change={value => {
+        setPicked(undefined);
+        if (browse) browse.change(value);
+        else setKind(value);
+      }} />
+  );
+  if (!data.nodes.length || (focus && !current)) {
+    const empty = (
+      <div className="work-empty">
+        <p>当前范围暂无可显示的实体。</p>
+        {focus && <button className="text-link" type="button" onClick={() => choose("")}>返回总览</button>}
+      </div>
+    );
+    return browse ? (
+      <div className="body-atlas">
+        <div className="atlas-tools">{kindSelect}</div>
+        {empty}
+      </div>
+    ) : empty;
+  }
+  const filterKey = JSON.stringify([view, focus, browse?.kind ?? category, filter, explicit]);
+
+  return (
+    <div className="body-atlas">
+      <div className="atlas-tools">
+        {current && (
+          <button type="button" className="text-link" onClick={() => choose("")}>
+            <ArrowLeft size={16} /> 返回总览
+          </button>
+        )}
+        {kindSelect}
+        {graph && !!data.edges.length && (
+          <>
+            <select aria-label="关系类型" value={filter}
+              onChange={e => { setPredicate(e.target.value); setPicked(undefined); }}>
+              <option value="">全部关系</option>
+              {predicates.map(name => <option key={name} value={name}>{name}</option>)}
+            </select>
+            <label className="check-option">
+              <input type="checkbox" checked={only} onChange={e => {
+                setExplicit(e.target.checked);
+                setPredicate("");
+                setPicked(undefined);
+              }} /> 只看明确关系
+            </label>
+          </>
+        )}
+        <button className="text-link" type="button" aria-expanded={directory} onClick={() => setDirectory(!directory)}>
+          <ListFilter size={15} /> 本图实体 · {data.nodes.length}
+        </button>
+      </div>
+      {directory && <Catalogue nodes={data.nodes} onFocus={id => { clearLocal(); choose(id); }} />}
+      <div className="map-board atlas-board" ref={board}>
+        <Canvas key={filterKey} data={projected} focus={focus} view={view} onFocus={choose}
+          edge={edge} select={select} clear={clear} />
+        <section ref={inspector} tabIndex={-1} className="atlas-inspector" aria-label="正文依据">
+          <button type="button" className="text-link atlas-back" onClick={backToCanvas}>
+            <ArrowLeft size={15} /> 返回图中
+          </button>
+          {projected.nodes.length
+            ? <Inspector key={filterKey} {...props} data={projected} onFocus={choose} edge={edge} select={select} />
+            : <p className="muted">试试其他类别或关系。</p>}
+        </section>
+      </div>
+      {graph && !!projected.edges.length && (
+        <p className="muted map-help">
+          图中展示部分关联，选择实体查看邻居和原文。
+          {projected.edges.some(e => e.inferred) && "虚线只表示同段出现，具体联系需核对原文。"}
+        </p>
+      )}
+    </div>
+  );
+}

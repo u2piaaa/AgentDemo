@@ -201,6 +201,45 @@ export async function knowledge(page, { view, scan, picture }) {
   console.log(
     "PASS offline semantic retrieval, revisions, clickable cloud, grounded paths, original chat navigation, correction sync, forget and pause",
   );
+  // Exercise the bundled app itself. An unrelated existing record must not join this tagged view.
+  const dialog = q("dialog");
+  for (const [title, paragraph] of [
+    ["航海志 · 家族", "白鹭家族与砂鲸家族联姻。银隼家族的封地是雨鸣堡。雨鸣堡位于雾枝郡。银隼家族与白鹭家族世代为敌。"],
+    ["航海志 · 人物", "伊苓·白鹭出身于白鹭家族。云禾·风帆效忠于银隼家族。云禾·风帆的父亲是岚石·风帆。"],
+    ["航海志 · 风物", "水灯节起源于紫杉镇。蓝杉卫队参与了落叶之战。洛茵持有琉光权杖。寒枝剑是洛茵的佩剑。"],
+  ]) {
+    await b("写笔记").click();
+    await dialog.getByLabel("标题", { exact: true }).fill(title);
+    await dialog.getByLabel("正文", { exact: true }).fill(paragraph);
+    await dialog.getByLabel("标签", { exact: true }).fill("航海志");
+    await b("保存", dialog).click();
+    await q(".document-reader").waitFor();
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  }
+  await b("文章正文").click();
+  await b("主题词云").click();
+  await label("按来源标签筛选").selectOption({ label: "航海志" });
+  await q(".body-count").filter({ hasText: "3 / 3" }).waitFor();
+  const node = q('[data-entity="house:银隼家族"]');
+  await node.waitFor();
+  await node.scrollIntoViewIfNeeded();
+  await scan(page, "Installed document cloud");
+  await snapshot("knowledge-body-cloud");
+  await node.click();
+  await b("关系图").click();
+  const relation = b("查看关系依据 银隼家族 封地 雨鸣堡");
+  await relation.waitFor();
+  await q(".body-panel .busy-line").waitFor({ state: "hidden" });
+  await label("只看明确关系").check();
+  await relation.click();
+  await q(".atlas-pair").waitFor();
+  await scan(page, "Installed document relationships");
+  await snapshot("knowledge-body-evidence");
+  await b("打开原文 航海志 · 家族 第1版").click();
+  assert.match(await q(".document-reader mark").innerText(), /银隼家族的封地是雨鸣堡/);
+  await page.keyboard.press("Escape");
+  console.log("PASS installed offline word cloud, family and place evidence, and opening the source");
 }
 
 // Exercise the same projection and relationship controls from an empty profile.

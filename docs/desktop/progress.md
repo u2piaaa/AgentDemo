@@ -1,5 +1,9 @@
 # Windows 客户端与网页共用工作区 · 实施记录
 
+## 2026-12-19 · 2.2.0 从文档内容查找关系
+
+旧的来源图对追踪项目决定有用，长篇资料的标签和近期上限会掩盖正文提到的对象。保留原视图，增加按文档当前版本建立的正文索引，并让用户可以核对证据、限制来源后再提问。分批处理、空间排除、精确名称优先、多语排序与移动端操作见[过程与验收](../memory-workspace/body-atlas-verification.md)。
+
 ## 2026-12-19 · 2.1.6 备用入口和首次兑换
 
 从 [9864c83](https://github.com/u2piaaa/AgentDemo/commit/9864c83404bf3d1e20701541ce3db034e5e94f8f) 开始。[test 第 100 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50360443128)和 [run 第 101 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50361555923)通过。原有 localhost.run 可以完成公网操作。Cloudflare Quick Tunnel 地址申请持续返回 HTTP 429。用户希望试其他方法，保留默认线路和本地优先体验，验证只用新建的隔离目录和虚构内容。

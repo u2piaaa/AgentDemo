@@ -1,5 +1,18 @@
 import { expect, it } from "vitest";
 import { contextMarkdown } from "./contextMarkdown";
+it("distinguishes reranking from the fallback opening in exported excerpts", () => {
+  const entry = { title: "Test", version: 1, passage: 3, opening: false, content: "Harbour" };
+  const result = contextMarkdown([
+    { ...entry, matching: "multilingual" },
+    { ...entry, matching: "semantic" },
+    { ...entry, matching: "hybrid" },
+    { ...entry, matching: "multilingual", opening: true },
+  ], false);
+  expect(result.match(/段 · (.+)/g)).toEqual([
+    "段 · 本地多语匹配", "段 · 语义匹配", "段 · 混合匹配", "段 · 开头摘录",
+  ]);
+});
+
 it("keeps excerpts and titles literal, preserves order and supports hiding titles", () => {
   const a = {
     title: "![](https://example.test/name)",

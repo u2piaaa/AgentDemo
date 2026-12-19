@@ -201,7 +201,7 @@ def test_already_running_private_cluster_keeps_ownership_and_actual_port(tmp_pat
         desktop.start_private_cluster(tmp_path, tmp_path, 27000, (27001,))
 
 
-@pytest.mark.parametrize("revision", ["0014_episode_ranges", "unknown", "future_version"])
+@pytest.mark.parametrize("revision", ["0014_episode_ranges", "0015_workspace_memory", "0016_body_atlas", "unknown", "future_version"])
 def test_only_verified_private_schema_can_advance(tmp_path, revision, monkeypatch):
     actions = []
 
@@ -211,7 +211,10 @@ def test_only_verified_private_schema_can_advance(tmp_path, revision, monkeypatc
     monkeypatch.setattr(desktop, "private_schema", read_version)
     monkeypatch.setattr(desktop, "migrate", lambda root: actions.append(root))
     current = replace(desktop.load_profile(tmp_path), initialized=True)
-    if revision == "0014_episode_ranges":
+    if revision == "0016_body_atlas":
+        desktop.upgrade_private(tmp_path, current)
+        assert not actions
+    elif revision in {"0014_episode_ranges", "0015_workspace_memory"}:
         desktop.upgrade_private(tmp_path, current)
         assert actions == [tmp_path]
     else:

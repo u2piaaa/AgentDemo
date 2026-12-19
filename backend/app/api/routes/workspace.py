@@ -19,6 +19,8 @@ from app.models.base import utc_now
 from app.services import attachments, excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.knowledge_map import knowledge_map, preview_map
+from app.services.body_index import KINDS, build_batch
+from app.services.body_map import body_map
 from app.services.library import owned, workspace_write
 from app.services.rag import RagService
 from app.workspace_schemas import (
@@ -73,6 +75,32 @@ async def available_models(request: Request, user: CurrentUser):
     ):
         catalog["incomplete_services"].append("mcp")
     return catalog
+
+
+AtlasTag = Annotated[str, Query(max_length=40, pattern=r"^[^\x00]*$")]
+
+
+@router.post("/body-index")
+async def index_body(
+    user: CurrentUser, db: DB, response: Response,
+    space_id: UUID | None = None, tag: AtlasTag = "",
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await build_batch(db, user.id, space_id, tag)
+
+
+@router.get("/body-map")
+async def body_projection(
+    user: CurrentUser, db: DB, response: Response,
+    space_id: UUID | None = None, tag: AtlasTag = "",
+    q: str = Query("", max_length=108, pattern=r"^[^\x00]*$"),
+    focus: str = Query("", max_length=144, pattern=r"^[^\x00]*$"),
+    kind: str = Query("", max_length=12),
+):
+    if kind and kind not in KINDS:
+        raise HTTPException(422, "未知的正文实体类别")
+    response.headers["Cache-Control"] = "no-store"
+    return await body_map(db, user.id, space_id, tag, q, focus, kind)
 
 
 @router.get("/knowledge-map")
@@ -251,7 +279,7 @@ async def preview_selection(
     return await library.selected_items(db, user.id, ids, edition)
 
 
-@router.post("/passages", response_model=list[ContextPassage])
+@router.post("/passages", response_model=list[ContextPassage], response_model_exclude_none=True)
 async def passages(selection: PassageSelection, user: CurrentUser, db: DB):
     """Return only user-visible text. No URIs, hidden context, model calls or automatic sharing."""
     ids = list(dict.fromkeys(selection.item_ids))
@@ -271,6 +299,11 @@ async def passages(selection: PassageSelection, user: CurrentUser, db: DB):
             passage=hit.chunk_index + 1,
             content=hit.content,
             opening=hit.retrieval_method == "selected_excerpt",
+            matching={
+                "local_multilingual": "multilingual",
+                "local_vector": "semantic",
+                "hybrid_rrf": "hybrid",
+            }.get(hit.retrieval_method),
         )
         for hit in (by_id[str(item_id)] for item_id in ids)
     ]

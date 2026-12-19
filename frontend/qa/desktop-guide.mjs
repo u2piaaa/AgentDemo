@@ -45,6 +45,9 @@ function examples(title) {
       figure("empty-home", "在新对话首页导入资料，选择本地摘录。"),
       figure("empty-answer", "核对编号 Pine-372，展开摘录来源查看原文。")));
   if (title === "试画第一张图") return figure("knowledge-trial", "点击人物，再选择一个金额，沿共同的项目查看原话。返回我的图谱会清空试画内容。");
+  if (title === "从正文查人物和关系") return h("div", { className: "demo" },
+    figure("knowledge-body-cloud", "用来源标签限定到航海志，词云显示正文内的家族、地点和人物。"),
+    figure("knowledge-body-evidence", "聚焦银隼家族，选择封地关系，在右侧查看可定位的原句。"));
   if (title === "用图谱找回项目决定") return h("div", { className: "demo" },
     figure("knowledge-graph", "按项目浏览负责人、日期、预算和相关文档。"),
     figure("knowledge-path", "从周遥到 18 万元，沿着青岚项目核对两条原始记录。"),
@@ -108,7 +111,7 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 17 : 10);
+  assert.equal(await page.locator("figure img").count(), visitor ? 19 : 12);
   assert(await page.evaluate(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0)));
   assert.equal(await page.locator("footer code").innerText(), hash);
   for (const width of [1160, 375, 320]) {

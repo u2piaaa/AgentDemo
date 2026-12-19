@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-19 · Windows 2.2.0
+
+[正文词云、来源核对与本地检索的验证记录](../memory-workspace/body-atlas-verification.md)列出了自动化测试、浏览器和恢复演练的条件与结果。安装包及其校验文件只保存在本机。安装前确认已关联项目先迁移到 `0016_body_atlas`。
+
 ## 2026-12-19 · Windows 2.1.6
 
 [访客操作](remote-access.md) · [真实公网与限制](remote-verification.md#真实公网验证) · [中继数据范围](api-review.md) · [复现步骤](../development/testing-strategy.md#visitor-checks)
