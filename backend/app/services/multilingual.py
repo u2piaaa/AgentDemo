@@ -177,6 +177,11 @@ def _ranking_tail(previous: str, tail: str) -> str | None:
     return tail
 
 
+def adds_context(text: str, *, previous: str = "") -> bool:
+    """Opening a neighbor must not reintroduce an overlap-only or attribution-only tail."""
+    return _ranking_tail(previous, text) is not None and bool(next(windows(text), None))
+
+
 def supported(query: str):
     return 5 <= len(query.strip()) <= 512 and bool(script(query)) and available()
 
@@ -207,7 +212,13 @@ async def rank(query, passages):
 
 async def best(query: str, groups: dict):
     """Return (chunk index, score) only inside each small, pre-authorized selection."""
-    if not supported(query) or len(groups) > MAX_FILES:
+    return {key: hits[0] for key, hits in (await shortlist(query, groups, limit=1)).items()}
+
+
+async def shortlist(query: str, groups: dict, *, limit: int = 3):
+    """Score once. A repeated tail and its complete source share a citation slot."""
+    limit = min(3, limit)
+    if limit < 1 or not supported(query) or len(groups) > MAX_FILES:
         return {}
     candidates = {}
     repeated = set()
@@ -236,9 +247,17 @@ async def best(query: str, groups: dict):
         index = max(range(len(values)), key=values.__getitem__)
         # Absolute scores tend to be high for this model. Do not present flat results
         # or low scores as successful recall. Existing labelled fallback still applies.
-        if values[index] >= 0.76 and values[index] - sum(values) / len(values) >= 0.006:
-            # The selected window occurs verbatim in the previous chunk too.
-            # Cite its fuller context without ever crossing document boundaries.
-            chosen = index - 1 if key in repeated and index == len(texts) - 1 else index
-            output[key] = (chosen, values[index])
+        if not (values[index] >= 0.76 and values[index] - sum(values) / len(values) >= 0.006):
+            continue
+        hits, seen = [], set()
+        for i in sorted(range(len(values)), key=values.__getitem__, reverse=True):
+            if len(hits) == limit or values[i] < 0.76:
+                break
+            # Cite full original passages, even when we scored a trimmed window.
+            chosen = i - 1 if key in repeated and i == len(texts) - 1 else i
+            content = groups[key][chosen].strip()
+            if content not in seen:
+                seen.add(content)
+                hits.append((chosen, values[i]))
+        output[key] = hits
     return output

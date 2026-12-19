@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.2.3
+
+用两份虚构的年鉴和第三份管理备注核对跨搜索清单、仅当前勾选改标签、提取初版与当前版、选取补充段、跳到原文和本地提问。另检查 320 像素窄屏、对照资料失效以及图谱提取规则升级。详细结果、复现和回退见[对照阅读验收记录](../memory-workspace/comparison.md#验证记录)。
+
 ## 2026-12-20 · Windows 2.2.2
 
 使用合成资料验证两步关系、定向高亮、键盘返回、弱关系提示和窄屏操作。数据库结构仍为 `0016_body_atlas`，正文图谱索引按规则版本重建。升级前备份用户资料和项目数据库，保留 2.2.1 安装包。回退后重新打开相同范围，按旧版规则重建。见[正文图谱验收和合成负载复现](../memory-workspace/body-atlas-verification.md)。

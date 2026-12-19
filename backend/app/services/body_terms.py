@@ -278,7 +278,20 @@ _ZH_WORK_BEFORE = re.compile(_ZH_WORK + r"《$")
 _ZH_WORK_AFTER = re.compile(r"》(?:是|为)(?:一[部篇本])?" + _ZH_WORK)
 _ZH_GENERIC_CULTURE = re.compile(
     r"(?:^|[一几])些(?:习俗|风俗|传统|仪式|节日)$|(?:^|近乎|低声|轻声|附耳|悄声)(?:耳语|低语)$"
+    r"|虔[诚誠]信仰$"
 )
+# Require the whole expression to be generic. Matching a suffix like 一战争
+# would also remove a named war ending in 统一战争.
+_ZH_UNNAMED = re.compile(
+    r"(?:(?:此|另|某|每|多|几)?(?:一|些|个|次|场|项|种|起|波|一系列|一连串)|此|很多|不少|不同|诸多)"
+    r"(?:战争|战役|围城战|战事|起义|叛乱|远征|革命|会盟|条约|政变|时代|"
+    r"风俗|习俗|仪式|传统|信仰|庆典|节日)"
+)
+_ZH_CULTURE_ACTION = re.compile(
+    r"(?:崇拜(?!者)|虔[诚誠]地?信仰|遵守|遵循|依照|根据|违背|主持|进行|打压)"
+    r"(?=[\u3400-\u9fff]{0,12}(?:信仰|风俗|习俗|传统|仪式|教)$)"
+)
+_ZH_EVENT_INTRO = re.compile(r"(?:发生过?|经历过?|此[次场]|过(?=第[一二三四五六七八九十百]+次))")
 
 
 def _generic_object(text: str, start: int, end: int, label: str, before: str) -> bool:
@@ -357,6 +370,23 @@ def _chinese(source, add, heading):
         if label in _ZH_STOP or _ZH_GENERIC.fullmatch(label):
             continue
         kind = classify_label(label)
+        if kind in {"culture", "event"}:
+            if kind == "culture" and (verb := _ZH_CULTURE_ACTION.search(label)):
+                # In a name like 祖树崇拜仪式, 崇拜 is a noun, not an instruction
+                # to strip everything before the generic noun 仪式.
+                rest = label[verb.end() :]
+                if not (verb[0] == "崇拜" and verb.start() and rest in _ZH_STOP):
+                    start += verb.end()
+                    label = rest
+            elif kind == "event" and (intro := _ZH_EVENT_INTRO.match(label)):
+                start += intro.end()
+                label = label[intro.end() :]
+            elif before in {"这", "那", "该"} and label[0] in "次场种项":
+                # The demonstrative was already consumed by the segmenter.
+                start += 1
+                label = label[1:]
+            if label in _ZH_STOP or _ZH_UNNAMED.fullmatch(label):
+                continue
         if kind == "house" and label[:-2] in _ZH_AREA:
             continue
         if (

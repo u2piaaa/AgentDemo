@@ -6,7 +6,7 @@ import re
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
@@ -365,6 +365,12 @@ class RagService:
     async def search(
         self, query: str, conversation_id: UUID | None = None, limit: int = 4
     ) -> list[Citation]:
+        return await self._search(query, conversation_id, limit)
+
+    async def _search(
+        self, query: str, conversation_id: UUID | None, limit: int,
+        alternatives: dict[str, list[Citation]] | None = None,
+    ) -> list[Citation]:
         if not query.strip() or limit <= 0 or (self.scope and self.scope.mode == "none"):
             return []
         limit = min(limit, MAX_RESULTS)
@@ -381,7 +387,7 @@ class RagService:
             ranked = self._cover_identifiers(ranked, [*fused, *keyword, *local], codes, limit)
         if self.scope and self.scope.mode == "items":
             if not codes:
-                ranked = await self._rank_selection(query, ranked, limit)
+                ranked = await self._rank_selection(query, ranked, limit, alternatives)
             return await self._balance_selection(
                 ranked, [*fused, *keyword, *local, *vector], limit, openings=not codes
             )
@@ -415,6 +421,7 @@ class RagService:
 
     async def _rank_selection(
         self, query: str, ranked: list[Citation], limit: int,
+        alternatives: dict[str, list[Citation]] | None = None,
     ) -> list[Citation]:
         """Refine only a bounded set of documents selected for local use."""
         if not (
@@ -436,18 +443,24 @@ class RagService:
         grouped = {}
         for chunk, source in rows:
             grouped.setdefault(source.item_id, []).append((chunk, source))
-        choices = await multilingual.best(query, {
-            key: [c.content for c, _ in entries] for key, entries in grouped.items()
-        })
+        choices = await multilingual.shortlist(
+            query, {key: [c.content for c, _ in entries] for key, entries in grouped.items()},
+            limit=3 if alternatives is not None else 1,
+        )
         if not choices:
             return ranked
         primary = []
         for key in self.scope.item_ids:
             if key not in choices:
                 continue
-            index, score = choices[key]
+            index, score = choices[key][0]
             chunk, source = grouped[key][index]
             primary.append(self._citation(chunk, source, score, "local_multilingual"))
+            if alternatives is not None:
+                alternatives[str(key)] = [
+                    self._citation(*grouped[key][i], value, "local_multilingual")
+                    for i, value in choices[key][1:]
+                ]
         slots = {(c.document_id, c.chunk_index) for c in primary}
         return [
             *primary,
@@ -456,12 +469,75 @@ class RagService:
 
     async def selected_passages(self, query: str) -> list[Citation]:
         """One local excerpt per selected item for an explicit, user-reviewed handoff."""
+        return await self._selection(query)
+
+    async def _selection(
+        self, query: str, alternatives: dict[str, list[Citation]] | None = None,
+    ) -> list[Citation]:
         if not self.offline or not self.scope or self.scope.mode != "items":
             raise ValueError("Only available for a local selection")
         limit = len(self.scope.item_ids)
-        ranked = await self.search(query, limit=limit)
+        ranked = await self._search(query, None, limit, alternatives)
         # Manual handoff displays a labelled opening for every missing selection.
         return await self._balance_selection(ranked, [], limit)
+
+    async def comparison_passages(self, query: str) -> dict[str, list[tuple[str, Citation]]]:
+        """Keep the ordinary primary per item, plus up to two same-version passages."""
+        if not self.user_id or len(query) > 512:
+            raise ValueError("Only available for a bounded, owned selection")
+        # This collector belongs to this request. It cannot affect later search
+        # calls, and candidates never trigger a second multilingual inference.
+        alternatives: dict[str, list[Citation]] = {}
+        primary = await self._selection(query, alternatives)
+        groups = {c.evidence["item_id"]: [("primary", c)] for c in primary}
+
+        def include(kind: str, hit: Citation) -> None:
+            group = groups.get(hit.evidence["item_id"])
+            if not group or len(group) >= 3:
+                return
+            anchor = group[0][1]
+            if (
+                hit.document_id != anchor.document_id
+                or hit.evidence["version"] != anchor.evidence["version"]
+            ):
+                return
+            if kind == "context":
+                delta = hit.chunk_index - anchor.chunk_index
+                if abs(delta) != 1 or not multilingual.adds_context(
+                    hit.content, previous=anchor.content if delta > 0 else "",
+                ):
+                    return
+            if hit.content.strip() and all(
+                c.chunk_index != hit.chunk_index and c.content.strip() != hit.content.strip()
+                for _, c in group
+            ):
+                group.append((kind, hit))
+
+        neighbors = []
+        for key, group in groups.items():
+            for hit in alternatives.get(key, ()):
+                include("match", hit)
+            if len(group) < 3:
+                anchor = group[0][1]
+                neighbors.extend(
+                    (UUID(anchor.document_id), n)
+                    for n in (anchor.chunk_index - 1, anchor.chunk_index + 1) if n >= 0
+                )
+        if neighbors:
+            doc, part = KnowledgeDocument, KnowledgeChunk
+            statement = (
+                select(part, doc)
+                .join(doc, doc.id == part.document_id)
+                .where(tuple_(part.document_id, part.chunk_index).in_(neighbors))
+                .limit(len(neighbors))
+            )
+            rows = (await self.session.execute(self._scope_statement(statement, None, True))).all()
+            exact = bool(identifiers(query))
+            for chunk, source in sorted(rows, key=lambda row: row[0].chunk_index):
+                include("context", self._citation(
+                    chunk, source, 0, "selected_context", exact_codes=exact,
+                ))
+        return groups
 
     async def _balance_selection(
         self, ranked: list[Citation], fused: list[Citation], limit: int,

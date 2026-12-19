@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { AxeBuilder } from "@axe-core/playwright";
 import { chromium } from "playwright-core";
+import { checkReading } from "./comparison.mjs";
 import app from "../package.json" with { type: "json" };
 
 const [, , origin, temp] = process.argv;
@@ -1367,6 +1368,7 @@ try {
   if (realPlanner) {
     await localPlanner();
   } else {
+    await checkReading({ open, calls, capture, file });
     await bodyMap();
     await webRun();
     await guidedRun();

@@ -62,6 +62,7 @@ function examples(title) {
     figure("remote-localhost-run", "切换后需重新确认。这里模拟 Windows 已安装系统 OpenSSH 的状态。", visitor),
     figure("remote-setup", "本机选择访问方式和时长。图中为自管隧道的合成地址。", visitor),
     figure("remote-workspace", "访客只处理自己导入的资料，可从关系和引文核对信息。", visitor));
+  if (title === "对照阅读") return figure("knowledge-comparison", "将两份合成的航海志加入对照。每一栏保留自己的版本和原文入口。");
   if (title === "模型和数据去向") return figure("model-services", "初次使用可以直接离线检索。打开模型设置后，可分别接入对话、向量化、重排、搜索和 MCP 工具。");
   if (title === "找回原账号与设置启动密码") {
     return figure("account-settings", "点击左下角的本地工作区，在设置顶部关联已有账号或设置启动密码。图中网页端口为测试示例，请以本机为准。");
@@ -111,7 +112,7 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 19 : 12);
+  assert.equal(await page.locator("figure img").count(), visitor ? 20 : 13);
   assert(await page.evaluate(() => Array.from(document.images).every((i) => i.complete && i.naturalWidth > 0)));
   assert.equal(await page.locator("footer code").innerText(), hash);
   for (const width of [1160, 375, 320]) {

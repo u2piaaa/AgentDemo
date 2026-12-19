@@ -1,6 +1,6 @@
 [project]
 name = "personal-agent-backend"
-version = "2.2.2"
+version = "2.2.3"
 description = "Local personal AI agent backend with FastAPI, LangGraph, PostgreSQL, and pgvector."
 requires-python = ">=3.11"
 dependencies = [

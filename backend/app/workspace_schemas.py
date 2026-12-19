@@ -83,6 +83,42 @@ class ContextPassage(StrictInput):
     matching: Literal["multilingual", "semantic", "hybrid"] | None = None
 
 
+class ComparisonItem(StrictInput):
+    id: UUID
+    version: int = Field(strict=True, ge=1, le=2_147_483_647)
+
+
+class ComparisonSelection(StrictInput):
+    items: list[ComparisonItem] = Field(min_length=1, max_length=8)
+    space_id: UUID | None = None
+    unfiled: bool = Field(default=False, strict=True)
+
+
+class ComparisonQuery(ComparisonSelection):
+    edition: Literal["first", "current"] = "current"
+    query: str = Field(default="", max_length=512)
+
+
+class ComparisonSource(StrictInput):
+    slot: int
+    title: str
+    version: int
+
+
+class ComparisonPassage(StrictInput):
+    role: Literal["primary", "match", "context"]
+    passage: int
+    start: int
+    end: int
+    content: str
+    opening: bool
+    matching: Literal["multilingual", "semantic", "hybrid"] | None = None
+
+
+class ComparisonResult(ComparisonSource):
+    passages: list[ComparisonPassage] = Field(min_length=1, max_length=3)
+
+
 class SpaceInput(StrictInput):
     name: Name
     description: str = Field(default="", max_length=800)

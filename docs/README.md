@@ -27,6 +27,7 @@
 
 ## 资料、记忆与检索
 
+- [跨搜索对照文档、补充段落和验证记录](memory-workspace/comparison.md)
 - [正文词云与实体关系](memory-workspace/body-atlas.md) · [设计、测试与限制](memory-workspace/body-atlas-verification.md)
 
 - **使用工作区**　[操作指南](memory-workspace/guide.md) · [前端交互](reference/frontend-workspace.md) · [数据流与代码入口](memory-workspace/architecture.md)

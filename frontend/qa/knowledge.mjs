@@ -240,6 +240,38 @@ export async function knowledge(page, { view, scan, picture }) {
   assert.match(await q(".document-reader mark").innerText(), /银隼家族的封地是雨鸣堡/);
   await page.keyboard.press("Escape");
   console.log("PASS installed offline word cloud, family and place evidence, and opening the source");
+  await dialog.waitFor({ state: "hidden" });
+  await b("资料库").click();
+  const shelf = page.getByRole("region", { name: "对照清单", exact: true });
+  for (const [i, title] of ["航海志 · 家族", "航海志 · 人物"].entries()) {
+    await label("搜索标题、正文和标签").fill(title);
+    await label("选择 " + title).check();
+    await b("加入对照").click();
+    await b("移出对照 第 " + (i + 1) + " 份 " + title, shelf).waitFor();
+  }
+  await b("对照阅读", shelf).click();
+  const reading = page.getByRole("dialog", { name: "对照阅读" });
+  await reading.getByLabel("对照问题").fill("银隼家族的封地在哪里？谁效忠于银隼家族？");
+  await b("提取原文", reading).click();
+  const articles = reading.getByRole("article");
+  await articles.nth(1).locator("blockquote").first().waitFor();
+  for (const [i, phrase] of ["银隼家族的封地是雨鸣堡", "云禾·风帆效忠于银隼家族"].entries()) {
+    const card = articles.nth(i);
+    assert((await card.locator("blockquote").first().textContent()).includes(phrase));
+    assert((await card.locator(".comparison-spot p").first().textContent()).includes(phrase));
+  }
+  await scan(page, "Installed document comparison");
+  await snapshot("knowledge-comparison");
+  await b("打开第 2 份第 1 段原文", reading).click();
+  await q(".document-reader mark").first().waitFor();
+  assert.match((await q(".document-reader mark").allTextContents()).join(""), /云禾·风帆效忠于银隼家族/);
+  await page.keyboard.press("Escape");
+  await reading.waitFor();
+  await page.keyboard.press("Escape");
+  await reading.waitFor({ state: "hidden" });
+  await b("清空对照", shelf).click();
+  await shelf.waitFor({ state: "hidden" });
+  console.log("PASS installed cross-search comparison and original-document highlight");
 }
 
 // Exercise the same projection and relationship controls from an empty profile.

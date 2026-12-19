@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
@@ -16,7 +18,7 @@ from app.services.workspace_turn import model_catalog, resolve_turn
 from app.db.database import get_session
 from app.models import LibraryItem, MemorySpace, WorkspacePreference, WorkspacePreset
 from app.models.base import utc_now
-from app.services import attachments, excerpts, library, preferences
+from app.services import attachments, comparison, excerpts, library, preferences
 from app.services.file_import import extract_document, read_file, validate_relative_path
 from app.services.knowledge_map import knowledge_map, preview_map
 from app.services.body_index import KINDS, build_batch
@@ -27,6 +29,10 @@ from app.workspace_schemas import (
     BatchItems,
     BookmarkInput,
     BulkAction,
+    ComparisonQuery,
+    ComparisonResult,
+    ComparisonSelection,
+    ComparisonSource,
     ContextPassage,
     ItemDetail,
     ItemInput,
@@ -280,6 +286,45 @@ async def preview_selection(
     edition: Literal["current", "first"] = "current",
 ):
     return await library.selected_items(db, user.id, ids, edition)
+
+
+class _ComparisonRoute(APIRoute):
+    """Keep invalid source ids, unexpected paths and private queries out of 422 responses."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def validated(request: Request):
+            try:
+                return await handle(request)
+            except RequestValidationError:
+                raise HTTPException(422, "请核对选择的资料、版本和查询内容。") from None
+
+        return validated
+
+
+comparison_router = APIRouter(prefix="/comparison", route_class=_ComparisonRoute)
+
+
+@comparison_router.post("/preview", response_model=list[ComparisonSource])
+async def comparison_preview(
+    selection: ComparisonSelection, user: CurrentUser, db: DB, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await comparison.preview(db, user.id, selection)
+
+
+@comparison_router.post(
+    "/passages", response_model=list[ComparisonResult], response_model_exclude_none=True
+)
+async def comparison_passages(
+    selection: ComparisonQuery, user: CurrentUser, db: DB, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
+    return await comparison.passages(db, user.id, selection)
+
+
+router.include_router(comparison_router)
 
 
 @router.post("/passages", response_model=list[ContextPassage], response_model_exclude_none=True)

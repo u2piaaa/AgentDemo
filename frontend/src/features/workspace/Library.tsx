@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowRight,
@@ -26,7 +26,8 @@ import {
   Tags,
   type LucideIcon,
 } from "lucide-react";
-import { workspaceApi } from "../../api";
+import { currentSessionSignal, workspaceApi } from "../../api";
+import { AddComparison, ComparisonShelf, type ComparisonList } from "./ComparisonShelf";
 import { SearchPreview } from "./DocumentReader";
 import { Timeline } from "./SpaceTopics";
 import { KnowledgeMap } from "./KnowledgeMap";
@@ -159,24 +160,50 @@ const filters: { value: "" | Kind; title: string; icon: LucideIcon }[] = [
   { value: "episode", title: "记忆片段", icon: Bookmark },
 ];
 const step = 24;
-export function Library({
-  space,
-  initialKind = "",
-  initialQuery = "",
-}: {
+type LibraryProps = {
   space?: Space;
   initialKind?: Kind | "";
   initialQuery?: string;
+};
+
+export function Library(props: LibraryProps) {
+  const session = currentSessionSignal();
+  const [generation, reset] = useState(0);
+  useLayoutEffect(() => {
+    const leave = () => reset(i => i + 1);
+    session.addEventListener("abort", leave, { once: true });
+    return () => session.removeEventListener("abort", leave);
+  }, [session]);
+  if (session.aborted) return null;
+  return <ScopedLibrary key={generation + "/" + (props.space?.id ?? "")} {...props} />;
+}
+
+function ScopedLibrary(props: LibraryProps) {
+  // Keep only document references across tabs. Page selections are deliberately
+  // separate because they also drive bulk membership, tag and deletion actions.
+  const [items, change] = useState<ComparisonList["items"]>([]);
+  return <LibraryPage key={JSON.stringify([props.initialKind, props.initialQuery])}
+    {...props} comparison={{ items, change }} />;
+}
+
+function LibraryPage({ space, initialKind = "", initialQuery = "", comparison }: LibraryProps & {
+  comparison: ComparisonList;
 }) {
   const { revision, refresh, spaces, notify, open, options, compose } = useWorkspace();
   const [kind, setKind] = useState<Kind | "">(initialKind);
   const [query, setQuery] = useState(initialQuery);
   const [scope, setScope] = useState(space?.id ?? "");
-  const [selected, pick] = useState<string[]>([]);
+  const [checked, mark] = useState<{ revision: number; ids: string[] }>();
   const [target, setTarget] = useState(space?.id ?? "");
   const [folder, setFolder] = useState("");
   const [tag, setTag] = useState("");
   const [offset, setOffset] = useState(0);
+  const shelf = useRef<HTMLElement>(null);
+  const adding = useRef(false);
+  useLayoutEffect(() => {
+    if (adding.current) shelf.current?.focus();
+    adding.current = false;
+  }, [comparison.items]);
   const action = useAction();
   const params = new URLSearchParams({ q: query, limit: String(step), offset: String(offset) });
   params.set("facets", "true");
@@ -190,14 +217,18 @@ export function Library({
     revision,
     query ? 220 : 0,
   );
+  const selected = data && !loading && !error && checked?.revision === revision
+    ? checked.ids.filter(id => data.items.some(row => row.id === id)) : [];
+  const pick = (ids: string[]) => mark(ids.length ? { revision, ids } : undefined);
   const page = (value: number) => {
     setOffset(value);
     pick([]);
     action.setError("");
   };
   useEffect(() => {
+    if (!data || error) mark(undefined);
     if (data && !data.items.length && offset) page(0);
-  }, [data, offset]);
+  }, [data, error, offset]);
   function bulk(mode: "exclude" | "link" | "reset") {
     void action.run(async () => {
       await workspaceApi("membership", "POST", { item_ids: selected, space_id: target, action: mode });
@@ -228,6 +259,7 @@ export function Library({
             aria-label="按空间筛选"
             value={scope}
             onChange={(e) => {
+              comparison.change([]);
               setScope(e.target.value);
               setFolder("");
               setTag("");
@@ -317,9 +349,16 @@ export function Library({
           }}
         />
       )}
-      {!!selected.length && (
+      {!!comparison.items.length && (
+        <ComparisonShelf key={JSON.stringify([scope, revision, comparison.items])}
+          list={comparison} scope={scope} element={shelf} />
+      )}
+      {!!selected.length && data && (
         <div className="selection-bar">
           <strong>已选 {selected.length} 项</strong>
+          <AddComparison key={JSON.stringify(selected)} list={comparison}
+            selected={selected.map(id => data.items.find(row => row.id === id)!)}
+            disabled={action.busy} clear={() => { adding.current = true; pick([]); }} />
           <button
             className="text-link"
             disabled={action.busy || selected.length > 8}
@@ -605,7 +644,7 @@ export function Spaces() {
           }}
         />
       ) : (
-        <Library key={tab + query} space={space} initialKind={tab} initialQuery={query} />
+        <Library space={space} initialKind={tab} initialQuery={query} />
       )}
     </>
   );

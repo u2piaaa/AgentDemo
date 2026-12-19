@@ -721,3 +721,69 @@ def test_whisper_and_indefinite_customs_are_not_cultures():
         "村民的冰莲习俗和古语。探险者听到了青羽语。"
     )
     assert {k for k, v in rows.items() if v["kind"] == "culture"} == {"冰莲习俗", "古语", "青羽语"}
+
+
+def test_generic_events_and_beliefs_are_not_named_subjects():
+    rows = terms(
+        "这一战争。那场战役。此次起义。这次叛乱。此一系列战争。"
+        "很多风俗。虔诚信仰。根据传统。这个仪式。这一习俗。这种信仰。不同信仰。"
+        "遵守很多风俗。当地有不少传统。这些战争。"
+    )
+    assert not {v["kind"] for v in rows.values()} & {"event", "culture"}
+
+
+def test_worship_can_be_part_of_the_ritual_name():
+    rows = terms("祖树崇拜仪式。百鸟崇拜信仰。月泉崇拜宗教。风铃崇拜者传统。信众崇拜暮鸢信仰。")
+    assert {k for k, v in rows.items() if v["kind"] == "culture"} == {
+        "祖树崇拜仪式",
+        "百鸟崇拜信仰",
+        "月泉崇拜宗教",
+        "风铃崇拜者传统",
+        "暮鸢信仰",
+    }
+
+
+def test_event_verb_boundaries_respect_named_ordinals():
+    rows = terms("发生青槐之战。经历过第十次稻湾战争。此次绣叶起义。发生过战争。")
+    assert {k for k, v in rows.items() if v["kind"] == "event"} == {
+        "青槐之战",
+        "第十次稻湾战争",
+        "绣叶起义",
+    }
+
+
+def test_named_cultures_start_after_the_verb_and_keep_their_own_span():
+    text = (
+        "村民崇拜月泉之灵信仰。工匠遵循金铃传统。守庙人虔诚信仰清藤教。"
+        "长老主持燃灯仪式。月泉之灵信仰。"
+    )
+    rows = terms(text)
+    assert {k for k, v in rows.items() if v["kind"] == "culture"} == {
+        "月泉之灵信仰",
+        "金铃传统",
+        "清藤教",
+        "燃灯仪式",
+    }
+    for label in ("月泉之灵信仰", "金铃传统", "清藤教", "燃灯仪式"):
+        assert rows[label]["start"] == text.index(label)
+    assert rows["月泉之灵信仰"]["count"] == 2
+
+
+def test_demonstratives_do_not_destroy_ordinals_or_real_names_with_the_same_ending():
+    text = (
+        "第一次蒲草湾战争。第十二次青禾战争。北岭统一战争。那次竹铃城之乱。"
+        "这场赤枫战役。这种霁冠习俗。口述传统。星苗信仰。"
+    )
+    rows = terms(text)
+    assert {k for k, v in rows.items() if v["kind"] == "event"} == {
+        "第一次蒲草湾战争",
+        "第十二次青禾战争",
+        "北岭统一战争",
+        "竹铃城之乱",
+        "赤枫战役",
+    }
+    assert {k for k, v in rows.items() if v["kind"] == "culture"} == {
+        "霁冠习俗",
+        "口述传统",
+        "星苗信仰",
+    }
