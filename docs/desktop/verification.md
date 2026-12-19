@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.3.1
+
+用独立安装版写入虚构的《沙港来信》。短名只计八次，两个长名各一次。分组检查家族往来和地点，核对宣战方向，打开原句并恢复筛选。实测修复了指向中心节点的箭头被选中外圈遮住的问题。两个 Python 版本各通过 3,006 项，前端 472 项，Windows 原生 195 项。另验账号服务器和临时访客。见[逐步复现、打包问题与实测成本](../memory-workspace/family-links.md#验证记录)。
+
 ## 2026-12-20 · 2.3.0 的服务器入口
 
 在独立进程和临时数据库测试服务器登录前后行为、隔离、迁移及恢复。真实 Chrome 通过 HTTP 与本机 Caddy HTTPS 验证。已有访客路径单独回归两浏览器、窄屏、旧页面和撤销。容器运行独立列入 Linux 检查。见[复现步骤及限制](../development/server-verification.md)。

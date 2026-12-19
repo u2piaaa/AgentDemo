@@ -18,7 +18,7 @@ from app.services.memory_extract import sensitive
 
 # Bump this whenever extraction rules change. Old rows are invisible until their
 # documents have been atomically reprocessed, independently of the DB revision.
-ALGORITHM = 6
+ALGORITHM = 7
 KINDS = {"house", "person", "place", "region", "event", "culture", "object", "group", "topic"}
 BATCH_DOCS = 160
 BATCH_CHARS = 640_000
@@ -71,6 +71,17 @@ def analyze(title: str, body: str):
     text, filtered = safe_text(body)
     terms = extract_terms(title, text)
     claims = extract_relations(title, text, terms)
+    # A typed claim can supply a complete place-qualified name that the
+    # tokenizer alone could not disambiguate. Recount that literal spelling
+    # in this article only. Do not infer any additional claims from it.
+    branches = frozenset(
+        row[side]
+        for row in claims
+        for side in ("left", "right")
+        if row[side + "_kind"] == "house" and row[side].endswith("家族") and "的" in row[side]
+    )
+    if branches:
+        terms = extract_terms(title, text, branches=branches)
     nodes: dict[str, dict] = {}
     links: dict[tuple, dict] = {}
 

@@ -642,6 +642,60 @@ async def test_equal_coverage_orders_by_key_across_plans_and_returns_same_quotes
 
 
 @pytest.mark.integration
+async def test_house_counts_and_evidence_survive_a_rebuild_without_borrowing_a_name(archive):
+    sessions, (owner, other), (space, outside) = archive
+    short = "灯栎家族"
+    header = "⛵ 赤灯栎家族和落帆·灯栎家族。"
+    first = "灯栎家族的封地是夜罗堡。"
+    declaration = "风鲤家族向灯栎家族宣战。"
+    body = "\n".join(
+        [header, "密码 灯栎家族", first, declaration, "据传，灯栎家族与逸云家族联姻。"]
+    )
+    async with sessions() as db:
+        item, doc = await add(db, owner, space, "港记", body)
+        await add(db, owner, space, "别本", "灯栎家族与逸云家族联姻。")
+        await add(db, other, outside, "港记", "新灯栎家族与雁字家族联姻。")
+        await db.commit()
+        await build_batch(db, other, outside)
+        await build_batch(db, owner, space)
+        tagged = await body_map(db, owner, space, "港记", query=short)
+        selected = [n for n in tagged["nodes"] if n["matched"]]
+        assert selected[0]["exact"]
+        assert {n["label"]: n["mentions"] for n in selected} == {
+            short: 3,
+            "赤灯栎家族": 1,
+            "落帆·灯栎家族": 1,
+        }
+        quote = selected[0]["evidence"][0]
+        assert quote["item_id"] == str(item) and quote["version"] == 1
+        assert body[quote["start"] : quote["end"]] == quote["excerpt"] == first
+        focus = "house:" + short
+        direct = await body_map(db, owner, space, focus=focus, item_id=item, item_version=1)
+        facts = {
+            (r["left"], r["predicate"], r["right"]): r["evidence"][0]["excerpt"]
+            for r in direct["edges"]
+            if not r["inferred"]
+        }
+        assert facts == {
+            (focus, "封地", "place:夜罗堡"): first,
+            ("house:风鲤家族", "宣战", focus): declaration,
+        }
+        combined = await body_map(db, owner, space, query=short)
+        assert combined["nodes"][0]["mentions"] == 4
+        assert combined["nodes"][0]["documents"] == 2
+        assert any(e["predicate"] == "联姻" for e in combined["edges"])
+        assert "新灯栎" not in str(combined)
+        await db.execute(update(BodyIndex).where(BodyIndex.document_id == doc).values(algorithm=6))
+        await db.commit()
+        old = await body_map(db, owner, space, "港记", query=short)
+        assert old["ready"] == 0 and not old["nodes"]
+        assert (await build_batch(db, owner, space))["processed"] == 1
+        assert await body_map(db, owner, space, "港记", query=short) == tagged
+        original = select(KnowledgeDocument.library_text).where(KnowledgeDocument.id == doc)
+        assert await db.scalar(original) == body
+
+
+@pytest.mark.integration
 async def test_rule_upgrade_hides_outdated_rows_then_rebuilds_only_once(archive):
     sessions, (owner, _), (space, _) = archive
     async with sessions() as db:

@@ -30,6 +30,7 @@
   color: var(--text-soft);
 }
 .atlas-tools button:last-child { margin-left: auto; }
+.atlas-group-note { margin: 0 0 9px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
 .atlas-directory-search {
   display: flex;
   align-items: center;
@@ -293,7 +294,7 @@
     padding-inline: 6px;
     font-size: 14px;
   }
-  .work-page .atlas-tools .atlas-office-select { min-width: min(100%, 10.5em); }
+  .work-page .atlas-tools .atlas-group-select { min-width: min(100%, 10.5em); }
   .atlas-tools button:first-child { flex: 1 0 100%; justify-content: start; }
   .atlas-inspector { padding-inline: 12px; }
 }

@@ -5,7 +5,7 @@ import {
   Waypoints, type LucideIcon,
 } from "lucide-react";
 import {
-  bodyCloud, bodyGraph, filterProjection, officeNote, rankNames, relation,
+  bodyCloud, bodyGraph, filterProjection, officeNote, rankNames, relation, relationChoices,
   type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
 } from "./bodyLayout";
 import { findMatches } from "./passages";
@@ -51,7 +51,6 @@ const kinds: Record<BodyNode["kind"], [string, string, LucideIcon]> = {
 };
 
 const allKinds = Object.keys(kinds) as BodyNode["kind"][];
-const offices = "历史与期间任职";
 export const bodyKindLabel = (kind: BodyNode["kind"]) => kinds[kind][0];
 
 export function BodyKindSelect({ kind, change, focus, options = allKinds }: Browse & {
@@ -483,7 +482,8 @@ export function BodyAtlas(props: Props) {
   const expanded = directory || !!neighbors?.text;
   const pending = filters?.pending;
   const [kind, setKind] = useState("");
-  const [predicate, setPredicate] = useState("");
+  const [predicate, setPredicate] = useState<{ name: string; grouped: boolean }>();
+  const relationNote = useId();
   const [localExplicit, setLocalExplicit] = useState(false);
   const { explicit, setExplicit } = filters ?? { explicit: localExplicit, setExplicit: setLocalExplicit };
   const [picked, setPicked] = useState<BodyEdge>();
@@ -494,19 +494,15 @@ export function BodyAtlas(props: Props) {
   // Corpus queries can include other kinds as connected endpoints.
   const category = browse ? "" : categories.find(k => k === kind) ?? "";
   const available = useMemo(() => filterProjection(data, focus, category, "", only), [data, focus, category, only]);
-  const predicates = [...new Set(available.edges.map(relation))];
-  // Keep every exact option, including any future predicate named like the group.
-  const showOffices = !predicates.includes(offices) && predicates.filter(officeNote).length > 1;
-  if (showOffices) predicates.unshift(offices);
-  const filter = graph && predicates.includes(predicate) ? predicate : "";
+  const { names, groups } = useMemo(() => relationChoices(available), [available]);
+  const filter = graph && predicate && names.includes(predicate.name) &&
+    groups.has(predicate.name) === predicate.grouped ? predicate.name : "";
+  const group = groups.get(filter);
   const projected = useMemo(() => {
     if (!filter) return available;
-    if (showOffices && filter === offices) {
-      const edges = available.edges.filter(e => officeNote(relation(e)));
-      return filterProjection({ ...available, edges }, focus, "", "", true);
-    }
+    if (group) return filterProjection({ ...available, edges: group.edges }, focus, "", "", true);
     return filterProjection(available, focus, "", filter, only);
-  }, [available, focus, showOffices, filter, only]);
+  }, [available, focus, group, filter, only]);
   // Evidence belongs to a particular response, even when a later revision
   // uses the very same endpoint ids and predicate.
   const edge = (graph || focus) && picked && projected.edges.includes(picked) ? picked : undefined;
@@ -523,10 +519,17 @@ export function BodyAtlas(props: Props) {
   // A predicate describes just this step. Keep the explicit-only preference
   // across visits, but don't hide the next step behind the previous predicate.
   useLayoutEffect(() => {
-    setPredicate("");
+    setPredicate(undefined);
     setDirectory(false);
     setPicked(undefined);
   }, [focus]);
+  // Don't restore a vanished group or reinterpret it as a same-named verb.
+  useLayoutEffect(() => {
+    if (predicate && !pending && !filter) {
+      setPredicate(undefined);
+      setPicked(undefined);
+    }
+  }, [predicate, pending, filter]);
   useLayoutEffect(() => {
     if (inspector.current) inspector.current.scrollTop = 0;
     const root = board.current;
@@ -538,7 +541,7 @@ export function BodyAtlas(props: Props) {
   }, [edge, subject]);
   function clearLocal() {
     setKind("");
-    setPredicate("");
+    setPredicate(undefined);
     setExplicit(false);
     setPicked(undefined);
   }
@@ -611,15 +614,20 @@ export function BodyAtlas(props: Props) {
         {(neighbors || (graph && data.edges.length > 0)) && (
           <>
             {graph && <select aria-label="关系类型" disabled={pending || !data.edges.length} value={pending ? "" : filter}
-              className={showOffices ? "atlas-office-select" : undefined}
-              onChange={e => { setPredicate(e.target.value); setPicked(undefined); }}>
+              aria-describedby={!pending && group?.note ? relationNote : undefined}
+              className={groups.size ? "atlas-group-select" : undefined}
+              onChange={e => {
+                const name = e.target.value;
+                setPredicate(name ? { name, grouped: groups.has(name) } : undefined);
+                setPicked(undefined);
+              }}>
               <option value="">全部关系</option>
-              {!pending && predicates.map(name => <option key={name} value={name}>{name}</option>)}
+              {!pending && names.map(name => <option key={name} value={name}>{name}</option>)}
             </select>}
             <label className="check-option">
               <input type="checkbox" checked={explicit} onChange={e => {
                 setExplicit(e.target.checked);
-                setPredicate("");
+                setPredicate(undefined);
                 setPicked(undefined);
               }} /> 只看明确关系
             </label>
@@ -632,6 +640,7 @@ export function BodyAtlas(props: Props) {
           <ListFilter size={15} /> {neighbors ? "查找邻居" : "本图实体 · " + data.nodes.length}
         </button>
       </div>
+      {!pending && group?.note && <p id={relationNote} className="muted atlas-group-note" role="status">{group.note}</p>}
       {expanded && (!pending || neighbors) && <Catalogue nodes={matches} neighbors={neighbors} center={current?.label} hiddenBy={hiddenBy}
         onFocus={id => { if (!neighbors) setKind(""); choose(id); }} />}
       {!pending && <div className="map-board atlas-board" ref={board}>

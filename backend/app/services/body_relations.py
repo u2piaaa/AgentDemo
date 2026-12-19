@@ -8,7 +8,7 @@ Evidence spans always refer to unmodified Python string offsets in the body.
 import re
 from collections.abc import Iterator
 
-from app.services.body_terms import GENERIC_PLACES, classify_label
+from app.services.body_terms import GENERIC_PLACES, classify_label, same_spelling, valid_house
 
 _MAX_RELATIONS = 40
 _MAX_CLAUSE = 200
@@ -24,13 +24,16 @@ _SPECULATIVE_HEADING = re.compile(
 )
 _UNCERTAIN = re.compile(
     r"初稿|草稿|旧稿|原稿|手稿|假定|假想|早期设定|(?:另一|某)(?:个)?版本|曾计划|即将(?![\u3400-\u9fff]{2,7}之际[，,])|尚待|(?:^|[，,])\s*若|"
-    r"不|没|沒|未|非|无证|無證|无从|無從|否认|否認|谎|謊|谣|謠|传[闻言]|傳[聞言]|"
-    r"据[称传悉信]|據[稱傳悉信]|说|說|[自声宣号假]称|[自聲宣號假]稱|听闻|聽聞|流传|流傳|"
-    r"有人|写道|寫道|道[，,]|表示|声言|提到|有传|有傳|认为(?!是[\u3400-\u9fff]{2,12}的(?:首府|都城|首都)(?:[，,]|$))|"
-    r"認為|记载|記載|疑|冒充|冒名|假扮|假冒|假装|假意|伪造|造假|误传|误认|拒绝|希望|试图|允许|同意|"
+    r"不|没|沒|未|非|无证|無證|无从|無從|否[认認]|谎|謊|谣|謠|[传傳][闻聞言]|"
+    r"[相深坚堅确確]信|以[为為]|[猜推][测測]|[推臆][断斷]|猜想|否定|[提建拟擬商][议議]|提倡|"
+    r"主[张張]|[预預][期计計]|[请請]求|[声聲]言|[称稱拟擬](?=[\u3400-\u9fff]{1,12}家族)|"
+    r"[据據][称稱传傳悉信]|说|說|[自声聲宣号號假佯伪偽指][称稱]|听闻|聽聞|流传|流傳|"
+    r"(?:[称稱]|提出|要求|命令|支持|拜[访訪]|反[对對]|宣布|邀[请請])\s*[,，:：]|"
+    r"有人|写道|寫道|道[，,]|表示|提到|有传|有傳|认为(?!是[\u3400-\u9fff]{2,12}的(?:首府|都城|首都)(?:[，,]|$))|"
+    r"認為|记载|記載|疑|冒充|冒名|假扮|假冒|假装|假意|伪造|造假|[误誤][传傳认認]|拒[绝絕]|希望|[试試][图圖]|允许|同意|"
     r"伪装|偽裝|虚构|虚假|争议|爭議|待[考定查]|成谜|成謎|真伪|真偽|有望|愿意|願意|"
-    r"可能|或许|或許|也许|也許|似乎|大概|如果|假如|假设|据载|据记载|是否|吗|嗎|"
-    r"将要|將要|打算|计划|計劃|准备|準備|据推测|本应|本應|尚无|尚無|"
+    r"可能|或许|或許|也许|也許|似乎|大概|如果|假如|假[设設]|据载|据记载|是否|吗|嗎|"
+    r"将要|將要|打算|[计計][划劃畫]|准备|準備|[应應][该該当當]|本应|本應|尚无|尚無|"
     r"\b(?:drafts?|unpublished|unverified|outline|hypothetical|alternate|retconn?ed|"
     r"(?:early|earlier|initial|original|previous|another) versions?|"
     r"not|never|no|cannot|rumou?rs?|reported(?:ly)?|alleged(?:ly)?|disputed|"
@@ -260,6 +263,9 @@ _ZH_VERB = re.compile(
 )
 _HOUSE = r"([\u3400-\u9fff·]{1,22}?家族)"
 _QUALIFIED = r"(?:(?:(?!的)[\u3400-\u9fff]){2,10}的)?(?!贵族)(?:(?!的)[\u3400-\u9fff]){1,10}家族"
+_ACTION_HOUSE = rf"((?![及了拟擬]){_QUALIFIED})"
+_UNITED = re.compile(rf"{_ACTION_HOUSE}[联聯]合了?{_ACTION_HOUSE}")
+_DECLARATION = re.compile(rf"{_ACTION_HOUSE}[向对對]{_ACTION_HOUSE}宣[战戰]了?")
 _PARENT_HOUSE = rf"({_QUALIFIED})(?:在[\u3400-\u9fff]{{2,10}})?的(?:一个|一支)?(?:皇室|王室|次要)?(?:旁支|支系|分支)"
 _BRANCH = re.compile(rf"({_QUALIFIED})是{_PARENT_HOUSE}")
 _BRANCH_AFTER = re.compile(rf"[,，]\s*(?:也|亦|他们|它们|该家族|其)?是{_PARENT_HOUSE}(?=$|[,，])")
@@ -345,7 +351,7 @@ _PARENT_AFTER = re.compile(
 )
 _RULED = re.compile(
     rf"{_ZH}(?:[数几一二三四五六七八九十百千\d]{{1,8}}年来)?(?:历来|一直|长期|世代)?"
-    rf"(曾[经經]?)?由(?:[\u3400-\u9fff]{{2,12}}的)?{_HOUSE}(?:统治|統治)"
+    rf"(曾[经經]?)?由((?:[\u3400-\u9fff]{{2,12}}的)?{_HOUSE})(?:统治|統治)"
 )
 _ONCE_RULED = re.compile(rf"{_HOUSE}(?:曾[经經]?[统統]治[过過]?|[统統]治[过過]){_ZH}")
 _EN_RULED = re.compile(rf"{_EN} (was|were|is|are) (formerly )?ruled by {_EN}")
@@ -416,6 +422,13 @@ def _leadership(clause: str) -> tuple[str, str, str] | None:
 
 def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
     """Match explicit encyclopedia introductions as well as short prose."""
+    if "家族" in clause:
+        if clause.endswith("家族") and (m := _UNITED.fullmatch(clause)):
+            yield m[1], "联合", m[2]
+            return
+        if "宣" in clause and (m := _DECLARATION.fullmatch(clause)):
+            yield m[1], "宣战", m[2]
+            return
     if (" gives " in clause or " gave " in clause) and (m := _HANDOVER.fullmatch(clause)):
         yield m[1], "交付", m[2]
         yield m[3], "收到", m[2]
@@ -523,7 +536,8 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
         yield m[1], "封地所在", m[2]
         return
     if "治" in clause and (m := _RULED.fullmatch(clause)):
-        yield m[3], "曾统治" if m[2] else "统治", m[1]
+        if valid_house(m[3]):
+            yield m[4], "曾统治" if m[2] else "统治", m[1]
         return
     if "治" in clause and (m := _ONCE_RULED.fullmatch(clause)):
         yield m[1], "曾统治", m[2]
@@ -577,6 +591,14 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
         if m := _HOUSE_AT.fullmatch(clause):
             family = m[2]
             prefix, _, branch = family.partition("的")
+            # Check the entire mention before separating its place qualifier.
+            # A titled owner's town may itself qualify a separate branch.
+            if (
+                m[1]
+                and not (branch and _TITLE.search(m[1]))
+                and not valid_house(clause[: m.end(2)])
+            ):
+                return
             if branch and prefix in GENERIC_PLACES:
                 # A settlement description is neither a branch name nor
                 # evidence that its owner is another geographical location.
@@ -593,7 +615,8 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
             yield _role(m[2], "成员" if m[3] == "骑士" else m[3], m[1])
             return
         if m := _HOUSE_FROM.match(clause):
-            yield m[2], "地域关联", m[1]
+            if valid_house(clause[: m.end(2)]):
+                yield m[2], "地域关联", m[1]
             return
         if m := _HEIRLOOM.fullmatch(clause):
             yield m[2], "驻地" if m[3] in ("城堡", "家堡", "居城") else "祖传器物", m[1]
@@ -615,7 +638,7 @@ _BELIEF = {"居民信奉", "居民曾信奉", "多数居民信奉", "多数居�
 _EQUIPMENT = {"使用过", "曾手持", "曾持有", "交付", "收到"}
 _SCOPED = _BELIEF | _EQUIPMENT | {"主要信仰", "发生于", "时任族长", "当时任职于", "曾任族长"}
 _NONFACT = re.compile(
-    r"伪称|偽稱|佯称|相信|提议|提議|舞台|画中|画着|描绘|描繪|梦中|(?:拟|会|欲|能|可|將要|应当)(?:使?用|[将把])|"
+    r"舞台|画中|画着|描绘|描繪|梦中|(?:拟|会|欲|能|可|將要|应当)(?:使?用|[将把])|"
     r"\b(?:believe[sd]?|purported(?:ly)?|falsely|formerly|dream|story|fiction|portrays?|"
     r"depicts?|inscription|proposed|intended|pretends?|replica|imitation|joke)\b",
     re.I,
@@ -671,6 +694,8 @@ _TYPES = {
     "信奉": (_ACTOR, ("culture",)),
     "持有": (_ACTOR, ("object",)),
     "联姻": (("house",), ("house",)),
+    "联合": (("house",), ("house",)),
+    "宣战": (("house",), ("house",)),
     "结盟": (_ACTOR, _ACTOR),
     "敌对": (_ACTOR, _ACTOR),
 }
@@ -732,7 +757,8 @@ _DATE = re.compile(
     re.I,
 )
 _CUE = re.compile(
-    r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養用]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
+    r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養用]|"
+    r"[联聯]合|宣[战戰]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
 )
 
 
@@ -747,6 +773,8 @@ def _kind(
 ) -> str | None:
     key = label.casefold()
     if not 2 <= len(label) <= 108 or key in _SKIP:
+        return None
+    if label.endswith("家族") and not valid_house(label):
         return None
     if _NOT_NAME.search(label) and not (
         "house" in allowed
@@ -852,11 +880,17 @@ _HELD = re.compile(
 )
 _REFORGED = re.compile(rf"(?:将|把){_FULL_PERSON}的{_NAMED_WEAPON}(?:重铸|熔毁|熔化)$")
 _PARENTS = re.compile(rf"{_EN} (?:also )?fathered {_EN} with {_EN}(?:, whom .+)?")
+_EN_ACTION_HOUSE = rf"(House {_WORD})(?<!['’]s)"
+_EN_HOUSE_ACTION = re.compile(
+    rf"{_EN_ACTION_HOUSE} (declare[sd]? war on|join(?:s|ed)? forces with) {_EN_ACTION_HOUSE}"
+)
 
 
 def _scene(sentence: str):
-    """These constructions bind names across commas, without resolving pronouns."""
-    if "fathered " in sentence and (m := _PARENTS.fullmatch(sentence)):
+    """Read complete sentences without resolving pronouns or dropping a reporting clause."""
+    if sentence.startswith("House ") and (m := _EN_HOUSE_ACTION.fullmatch(sentence)):
+        yield m[1], "宣战" if m[2].startswith("declare") else "联合", m[3]
+    elif "fathered " in sentence and (m := _PARENTS.fullmatch(sentence)):
         yield m[3], "子女", m[2]
         if m[1] != "He":
             yield m[2], "父亲", m[1]
@@ -1026,6 +1060,12 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
             )
             if not left_kind or not right_kind:
                 continue
+            # Stripping a personal title must not assign its holder's actions
+            # to a family or to the place from which the title is taken.
+            if (left_kind != "person" and _TITLE.search(source)) or (
+                right_kind != "person" and _TITLE.search(target)
+            ):
+                continue
             if (
                 left_kind == "person"
                 and (
@@ -1157,6 +1197,8 @@ def _translation(subject: str, sentence: str, base: int) -> dict | None:
         return None
     if kind == "house" and not foreign.startswith("House "):
         return None
+    if subject.endswith("家族") and (subject != match[1] or not valid_house(subject)):
+        return None
     if kind == "topic" or kind != foreign_kind:
         return None
     # Only the two printed names are evidence for this edge. A qualification
@@ -1185,6 +1227,48 @@ def _prefer_seats(rows: list[dict]) -> list[dict]:
         if r["predicate"] != "地域关联"
         or (r["left"].casefold(), r["right"].casefold()) not in seats
     ]
+
+
+# Limit the corrective construction to short names. A longer free-form span
+# can contain another place or a modifier even when its suffix looks valid.
+_CORRECTION_SITE = r"([\u3400-\u9fff]{2,3}|[\u3400-\u9fff]{2}(?:城堡|庄园|港口|要塞))"
+_CORRECTION = re.compile(
+    rf"({_QUALIFIED})的(封地|[驻駐]地)([并並]非|不是)"
+    rf"{_CORRECTION_SITE}\s*[,，]\s*而是{_CORRECTION_SITE}"
+)
+_MODIFIED_NAME = re.compile(
+    r"[及并並跟]|^[原前旧舊昔今昨现現曾暂暫拟擬另该該这這那即已刚剛仅僅乃尚只]|"
+    r"^(?:近期|[过過]去|死前|[远遠]古|附近|[当當]地|古老|新建|新修|[后後][来來]|"
+    r"[临臨][时時]|偏[远遠]|[废廢][弃棄]|著名|高[贵貴]|重要|整[个個])|"
+    r"^(?:[边邊]境|[领領]地|河谷|[城村]鎮|[一两兩几幾大小古新主废廢](?:城堡|城|堡|镇|鎮|郡))$"
+)
+
+
+def _corrected_place(sentence: str):
+    """Keep a whole, literal correction as evidence for the second place only."""
+    if len(sentence) > _MAX_CLAUSE or "而是" not in sentence:
+        return None
+    clause = sentence.strip()
+    if not (m := _CORRECTION.fullmatch(clause)):
+        return None
+    house, role, _, old, new = m.groups()
+    # The contrast licenses exactly one negative marker. All other uncertainty
+    # rules still apply to both halves, including the place being rejected.
+    if _UNCERTAIN.search(clause, 0, m.start(3)) or _UNCERTAIN.search(clause, m.end(3)):
+        return None
+    if same_spelling(old, new) or any(_MODIFIED_NAME.search(s) for s in (house, old, new)):
+        return None
+    # Neither a heading nor inferred term hints can turn an untyped name into
+    # a confirmed house, fief or seat in a sentence containing negation.
+    if not _kind(house, ("house",), {}, strict=True):
+        return None
+    before = _kind(old, _AREA, {}, strict=True)
+    after = _kind(new, _AREA, {}, strict=True)
+    predicate = "封地" if role == "封地" else "驻地"
+    if not before or not after or (predicate == "驻地" and (before != "place" or after != "place")):
+        return None
+    start = len(sentence) - len(sentence.lstrip())
+    return house, predicate, new, "house", after, start, start + len(clause)
 
 
 def extract_relations(title: str, text: str, terms: list[dict]) -> list[dict]:
@@ -1222,14 +1306,20 @@ def extract_relations(title: str, text: str, terms: list[dict]) -> list[dict]:
             short = ""
         if not pairing and subject and ("（" in sentence or "(" in sentence):
             pairing = _translation(subject, sentence, base)
-        checked = False
-        for left, predicate, right, left_kind, right_kind, start, end in _facts(
-            sentence,
-            known,
-            subject,
-            short,
-            text[base : base + _MAX_CLAUSE] if subject.startswith("House ") else "",
-        ):
+        correction = _corrected_place(sentence)
+        checked = correction is not None
+        claims = (
+            (correction,)
+            if correction
+            else _facts(
+                sentence,
+                known,
+                subject,
+                short,
+                text[base : base + _MAX_CLAUSE] if subject.startswith("House ") else "",
+            )
+        )
+        for left, predicate, right, left_kind, right_kind, start, end in claims:
             edge = (left.casefold(), predicate, right.casefold())
             if edge in seen:
                 continue

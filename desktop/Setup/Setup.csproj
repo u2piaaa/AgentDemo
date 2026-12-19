@@ -12,7 +12,7 @@
     <RootNamespace>AgentDemo.Setup</RootNamespace>
     <Title>安装 AgentDemo</Title>
     <Description>AgentDemo 个人工作区安装程序</Description>
-    <Version>2.3.0</Version>
+    <Version>2.3.1</Version>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Deterministic>true</Deterministic>
   </PropertyGroup>

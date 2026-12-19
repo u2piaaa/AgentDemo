@@ -1,6 +1,7 @@
 // Only invoked by offline.mjs inside verify_release.py's disposable local workspace.
 import assert from "node:assert/strict";
 import { writeAnnals } from "./tenure.mjs";
+import { checkHouses } from "./houses.mjs";
 
 export async function knowledge(page, { view, scan, picture }) {
   const q = (selector) => page.locator(selector);
@@ -315,8 +316,9 @@ export async function knowledge(page, { view, scan, picture }) {
   assert.match((await q(".document-reader mark").allTextContents()).join(""), /during the Ember War/);
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
-  await b("资料库").click();
   console.log("PASS installed historical roles, separation from current office and source highlight");
+  await checkHouses({ page, scan: name => scan(page, name), snapshot });
+  await b("资料库").click();
 }
 
 // Exercise the same projection and relationship controls from an empty profile.

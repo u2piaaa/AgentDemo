@@ -25,6 +25,8 @@ ENTRY_POINTS = (
     "backend/app/server.py",
     "backend/scripts/check_server.py",
     "frontend/qa/server.mjs",
+    "frontend/qa/houses.mjs",
+    "docs/memory-workspace/family-links.md",
     ".dockerignore",
     "deploy/server/Dockerfile",
     "deploy/server/Caddyfile.example",

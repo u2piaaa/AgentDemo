@@ -71,6 +71,41 @@ it("keeps standalone entities accessible and ignores missing endpoints", () => {
   expect(bodyGraph({ nodes: [], edges: [] }, "", undefined, 320, 380, 0).dots).toEqual([]);
 });
 
+it.each([[709, 472, 3], [320, 380, 2], [240, 380, 2], [735, 460, 8]])(
+  "exposes incoming arrows outside the selected halo and lower label at %i × %i", (width, height, count) => {
+    const { nodes, edges } = sample(count + 1);
+    const incoming = edges.map(e => ({ ...e, left: e.right, right: e.left, inferred: false, predicate: "宣战" }));
+    const layout = bodyGraph({ nodes, edges: incoming }, "0", incoming[0], width, height, 0);
+    expect(layout.links.length).toBeGreaterThanOrEqual(2);
+    for (const { x1, y1, x2, y2, to, from, badge } of layout.links) {
+      const x = x2 - to.x, y = y2 - (to.y - 10);
+      // Allow for the 10px shadow, SVG marker overhang and sub-pixel centring.
+      expect(Math.hypot(x, y)).toBeGreaterThanOrEqual(to.radius + 16);
+      if (y > to.radius && Math.abs(x) < to.w / 2) expect(y).toBeGreaterThan(to.radius + 23);
+      expect(Math.hypot(x2 - x1, y2 - y1)).toBeGreaterThan(from.radius + 8);
+      if (badge) expect(Math.abs(badge.x - x2) > badge.w / 2 + 8 ||
+        Math.abs(badge.y - y2) > badge.h / 2 + 8).toBe(true);
+    }
+  },
+);
+
+it("keeps arrowheads pointing forward on short links in a dense overview", () => {
+  const { nodes, edges } = sample(18);
+  const short = nodes.map((node, i) => ({ ...node, label: String(i), score: 1 }));
+  const all = short.flatMap((from, i) => short.slice(i + 1).map(to => ({
+    ...edges[0], left: from.id, right: to.id, inferred: false,
+  })));
+  const { links } = bodyGraph({ nodes: short, edges: all }, "", undefined, 520, 380, 0);
+  expect(links.some(({ from, to }) =>
+    Math.hypot(from.x - to.x, from.y - to.y) < from.radius + to.radius + 38)).toBe(true);
+  for (const { from, to, x1, y1, x2, y2 } of links) {
+    const dx = to.x - from.x, dy = to.y - from.y;
+    const along = ((x2 - x1) * dx + (y2 - y1) * dy) / Math.hypot(dx, dy);
+    expect(along).toBeGreaterThan(from.radius + 11);
+    expect(along).toBeLessThan(Math.hypot(dx, dy) - to.radius);
+  }
+});
+
 it("centres the overview and keeps visible entities still when inspecting a link", () => {
   const data = sample(12);
   const { dots } = bodyGraph(data, "", undefined, 782, 460, 0);

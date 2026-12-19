@@ -8,6 +8,7 @@ import { chromium } from "playwright-core";
 import { checkReading } from "./comparison.mjs";
 import { singleSource } from "./single-source.mjs";
 import { checkTenure } from "./tenure.mjs";
+import { checkHouses } from "./houses.mjs";
 import app from "../package.json" with { type: "json" };
 
 const [, , origin, temp] = process.argv;
@@ -373,6 +374,7 @@ async function bodyMap() {
     console.log("PASS explicit-only navigation, per-focus relation type, source-scoped neighbors and two-step evidence");
     await singleSource({ page, path, first, other, scan, capture, b, q });
     await checkTenure({ page, path, scan, capture, b, q });
+    await checkHouses({ page, scan, snapshot: name => capture(page, name), narrow: true });
     assert.equal(calls().length, start, "Indexing and exploration must never call an LLM");
     console.log("PASS two-hop evidence, original passages, keyboard return, narrow view and clearing after tag change");
     console.log("PASS same-space location, typed neighbour, source tag, manual link and browser back");

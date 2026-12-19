@@ -8,6 +8,8 @@ import re
 from dataclasses import dataclass
 from heapq import nsmallest
 
+from app.services.body_house_names import house_breaks, house_shape, named_branch, unnamed_house
+
 
 # Blank structural text in-place: deleting a citation would invalidate all later
 # offsets, and replacing it by spaces could join two unrelated proper nouns.
@@ -69,6 +71,12 @@ _VARIANTS = (
 ).split()
 _FOLD = str.maketrans(dict(_VARIANTS))
 _HAS_VARIANT = re.compile("[" + "".join(pair[0] for pair in _VARIANTS) + "]")
+
+
+def same_spelling(left: str, right: str) -> bool:
+    """Compare supported character variants without rewriting either source label."""
+    return left.translate(_FOLD) == right.translate(_FOLD)
+
 
 _EN_WORDS = {
     "house": "house family dynasty clan lineage",
@@ -206,7 +214,7 @@ _ZH_WORDS = r"""
 守卫(?!队) 守护 控制 统治 统领 夺取 占领 攻占 袭击 保卫(?!战) 攻打 击败 攻陷
 对抗 背叛 效忠 服务 支持 反对 建立 创建 结盟 联姻 结婚 娶了 嫁给 遇见 会见 会面
 偷袭 围攻 进攻 包围 围困 奇袭 突袭 夜袭 退守 救援 拿下 夺回 收复 通过
-对付 交付 托付 归顺 归还给? 协助 冒犯 授予 赠予 赐予 交给 嫁入 封君 主家
+对付 交付 托付 归顺 归还给? 协助 冒犯 授予 赠予 赐予 转交[给給] 轉交[给給] 交给 嫁入 封君 主家
 代表 包括 如同 例如 比如 历史上 一旦 老朋友 朋友 好友 同伴 私生子 陪伴
 写给 派出 寻找 负责 同期 回忆 注意 一起 已有 重建 取出 拿出 递上 送给 赠给 给了
 砍下 挥起 手举 抄起 斩首 斩断 战胜 抵御 刺杀 行刑 处决 熔化 重铸 打造
@@ -222,6 +230,8 @@ _ZH_WORDS = r"""
 总司令 统帅 总督 大人 之王 之手
 """.split()
 _ZH_INITIALS = "".join(sorted({word[0] for word in _ZH_WORDS}))
+_ZH_PHRASE = r"(?=[" + _ZH_INITIALS + r"])(?:" + "|".join(_ZH_WORDS) + r")"
+_HOUSE_PROSE = re.compile(r"(?<![·•・])" + _ZH_PHRASE + r"(?=[\u3400-\u9fff])")
 _ZH_BREAK = re.compile(
     r"[^·•・\u3400-\u9fff\uf900-\ufaff]+|"
     r"(?:另请)?参[见阅]|"
@@ -229,8 +239,7 @@ _ZH_BREAK = re.compile(
     r"(?:护|押|遣)?送[回往到至]|"
     r"[迁飞派驶]往|"
     r"(?<![第零〇一两二三四五六七八九十百千])[一两二三四五六七八九十]次|"
-    r"[一两二三四五六七八九十][座把柄种支位名场个处条间幅件枚艘幢面]|"
-    r"(?=[" + _ZH_INITIALS + r"])(?:" + "|".join(_ZH_WORDS) + r")|"
+    r"[一两二三四五六七八九十][座把柄种支位名场个处条间幅件枚艘幢面]|" + _ZH_PHRASE + r"|"
     r"[的了和与及或由从向在于至到为是有将把被对让也并而曾又再其该这那他她它们用]"
 )
 _ZH_PERSON_CUES = _ZH_ROLES | {"嫁给", "娶了", "会见", "拜访", "遇见"}
@@ -323,11 +332,21 @@ def _generic_object(text: str, start: int, end: int, label: str, before: str) ->
     )
 
 
-def _chinese(source, add, heading):
+def valid_house(label: str) -> bool:
+    """A Chinese relation endpoint must already be a complete name."""
+    if not house_shape(label):
+        return False
+    folded = label.translate(_FOLD)
+    return not _HOUSE_PROSE.search(folded, 0, len(folded) - 2)
+
+
+def _chinese(source, add, heading, branches):
     text = source.translate(_FOLD) if _HAS_VARIANT.search(source) else source
     excluded = set()
     cursor, previous = 0, ""
-    for cut in _ZH_BREAK.finditer(text + "\n"):
+    line = text + "\n"
+    place_start, after_place = 0, -1
+    for cut in house_breaks(line, _ZH_BREAK) if "家族" in text else _ZH_BREAK.finditer(line):
         start, before = cursor, previous
         cursor, previous = cut.end(), cut[0]
         if not 2 <= cut.start() - start <= 20:
@@ -415,8 +434,14 @@ def _chinese(source, add, heading):
                 label = label[1:]
             if label in _ZH_STOP or _ZH_UNNAMED.fullmatch(label):
                 continue
-        if kind == "house" and label[:-2] in _ZH_AREA:
+        if kind == "house" and (
+            label[:-2] in _ZH_AREA or (label.endswith("家族") and unnamed_house(label))
+        ):
             continue
+        if kind == "house" and start == after_place:
+            full = source[place_start : cut.start()]
+            if full in branches or named_branch(full, heading, text, cut.start()):
+                start, label = place_start, full
         if (
             before in {"围攻", "攻占", "攻击", "入侵", "攻克"}
             and text[start - len(before) : cut.start()] == heading
@@ -492,6 +517,8 @@ def _chinese(source, add, heading):
             excluded.add(source[start : start + len(label)])
             continue
         if kind != "topic" or len(label) <= 5:
+            if kind in {"place", "region"} and cut[0] == "的" and start + len(label) == cut.start():
+                place_start, after_place = start, cut.end()
             add(start, source[start : start + len(label)], kind)
     return excluded
 
@@ -747,7 +774,7 @@ class _Term:
     count: int = 1
 
 
-def extract_terms(title: str, text: str) -> list[dict]:
+def extract_terms(title: str, text: str, *, branches: frozenset[str] = frozenset()) -> list[dict]:
     """Rank at most 36 distinct terms; [start:end] quotes the first body hit."""
     if not text:
         return []
@@ -768,7 +795,7 @@ def extract_terms(title: str, text: str) -> list[dict]:
     # Metadata such as "[archive · source]" is not a topical title match.
     hint = _STRUCTURAL.sub(" ", title[:260]).casefold().strip()
     chinese = _HAN.search(clean)
-    excluded = _chinese(clean, add, hint) if chinese else set()
+    excluded = _chinese(clean, add, hint, branches) if chinese else set()
     if _WORD.search(clean):
         _english(clean, add)
 
@@ -795,6 +822,10 @@ def extract_terms(title: str, text: str) -> list[dict]:
             else nsmallest(72, candidates, key=rank)
         )
         for term in shortlist:
+            if term.kind == "house" and term.label.endswith("家族"):
+                # Every such suffix is a boundary. Counting raw substrings
+                # again would give short names the hits of longer names.
+                continue
             if term.label in given:
                 # A short given name can end like a place. Do not boost a
                 # place hypothesis with every occurrence inside a full name.

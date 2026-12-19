@@ -42,6 +42,30 @@ export function officeNote(predicate: string) {
   }
 }
 
+const houseTies = new Set(["分支", "联姻", "结盟", "效忠", "封臣", "联合", "敌对", "宣战"]);
+const housePlaces = new Set(["封地", "封地所在", "驻地", "昔日驻地", "来自", "地域关联", "统治", "曾统治"]);
+
+// Group the actual edges in the current projection. Filtering by predicate
+// alone would also include e.g. a person's allegiance to the selected house.
+export function relationChoices({ nodes, edges }: BodyProjection) {
+  const exact = new Set(edges.map(relation));
+  const groups = new Map<string, { note: string; edges: BodyEdge[] }>();
+  const kinds = new Map(nodes.map(n => [n.id, n.kind]));
+  const house = (id: string) => kinds.get(id) === "house";
+  const place = (id: string) => kinds.get(id) === "place" || kinds.get(id) === "region";
+  function add(name: string, note: string, matches: (edge: BodyEdge) => boolean) {
+    if (exact.has(name)) return; // A future literal predicate takes precedence.
+    const statements = edges.filter(e => !e.inferred && matches(e));
+    if (new Set(statements.map(e => e.predicate)).size > 1) groups.set(name, { note, edges: statements });
+  }
+  add("历史与期间任职", "", e => !!officeNote(e.predicate));
+  add("家族往来", "仅列家族之间的明确关系。",
+    e => houseTies.has(e.predicate) && house(e.left) && house(e.right));
+  add("家族与地点", "地点关联不代表领有，请核对原词。",
+    e => housePlaces.has(e.predicate) && ((house(e.left) && place(e.right)) || (place(e.left) && house(e.right))));
+  return { names: [...groups.keys(), ...exact], groups };
+}
+
 export function filterProjection(
   data: BodyProjection,
   focus: string,
@@ -153,11 +177,28 @@ function connectors(dots: Dot[], edges: BodyEdge[], width: number, height: numbe
     const to = byId.get(edge.right)!;
     const dx = to.x - from.x, dy = to.y - from.y;
     const distance = Math.hypot(dx, dy);
-    const gap = to.radius + 5 + (dy < 0 ? 18 * -dy / distance : 0);
+    if (!distance) continue;
+    const up = -dy / distance;
+    // Clear the 10px focus/hover ring and the SVG tip. An arrow arriving
+    // from below must also clear the bottom or side of the one-line label.
+    const halo = to.radius + 17;
+    const label = up > 0 && (halo + 8) * up + 4 > to.radius
+      ? Math.min((to.radius + 26) / up, (to.w / 2 + 6) * distance / Math.abs(dx))
+      : 0;
+    // Keep room for the 8px marker on the source side of very short links.
+    const gap = edge.inferred ? to.radius + 5 + 18 * Math.max(0, up)
+      : Math.min(Math.max(halo, label), Math.max(0, distance - from.radius - 12));
     const line: Line = {
       edge, from, to, x1: from.x, y1: from.y - 10,
       x2: to.x - dx * gap / distance, y2: to.y - 10 - dy * gap / distance,
     };
+    lines.push(line);
+    if (!edge.inferred) occupied.push({ x: line.x2, y: line.y2, w: 12, h: 12 });
+  }
+  // Reserve every arrowhead before placing any relationship badge.
+  for (const line of lines) {
+    const { from, to, edge } = line;
+    const dx = to.x - from.x, dy = to.y - from.y;
     const w = Math.min(108, 18 + Array.from(relation(edge)).length * 13);
     for (const t of [0.5, 0.38, 0.62]) {
       const badge = { x: from.x + dx * t, y: from.y + dy * t - 10, w, h: 27 };
@@ -169,7 +210,6 @@ function connectors(dots: Dot[], edges: BodyEdge[], width: number, height: numbe
         break;
       }
     }
-    lines.push(line);
   }
   return lines;
 }
