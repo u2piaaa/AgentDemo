@@ -36,6 +36,8 @@ from app.remote.tunnel import TunnelError
         {"confirmed": False},
         {"confirmed": 1},
         {"mode": "quick"},
+        {"mode": "tunnl_gg"},
+        {"mode": "ssh"},
         {"transport": "auto"},
         {"transport": "http2"},
         {"transport": None},
@@ -56,6 +58,13 @@ def test_only_explicit_and_bounded_settings(custom, changes):
 def test_quick_rejects_other_transports(transport):
     with pytest.raises(ValidationError):
         Start(mode="quick", confirmed=True, transport=transport)
+
+
+@pytest.mark.parametrize("port", [22, 6000, 6667, 10080])
+def test_only_browser_facing_port_must_pass_fetch_port_check(custom, port):
+    with pytest.raises(ValidationError, match="浏览器"):
+        Start(**(custom.model_dump() | {"origin": f"https://guest.example.test:{port}"}))
+    assert Start(**(custom.model_dump() | {"port": 10080})).port == 10080
 
 
 def test_normalized_origin(custom):
@@ -210,6 +219,21 @@ class FakeTunnel:
         assert not released(self.port)
 
 
+SSH_ROUTES = {
+    "localhost_run": (
+        "LocalhostRunTunnel",
+        "https://aabbccddeeff0011.app.lhr.life",
+        "localhost.run",
+    ),
+    "tunnl_gg": ("TunnlGG", "https://happy-tiger-a1b2c3d4.tunnl.gg", "tunnl.gg"),
+}
+
+
+@pytest.fixture(params=SSH_ROUTES)
+def ssh_mode(request):
+    return request.param
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -226,15 +250,15 @@ class FakeTunnel:
         {"command": "other"},
     ],
 )
-def test_localhost_run_is_not_a_general_ssh_command(changes):
-    payload = {"mode": "localhost_run", "confirmed": True}
+def test_ssh_requires_explicit_consent_and_fixed_options(ssh_mode, changes):
+    payload = {"mode": ssh_mode, "confirmed": True}
     assert Start.model_validate(Start(**payload).model_dump()) == Start(**payload)
     with pytest.raises(ValidationError):
         Start.model_validate(payload | changes)
 
 
 @pytest.mark.parametrize("availability", ["missing", "unverified", "unsupported", "exception"])
-async def test_localhost_run_rechecks_system_feature_before_listening(remote, availability):
+async def test_ssh_rechecks_system_feature_before_listening(remote, ssh_mode, availability):
     service.openssh_status.return_value = "ready"
     assert (await remote.status())["openssh"] == "ready"
     if availability == "exception":
@@ -242,8 +266,10 @@ async def test_localhost_run_rechecks_system_feature_before_listening(remote, av
     else:
         service.openssh_status.return_value = availability
     with pytest.raises(HTTPException) as exc:
-        await remote.start(Start(mode="localhost_run", confirmed=True))
+        await remote.start(Start(mode=ssh_mode, confirmed=True))
     assert exc.value.status_code == 409 and "OpenSSH" in exc.value.detail
+    if availability != "missing":
+        assert SSH_ROUTES[ssh_mode][2] in exc.value.detail
     assert service.openssh_status.await_count == 2
     assert not remote.visit and not remote._task
     status = await remote.status()
@@ -264,23 +290,27 @@ async def test_refresh_rechecks_files_without_opening_a_tunnel(remote):
     assert refreshed["state"] == "off" and not remote._task and not remote.visit
 
 
-class FakeLocalhostRun(FakeTunnel):
-    def __init__(self, home):
+class FakeSSH(FakeTunnel):
+    def __init__(self, home, mode):
         super().__init__(home)
-        self.url = "https://aabbccddeeff0011.app.lhr.life"
+        self.url = SSH_ROUTES[mode][1]
 
     async def start(self, port):
         return await super().start(port, transport=None)
 
 
 @pytest.mark.parametrize(
-    "event", ["cancel", "close", "shutdown", "expiry", "dropped", "untrusted", "quick_domain"]
+    "event",
+    ["cancel", "close", "shutdown", "expiry", "dropped", "untrusted", "quick_domain", "other_ssh"],
 )
-async def test_localhost_run_owns_only_visitor_port_and_grants(remote, monkeypatch, event):
+async def test_ssh_owns_only_visitor_port_and_grants(remote, monkeypatch, ssh_mode, event):
     service.openssh_status.return_value = "ready"
-    tunnel = FakeLocalhostRun(remote.home)
-    monkeypatch.setattr(service, "LocalhostRunTunnel", lambda _: tunnel)
-    info = await remote.start(Start(mode="localhost_run", confirmed=True))
+    tunnel = FakeSSH(remote.home, ssh_mode)
+    (alternate,) = SSH_ROUTES.keys() - {ssh_mode}
+    never = AsyncMock()
+    monkeypatch.setattr(service, SSH_ROUTES[alternate][0], never)
+    monkeypatch.setattr(service, SSH_ROUTES[ssh_mode][0], lambda _: tunnel)
+    info = await remote.start(Start(mode=ssh_mode, confirmed=True))
     assert info["connector"] == "missing" and info["openssh"] == "ready"
     assert info["state"] == "starting" and not info["url"] and info["transport"] is None
     await asyncio.wait_for(tunnel.starting.wait(), timeout=2)
@@ -288,9 +318,11 @@ async def test_localhost_run_owns_only_visitor_port_and_grants(remote, monkeypat
     room = remote.visit
     if event == "cancel":
         await remote.stop(info["share_id"])
-    elif event in {"untrusted", "quick_domain"}:
+    elif event in {"untrusted", "quick_domain", "other_ssh"}:
         if event == "quick_domain":
             tunnel.url = "https://aabbccddeeff0011.trycloudflare.com"
+        elif event == "other_ssh":
+            tunnel.url = SSH_ROUTES[alternate][1]
         else:
             tunnel.url += ".example.test"
         tunnel.go.set()
@@ -299,7 +331,8 @@ async def test_localhost_run_owns_only_visitor_port_and_grants(remote, monkeypat
     else:
         tunnel.go.set()
         opened = await until(remote, "active")
-        assert opened["url"] == tunnel.url and opened["mode"] == "localhost_run"
+        assert opened["url"] == tunnel.url and opened["mode"] == ssh_mode
+        assert opened["issue"] is None
         assert "code" not in opened and opened["transport"] is None
         room.join(info["code"])
         assert (await remote.status())["guests"] == 1
@@ -317,15 +350,16 @@ async def test_localhost_run_owns_only_visitor_port_and_grants(remote, monkeypat
         with pytest.raises(HTTPException):
             room.join(pending)
     await remote.shutdown()
+    never.assert_not_called()
     assert room.closed and not room.visitors and not room.invite_id
     assert released(tunnel.port) and tunnel.stopped.is_set() and remote.visit is None
 
 
 @pytest.mark.parametrize("reason", ["ssh_connect", "ssh_timeout", "ssh_address", "ssh_unverified"])
-async def test_localhost_run_errors_never_attempt_another_provider(remote, monkeypatch, reason):
+async def test_ssh_errors_never_attempt_another_provider(remote, monkeypatch, ssh_mode, reason):
     service.openssh_status.return_value = "ready"
     service.connector_status.return_value = "ready"
-    tunnel = FakeLocalhostRun(remote.home)
+    tunnel = FakeSSH(remote.home, ssh_mode)
     attempts = []
 
     async def fail(port):
@@ -336,12 +370,18 @@ async def test_localhost_run_errors_never_attempt_another_provider(remote, monke
     tunnel.start = fail
     other = AsyncMock()
     monkeypatch.setattr(service, "QuickTunnel", other)
-    monkeypatch.setattr(service, "LocalhostRunTunnel", lambda _: tunnel)
-    info = await remote.start(Start(mode="localhost_run", confirmed=True))
+    (alternate,) = SSH_ROUTES.keys() - {ssh_mode}
+    monkeypatch.setattr(service, SSH_ROUTES[alternate][0], other)
+    connector, _, provider = SSH_ROUTES[ssh_mode]
+    monkeypatch.setattr(service, connector, lambda _: tunnel)
+    info = await remote.start(Start(mode=ssh_mode, confirmed=True))
     status = await until(remote, "error")
     other.assert_not_called()
     assert attempts == [tunnel.port] and tunnel.stopped.is_set()
-    assert status["message"] == service.ISSUES[reason]
+    assert status["issue"] == reason
+    assert status["message"] == service.ISSUES[reason].format(provider=provider)
+    assert provider in status["message"]
+    assert SSH_ROUTES[alternate][2] not in status["message"]
     assert not status["url"] and not status["share_id"] and info["code"] not in str(status)
 
 
@@ -416,6 +456,7 @@ async def test_quick_provisioning_failure_closes_before_notifying_owner(
 
     alternate = AsyncMock()
     monkeypatch.setattr(service, "LocalhostRunTunnel", alternate)
+    monkeypatch.setattr(service, "TunnlGG", alternate)
     service.openssh_status.return_value = "ready"
     monkeypatch.setattr(tunnel, "start", reject)
     monkeypatch.setattr(service, "connector_status", AsyncMock(return_value="ready"))
@@ -427,14 +468,16 @@ async def test_quick_provisioning_failure_closes_before_notifying_owner(
     assert description in status["message"] and "自管隧道" in status["message"]
     if reason == "quick_rate_limit":
         assert "切换协议无法解除限制" in status["message"]
+        assert status["issue"] == "quick_rate_limit"
+        assert "tunnl.gg" in status["message"] and "localhost.run" in status["message"]
     if transport == "http2":
         assert "尝试 TCP" not in status["message"]
     assert tunnel.stopped.is_set() and released(tunnel.port)
     assert not status["share_id"] and not status["url"] and not status["invite_id"]
     assert "code" not in status and response["code"] not in str(status)
     # No automatic retries. A different route still works without restarting the app.
-    await remote.start(ephemeral(custom))
-    await until(remote, "active")
+    assert (await remote.start(ephemeral(custom)))["issue"] is None
+    assert (await until(remote, "active"))["issue"] is None
     await remote.shutdown()
 
 

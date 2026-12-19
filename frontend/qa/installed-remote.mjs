@@ -82,6 +82,7 @@ export async function installedRemote(page) {
   const port = await availablePort();
   assert(port >= 1024 && ![5173, 8000].includes(port));
   // Keep the release test offline even if the UI submits the wrong mode.
+  let blocked = 0;
   const guard = async route => {
     const req = route.request();
     const action = req.url().slice(control.length);
@@ -90,6 +91,7 @@ export async function installedRemote(page) {
       if (config?.mode === "custom" && config.origin === origin && config.port === port &&
           config.model_id === "local" && config.confirmed === true) return route.fallback();
     } else if (action === "status" || action === "stop") return route.fallback();
+    blocked++;
     return route.fulfill({status: 400, json: {detail: "Offline QA permits only the local test listener"}});
   };
   await page.route(control + "*", guard);
@@ -99,18 +101,30 @@ export async function installedRemote(page) {
     await off.waitFor();
     assert.equal(await page.locator(".remote-shortcut").count(), 0, "Sharing must be off by default");
     await button(panel, "设置远程访问").click();
-    assert(await panel.getByRole("radio", {name: "Cloudflare 临时地址"}).isChecked());
-    await panel.getByRole("radio", {name: "localhost.run 临时地址"}).check();
-    assert.match(await panel.innerText(), /Windows.*OpenSSH/);
-    assert.match(await panel.innerText(), /会话 Cookie.*日志/);
-    assert(await button(panel, "开启远程访问").isDisabled());
-    await panel.getByRole("radio", {name: "自管隧道"}).check();
+    const radio = name => panel.getByRole("radio", {name, exact: true});
+    const consent = panel.getByRole("checkbox");
+    const start = button(panel, "开启远程访问");
+    assert.equal(await panel.getByRole("radio").count(), 4);
+    assert(await radio("Cloudflare 临时地址").isChecked());
+    assert.equal(await panel.getByLabel("访问时长").inputValue(), "15");
+    assert.equal(await panel.getByLabel("访客模型").inputValue(), "local");
+    // Only inspect the two alternatives. Never grant either one consent on an installation.
+    for (const [name, privacy] of [
+      ["tunnl.gg 临时地址", /tunnl\.gg.*Cloudflare.*会话 Cookie/],
+      ["localhost.run 临时地址", /会话 Cookie.*日志/],
+    ]) {
+      await radio(name).check();
+      const text = await panel.innerText();
+      assert.match(text, /Windows.*OpenSSH/);
+      assert.match(text, privacy);
+      assert(!await consent.isChecked() && await start.isDisabled());
+    }
+    await radio("自管隧道").check();
     await panel.getByLabel("公开网址").fill(origin);
     await panel.getByLabel("本机转发端口").fill(String(port));
     assert.equal(await panel.getByLabel("访客模型").inputValue(), "local");
-    const start = button(panel, "开启远程访问");
     assert(await start.isDisabled(), "Expected explicit sharing consent");
-    await panel.getByRole("checkbox").check();
+    await consent.check();
     const [response] = await Promise.all([page.waitForResponse(control + "start"), start.click()]);
     assert.equal(response.status(), 200, "Installed custom listener start failed");
     opened = true;
@@ -128,6 +142,7 @@ export async function installedRemote(page) {
     opened = false;
     await page.locator(".remote-shortcut").waitFor({state: "detached"});
     await assert.rejects(relay(port, "/"), {code: "ECONNREFUSED"}, "Visitor listener survived stop");
+    assert.equal(blocked, 0, "Unexpected connector request during offline sharing");
     await button(page, "返回对话").click();
   } finally {
     if (opened) {

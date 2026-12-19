@@ -6,4 +6,4 @@
 - 前端使用 React、Lucide、react-markdown、remark-gfm 等开源组件，随包提供的许可见 frontend 目录。锁定版本和依赖树见 [AgentDemo 源代码](https://github.com/u2piaaa/AgentDemo)。
 - 随附本机中文检索编码器 bge-small-zh-v1.5-q8，相关声明见运行目录中的模型说明。未预置生成式对话模型权重或第三方账号。
 - 可选的 [Cloudflare Tunnel 连接器](https://github.com/cloudflare/cloudflared) 需用户另行选择安装，未包含在安装包内。
-- 选择 [localhost.run](https://localhost.run/docs/security) 后调用 Windows 提供的 [OpenSSH 客户端](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)。安装包不包含 ssh.exe。应用内置用于校验服务端身份的公开主机公钥。
+- 选择 [localhost.run](https://localhost.run/docs/security) 或 [tunnl.gg](https://tunnl.gg/docs) 后调用 Windows 提供的 [OpenSSH 客户端](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)。安装包不包含 ssh.exe。应用内置用于校验两家服务端身份的公开主机公钥。tunnl.gg 使用 Cloudflare 转发 HTTPS 流量，详见[服务方隐私说明](https://tunnl.gg/privacy)。

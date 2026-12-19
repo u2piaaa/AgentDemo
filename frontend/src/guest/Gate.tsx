@@ -64,7 +64,8 @@ export function Gate({ checking, message, retry, enter, busy, progress, cancel }
         <SyncProgress value={progress ?? {received: 0}}/>
         {progress && cancel && <button type="button" className="guest-retry" onClick={cancel}>取消恢复</button>}
       </> : <>
-        <p>向邀请人索取一次性安全码。每个安全码可在一个浏览器中使用，10 分钟内有效。</p>
+        {busy ? <p role="status">正在核对安全码，网络较慢时请稍候。请留在本页，无需重复提交。</p> :
+          <p>向邀请人索取一次性安全码。每个安全码可在一个浏览器中使用，10 分钟内有效。</p>}
         <form onSubmit={event => {
           event.preventDefault();
           if (!busy && code.trim()) {
@@ -80,7 +81,7 @@ export function Gate({ checking, message, retry, enter, busy, progress, cancel }
               aria-describedby="guest-privacy"
               readOnly={busy} type={shown ? "text" : "password"} maxLength={64} spellCheck={false}
               onChange={e => setCode(e.currentTarget.value)} />
-            <button type="button" aria-label={shown ? "隐藏安全码" : "显示安全码"}
+            <button type="button" aria-label={shown ? "隐藏安全码" : "显示安全码"} disabled={busy}
                 onClick={() => setShown(!shown)}>
               {shown ? <EyeOff size={18}/> : <Eye size={18}/>}
             </button>

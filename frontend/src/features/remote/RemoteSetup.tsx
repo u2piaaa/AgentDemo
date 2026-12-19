@@ -1,10 +1,22 @@
 import { Cable, Download, Globe2, LoaderCircle, Network } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import type { Model } from "../workspace/types";
-import { durations, publicOrigin, validPort, type Duration, type QuickTransport, type RemoteAccessState, type RemoteCommand, type RemoteMode } from "./remoteAccessApi";
+import {
+  blockedPublicPort, durations, isSshMode, publicOrigin, sshModes, validPort, type Duration, type QuickTransport,
+  type RemoteAccessState, type RemoteCommand, type RemoteMode, type SshMode,
+} from "./remoteAccessApi";
 
 export const transportLabels: Record<QuickTransport, string> = {auto: "自动", http2: "仅 TCP（HTTP/2）"};
-export const localhostRunPrivacy = "localhost.run 可读取安全码、会话 Cookie 和提交内容，并可能保留日志。";
+export const sshServices: Record<SshMode, {name: string; notice: string}> = {
+  localhost_run: {
+    name: "localhost.run",
+    notice: "localhost.run 可读取安全码、会话 Cookie 和提交内容，并可能保留日志。此线路共享带宽。",
+  },
+  tunnl_gg: {
+    name: "tunnl.gg",
+    notice: "tunnl.gg 经 Cloudflare 转发，两者均可读取安全码、会话 Cookie 与提交内容。首次打开会显示警告页，核对域名和邀请来源后再继续。",
+  },
+};
 
 export function ModelDestination({ model, local }: { model?: Model; local: boolean }) {
   if (local) return <p>本地摘录从访客自己的文字中查找原文，不调用对话模型。</p>;
@@ -24,7 +36,7 @@ export function ForwardTarget({ port }: { port: string }) {
 type SetupProps = {
   connector: RemoteAccessState["connector"];
   openssh?: RemoteAccessState["openssh"];
-  initialMode: "quick" | "localhost_run";
+  initialMode: RemoteMode;
   models: Model[];
   busy: boolean;
   pending: RemoteCommand["action"] | null;
@@ -55,7 +67,7 @@ function Connector({connector, submit}: Pick<SetupProps, "connector" | "submit">
   </div>;
 }
 
-function OpenSSH({openssh, id}: Pick<SetupProps, "openssh"> & {id: string}) {
+function OpenSSH({openssh, mode, id}: Pick<SetupProps, "openssh"> & {mode: SshMode; id: string}) {
   const problem = openssh ? {
     ready: "",
     missing: "请在 Windows「可选功能」中安装「OpenSSH 客户端」。安装后点「刷新状态」重新检查。",
@@ -63,8 +75,8 @@ function OpenSSH({openssh, id}: Pick<SetupProps, "openssh"> & {id: string}) {
     unsupported: "当前系统不支持使用 Windows OpenSSH 连接。",
   }[openssh] : "未能确认 Windows OpenSSH 状态，请刷新状态或更新客户端。";
   return <>
-    <p id={id}>使用 Windows 自带的 OpenSSH，仅转发本次独立访客入口。{localhostRunPrivacy}
-      带宽共享，地址可能轮换，不保证速度或持续可用。停止分享或退出客户端会自动断开。</p>
+    <p id={id}>使用 Windows 自带的 OpenSSH，仅转发本次独立访客入口。{sshServices[mode].notice}
+      临时地址可能轮换，不保证速度或持续可用。停止分享或退出客户端会自动断开。</p>
     {problem && <p className="remote-warning" role="status">{problem}</p>}
   </>;
 }
@@ -80,7 +92,7 @@ export function RemoteSetup({connector, openssh, initialMode, models, busy, pend
   const [consent, setConsent] = useState<symbol>();
   const model = models.find(m => m.id === modelId);
   const origin = publicOrigin(address);
-  const usingSSH = mode === "localhost_run";
+  const usingSSH = isSshMode(mode);
   const sshReady = usingSSH && openssh === "ready";
   // A catalog refresh may change the host or model behind the same ID.
   // Any change, including switching back, requires a fresh acknowledgement.
@@ -94,7 +106,7 @@ export function RemoteSetup({connector, openssh, initialMode, models, busy, pend
     if (!confirmed || !ready || busy) return;
     const common = {action: "start", minutes, model_id: modelId, confirmed: true} as const;
     if (mode === "quick") submit(transport === "auto" ? {...common, mode} : {...common, mode, transport});
-    else if (mode === "localhost_run") {
+    else if (usingSSH) {
       setConsent(undefined);
       submit({...common, mode});
     } else if (origin) submit({...common, mode, origin, port: Number(port)});
@@ -106,14 +118,14 @@ export function RemoteSetup({connector, openssh, initialMode, models, busy, pend
         <input type="radio" name={id} checked={mode === "quick"} onChange={() => setMode("quick")}/>
         <Globe2 size={16} aria-hidden="true"/>Cloudflare 临时地址
       </label>
-      <label>
-        <input type="radio" name={id} checked={usingSSH} autoFocus={initialMode === "localhost_run"}
+      {sshModes.map(provider => <label key={provider}>
+        <input type="radio" name={id} checked={mode === provider} autoFocus={initialMode === provider}
           onChange={() => {
-            setMode("localhost_run");
+            setMode(provider);
             setTransport("auto");
           }}/>
-        <Cable size={16} aria-hidden="true"/>localhost.run 临时地址
-      </label>
+        <Cable size={16} aria-hidden="true"/>{sshServices[provider].name} 临时地址
+      </label>)}
       <label>
         <input type="radio" name={id} checked={mode === "custom"} onChange={() => {
           setMode("custom");
@@ -136,7 +148,7 @@ export function RemoteSetup({connector, openssh, initialMode, models, busy, pend
           通常保持自动。若 UDP 受限且允许向 Cloudflare 发起 TCP 7844 出站连接，可选「仅 TCP」。收到 429 请稍后再试，切换协议无法解除限流。
         </small>
       </details>}
-    </> : usingSSH ? <OpenSSH openssh={openssh} id={id + "-ssh"} /> : <>
+    </> : usingSSH ? <OpenSSH openssh={openssh} mode={mode} id={id + "-ssh"} /> : <>
       <p>使用你的 HTTPS 域名和隧道服务。访客数据会经过你配置的转发服务，应用只启动本机访客入口。</p>
       <div className="remote-fields">
         <label>公开网址
@@ -151,7 +163,9 @@ export function RemoteSetup({connector, openssh, initialMode, models, busy, pend
         </label>
       </div>
       <small id={id + "-origin"} className={address && !origin ? "remote-invalid" : ""}>
-        只填以 https:// 开头的公开域名，请勿包含路径、参数或凭据。
+        {blockedPublicPort(address)
+          ? "浏览器禁止访问此公开端口，请改用标准 HTTPS 地址或其他允许的端口。"
+          : "只填以 https:// 开头的公开域名，请勿包含路径、参数或凭据。"}
       </small>
       <small id={id + "-port"} className={validPort(port) ? "" : "remote-invalid"}>
         请选择 1024 到 65535 之间的空闲端口，避开 5173、5432 和 8000。

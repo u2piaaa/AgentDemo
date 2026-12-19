@@ -48,7 +48,7 @@ async def test_prepared_assets_are_complete_without_request_time_compression(app
                 assert r.headers["content-encoding"] == "gzip"
                 assert r.headers["content-type"].split(";")[0] == mime
                 assert r.headers["vary"] == "Accept-Encoding"
-                assert r.headers["cache-control"] == "no-store"
+                assert r.headers["cache-control"] == "no-store, no-transform"
                 assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
                 assert "set-cookie" not in r.headers
                 raw = b"".join([part async for part in r.aiter_raw()])
@@ -89,7 +89,10 @@ async def test_prepared_assets_are_complete_without_request_time_compression(app
 async def test_encoding_negotiation(app, encodings, expected):
     async with browser(app) as client:
         r = await client.get(SCRIPT, headers=[("Accept-Encoding", item) for item in encodings])
-    assert r.headers["vary"] == "Accept-Encoding" and r.headers["cache-control"] == "no-store"
+    assert (
+        r.headers["vary"] == "Accept-Encoding"
+        and r.headers["cache-control"] == "no-store, no-transform"
+    )
     if expected is None:
         assert r.status_code == 406 and not r.content and "content-encoding" not in r.headers
     else:
@@ -120,7 +123,10 @@ async def test_html_cookies_and_visitor_content_are_never_compressed(app, room):
         result = await client.post("/visit/text", json={"text": text})
         assert result.json()["text"] == text.strip()
         for response in (page, joined, result):
-            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert (
+                response.status_code == 200
+                and response.headers["cache-control"] == "no-store, no-transform"
+            )
             assert "content-encoding" not in response.headers and "vary" not in response.headers
 
 

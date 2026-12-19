@@ -8,7 +8,7 @@ Windows 安装版默认关闭远程访问，启动时不会安装连接器或建
 
 访客可在手机和电脑上打开邀请地址。第一次打开网页、重新载入时都要接收网页资源。请等到输入框出现才粘贴安全码。若码已到期，让邀请人在当前分享中点「换一个安全码」，无需重开分享。手机先点「资料与图谱」，再填入示例或从本机选文件。
 
-2.1.5 缩小了启动脚本。传输仍取决于邀请人的上行、隧道与访客网络。页面不会缓存安全码和资料。不要为了加快访问给隧道加页面缓存。[本机限速与公网实测](remote-verification.md#验证范围和限制)
+升级后先刷新旧页面。网页资源加载完成后，首次提交安全码最多等待 36 秒，请留在原页，等候时安全码会从输入框清除。若提示「未能确认是否已进入」，在同一浏览器点「重新检查连接」。这一步只核对已有会话，不会再提交安全码。若主机已用掉安全码、浏览器未收到会话，请邀请人换新码。[本机限速与公网实测](remote-verification.md#验证范围和限制)
 
 ## 没有域名或服务器
 
@@ -36,20 +36,22 @@ Windows 安装版默认关闭远程访问，启动时不会安装连接器或建
 
 这个选择只影响本机连接器到 Cloudflare 的传输，访客仍使用同样的 HTTPS 和一次性安全码。切换后需重新勾选确认。状态栏显示本次选择，自动模式下不推断实际协商的协议。关闭设置重新打开时恢复「自动」。程序不会因失败自动申请新地址。
 
-**申请地址出现 429 时请等服务恢复。** 地址申请在隧道建连之前完成，此时还没有访客请求。不能把这一步的 429 归因于已建隧道的 200 个在途请求上限。切换连接方式无法解除限流。也可手动选择下方的 localhost.run 备用地址，或使用已有的自管入口。参见[连接器协议说明](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)和[地址申请顺序](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L143-L225)。
+**申请地址出现 429 时请等服务恢复。** 地址申请在隧道建连之前完成，此时还没有访客请求。不能把这一步的 429 归因于已建隧道的 200 个在途请求上限。切换连接方式无法解除限流。也可手动选择下方的 tunnl.gg 或 localhost.run 备用地址，或使用已有的自管入口。参见[连接器协议说明](https://developers.cloudflare.com/tunnel/reference/run-parameters/#protocol)和[地址申请顺序](https://github.com/cloudflare/cloudflared/blob/2026.12.2/cmd/cloudflared/tunnel/quick_tunnel.go#L143-L225)。
 
 ## 用 Windows 自带的 OpenSSH 开启备用地址
 
-不需要域名、服务器或 localhost.run 账号。如果网络允许连接外部 SSH 服务，可在设置中主动选择「localhost.run 临时地址」。Cloudflare 申请遇到 429 时也可点「改用 localhost.run」。这个按钮只打开设置，不会替你连接。
+不需要域名、服务器或第三方账号。Windows 用户可直接选「tunnl.gg 临时地址」或「localhost.run 临时地址」。Cloudflare 申请地址遇到 429 时，也可点「改用 tunnl.gg」或「改用 localhost.run」。点击只打开设置，选好后需要再次授权。
 
 1. 查看 Windows 的「可选功能」。若缺少 OpenSSH，请按[微软说明](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)添加 **OpenSSH 客户端**，回到设置点「刷新状态」。这里只需要客户端。无需启动 SSH 服务器或开放入站端口。
-2. 查看数据范围，选定时长和访客模型，重新勾选确认并开启。电脑通过 TCP 22 主动连接 [localhost.run](https://localhost.run/docs/cli)。应用只转发本次临时访客端口，使用系统目录中的客户端，不使用个人 SSH 身份、密钥或连接配置。
-3. 访客先核对完整的 HTTPS 网址。看到「正在载入访客空间」时等候脚本就绪，出现「进入访客空间」后再向邀请人索取安全码。**不要把安全码填入其他页面。** 若载入太慢导致旧码过期，主人可以换码，访客不必重开页面。
+2. 查看数据范围，选定时长和访客模型，重新勾选确认并开启。电脑通过 TCP 22 主动连接 [tunnl.gg](https://tunnl.gg/docs) 或 [localhost.run](https://localhost.run/docs/cli)。应用只转发本次临时访客端口，使用系统目录中的客户端，不使用个人 SSH 身份、密钥或连接配置。
+3. 访客先核对完整的 HTTPS 网址。tunnl.gg 首次访问会显示服务方的安全警告。向邀请人核实域名与用途，确认可信后再点「Continue」，不确定就关闭。警告页不需要安全码。看到「正在载入访客空间」时等候脚本就绪，出现「进入访客空间」后再向邀请人索取安全码。**不要把安全码填入其他页面。** 若载入太慢导致旧码过期，主人可以换码，访客不必重开页面。
 4. 结束时点「关闭远程访问」。应用会停止自己的连接。网络中断或服务商另分配地址时，此次访问结束，需重新确认、开启并分发新的地址和安全码。
 
-[临时域名会轮换，带宽由用户共享](https://localhost.run/docs/free-tier)。不保证可用时长和速度。服务商会[解密 HTTPS](https://localhost.run/docs/security)，可读取安全码、会话 Cookie 和访客内容，且[说明会保留取证日志](https://localhost.run/blog/2026/hashicorp-ci-compromise/)。日志具体字段和保存时间未核实。只邀请可信的人处理适合经过第三方的资料。关闭分享无法清除第三方记录。
+**tunnl.gg**　这一入口通过 SSH 向 tunnl.gg 申请地址，无需申请 Cloudflare Quick Tunnel。访客的 HTTPS 仍经 Cloudflare 转发。两家都可接触安全码、会话 Cookie 和提交的内容。服务方的[隐私说明](https://tunnl.gg/privacy)和[连接限制](https://tunnl.gg/docs)可能更新。网络闲置或达到流量限制时，访问可能提前中断。请只用适合经第三方转发的资料。
 
-若系统组件未通过校验，请先检查 Windows 可选功能。若连接超时，请核对网络是否允许该服务。若官方主机密钥或临时域名格式发生变化，旧版本可能拒绝连接，应先核对来源并更新软件，保留身份校验。两种临时方式不会自动切换、反复申请或在下次启动时恢复。
+**localhost.run**　[临时域名会轮换，带宽由用户共享](https://localhost.run/docs/free-tier)。不保证可用时长和速度。服务商会[解密 HTTPS](https://localhost.run/docs/security)，可读取安全码、会话 Cookie 和访客内容，且[说明会保留取证日志](https://localhost.run/blog/2026/hashicorp-ci-compromise/)。日志具体字段和保存时间未核实。只邀请可信的人处理适合经过第三方的资料。关闭分享无法清除第三方记录。
+
+若系统组件未通过校验，请先检查 Windows 可选功能。若连接超时，请核对网络是否允许该服务。若官方主机密钥或临时域名格式发生变化，旧版本可能拒绝连接，应先核对来源并更新软件，保留身份校验。各条临时线路不会自动切换、反复申请或在下次启动时恢复。
 
 ## 已经有 HTTPS 隧道
 
@@ -123,7 +125,7 @@ uv run --locked --extra dev python -m scripts.share_visitors --origin https://gu
 - 自动下载只请求 GitHub 官方发行 API 和受限的官方发行文件地址。锁定 [cloudflared 2026.12.2](https://github.com/cloudflare/cloudflared/releases/tag/2026.12.2) 的 `cloudflared-windows-amd64.exe`，大小 56,006,800 字节。SHA-256 为 `6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264`。
 - 手动部署时核对摘要后将文件重命名为 `cloudflared.exe`。独立安装的路径为 `%LOCALAPPDATA%\AgentDemo\Personal\.local\desktop\connectors\cloudflared.exe`，关联工作区的路径为项目的 `.local/desktop/connectors/cloudflared.exe`。已有文件不合规时不会覆盖。应用不搜索 PATH，不要求手动粘贴隧道 token。
 - 下载被限流、证书验证失败或连接器无法启动时，检查网络策略并重新核对版本。不要关闭 TLS 校验。建连超时或掉线后旧会话会结束。重新开启会产生新地址和新码。自管地址返回 403 时先检查转发协议、Host 和来源，返回 502 时检查服务是否已停止或端口填错。
-- 申请临时地址提示 429，表示临时服务当前限制了申请。稍后再手动尝试，也可以重新确认后改用 localhost.run 或自管隧道。GitHub 限制下载与 Cloudflare 限制申请是两个独立步骤。下载成功后无需因申请失败而重新下载。
+- 申请临时地址提示 429，表示临时服务当前限制了申请。稍后再手动尝试，也可以重新确认后改用 tunnl.gg、localhost.run 或自管隧道。GitHub 限制下载与 Cloudflare 限制申请是两个独立步骤。下载成功后无需因申请失败而重新下载。
 - 连接超时时，请管理员核对[Cloudflare 的出站连接要求](https://developers.cloudflare.com/tunnel/configuration/)，包括 TCP 或 UDP 7844。不要打开本机入站端口，避免把个人服务暴露出去。
-- 在很慢的网络上，访客首次进入和提交资料可能需要数十秒。30 秒没有收到有效会话状态时页面会先锁定。重试连接后请核对当前资料是否已经提交。手动刷新会丢失尚未提交的草稿。
+- 首次提交安全码和提交资料可能需要数十秒。进入访客空间后，连续 30 秒没有收到有效会话状态时页面会先锁定。重试连接后请核对当前资料是否已经提交。手动刷新会丢失尚未提交的草稿。
 - 这次没有数据库迁移。恢复本机使用只需关闭分享。需要移除可选连接器时先从托盘退出，确认连接器没有运行，再单独移除以上专用文件。不要删除整个资料目录。程序版本回退前先[备份资料](architecture.md#验证与恢复)。

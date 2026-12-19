@@ -174,7 +174,14 @@ it("exchanges a trimmed invitation only once, with no desktop API or Web Storage
   expect(field("安全码").value).toBe("");
   expect(field("安全码").readOnly).toBe(true);
   expect(button("正在进入…").disabled).toBe(true);
+  await tick(10750);
+  expect(screen.getByRole("status").textContent).toMatch(/正在核对安全码.*网络较慢.*无需重复提交/);
+  expect(button("显示安全码").disabled).toBe(true);
+  expect(screen.queryByRole("button", {name: "重新检查连接"})).toBeNull();
+  expect(document.body.innerHTML).not.toContain("guest-code-once");
+  expect(history.state).toBeNull();
   fireEvent.submit(field("安全码").form!);
+  expect(paths()).toEqual(["/visit/state", "/visit/join"]);
   await act(async () => {finish(ok({external: true}));});
   expect(screen.getByText(/外部模型服务/)).toBeTruthy();
   await tick(5500);
@@ -184,6 +191,77 @@ it("exchanges a trimmed invitation only once, with no desktop API or Web Storage
   expect(read).not.toHaveBeenCalled();
   expect(write).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
+});
+
+it.each(["offline", "relay", "deadline", "gateway"])("checks entry manually after %s without replaying the code", async failure => {
+  const code = "single-use-secret";
+  request.mockResolvedValueOnce(rejected()).mockImplementationOnce(async () => {
+    if (failure === "offline") throw new TypeError("network " + code);
+    if (failure === "relay") return relayError();
+    if (failure === "gateway") return Response.json({detail: "Gateway timeout"}, {status: 504});
+    vi.setSystemTime(Date.now() + 36000);
+    return ok({text: "迟到的正文"});
+  }).mockResolvedValueOnce(ok({text: "已进入的资料"}));
+  await open();
+  type("安全码", code);
+  await click("进入访客空间");
+  expect(screen.getByRole("alert").textContent).toMatch(/未能确认是否已进入.*重新检查连接/);
+  expect(field("安全码").value).toBe("");
+  expect(button("进入访客空间").disabled).toBe(true);
+  expect(screen.queryByLabelText("资料正文")).toBeNull();
+  expect(document.body.innerHTML + location.href).not.toContain(code);
+  expect(history.state).toBeNull();
+  expect(localStorage.length + sessionStorage.length).toBe(0);
+  fireEvent(window, new Event("online"));
+  await tick(40000);
+  expect(paths()).toEqual(["/visit/state", "/visit/join"]);
+  await click("重新检查连接");
+  expect(paths()).toEqual(["/visit/state", "/visit/join", "/visit/state"]);
+  expect(body(2)).toEqual({});
+  expect(field("资料正文").value).toBe("已进入的资料");
+});
+
+it("keeps a failed exit locked when a new code response is lost", async () => {
+  history.replaceState({guestExitPending: true}, "");
+  request.mockRejectedValueOnce(new DOMException("Timeout", "TimeoutError"));
+  await open();
+  type("安全码", "next-code");
+  await click("进入访客空间");
+  expect(screen.getByRole("alert").textContent).toMatch(/未能确认上次退出.*邀请人/);
+  expect(screen.queryByRole("button", {name: "重新检查连接"})).toBeNull();
+  expect(field("安全码").value).toBe("");
+  expect(history.state).toEqual({guestExitPending: true});
+  expect(paths()).toEqual(["/visit/join"]);
+});
+
+it("explains a negative manual check but keeps the ordinary first 401 quiet", async () => {
+  request.mockResolvedValueOnce(rejected()).mockRejectedValueOnce(new DOMException("Timeout", "TimeoutError"))
+    .mockResolvedValueOnce(rejected());
+  await open();
+  expect(screen.queryByRole("alert")).toBeNull();
+  type("安全码", "one-use");
+  await click("进入访客空间");
+  expect(screen.getByRole("alert").textContent).toContain("重新检查连接");
+  await click("重新检查连接");
+  expect(screen.getByRole("alert").textContent).toMatch(/尚未进入.*新的安全码/);
+  expect(field("安全码").value).toBe("");
+  expect(paths()).toEqual(["/visit/state", "/visit/join", "/visit/state"]);
+});
+
+it("keeps rejection reasons without echoing an invitation reflected by a relay", async () => {
+  const code = "private-invitation";
+  const detail = "请求过多，请稍后重试。";
+  request.mockResolvedValueOnce(rejected()).mockResolvedValueOnce(Response.json({detail}, {status: 429}))
+    .mockResolvedValueOnce(Response.json({detail: "无效 " + code}, {status: 400}));
+  await open();
+  type("安全码", "first-invitation");
+  await click("进入访客空间");
+  expect(screen.getByRole("alert").textContent).toBe(detail);
+  type("安全码", code);
+  await click("进入访客空间");
+  expect(screen.getByRole("alert").textContent).toMatch(/核对安全码/);
+  expect(document.body.innerHTML).not.toContain(code);
+  expect(paths()).toEqual(["/visit/state", "/visit/join", "/visit/join"]);
 });
 
 it("rechecks the guest session after a failed exchange without replaying the invitation", async () => {

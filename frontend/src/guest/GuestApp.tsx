@@ -11,6 +11,15 @@ import "./guest.css";
 const ended = "本次访问已结束，请向邀请人索取新的访客地址和安全码。";
 const unresolved = "未能确认上次退出。请让邀请人关闭上次分享，再用新地址和安全码进入。";
 
+function joinFailure(error: unknown, code: string | undefined, blocked: boolean) {
+  // The host may have consumed the code and set a cookie before the reply was lost.
+  if (!(error instanceof VisitError) || !error.status || error.status === 408 || error.status >= 500) {
+    return blocked ? unresolved : "未能确认是否已进入。请先点「重新检查连接」核对访问状态，无需重复提交安全码。";
+  }
+  if (blocked && error.status === 409) return unresolved;
+  return code && error.message.includes(code) ? "请向邀请人核对安全码。" : error.message;
+}
+
 function Answer({turn}: {turn: Turn}) {
   const [copied, setCopied] = useState("");
   useEffect(() => {
@@ -169,7 +178,8 @@ export function GuestApp() {
     setNetwork("");
   }
 
-  async function sync(initial = false) {
+  async function sync(source: "open" | "retry" | "background" = "background") {
+    const initial = source !== "background";
     cancelTransfer();
     if (initial) setChecking(true);
     const request = new AbortController();
@@ -197,6 +207,7 @@ export function GuestApp() {
     } catch (err) {
       if (!current()) return;
       if (sessionError(err)) clearSession(err.status === 410 ? ended : err.message === locked ? locked :
+        source === "retry" ? "当前浏览器尚未进入，请向邀请人索取新的安全码。" :
         initial ? "" : "访问已结束，请向邀请人索取新的安全码。");
       else if (initial) clearSession(err instanceof DOMException && err.name === "TimeoutError"
         ? "恢复超时。请检查网络后重新检查连接。" : describe(err));
@@ -218,10 +229,10 @@ export function GuestApp() {
   useEffect(() => {
     preventRestore.current = history.state?.guestExitPending === true;
     if (preventRestore.current) clearSession(unresolved);
-    else void sync(true);
+    else void sync("open");
     function hide() { clearSession(preventRestore.current ? unresolved : ""); }
     function resume(event: PageTransitionEvent) {
-      if (event.persisted && !preventRestore.current) void sync(true);
+      if (event.persisted && !preventRestore.current) void sync("open");
     }
     window.addEventListener("pagehide", hide);
     window.addEventListener("pageshow", resume);
@@ -384,7 +395,7 @@ export function GuestApp() {
         if (action === "ask") retryTurn.current = null;
         await refreshChangedSource(err);
       } else if (sessionError(err) && (action !== "join" || err.status === 410)) disconnected(err);
-      else if (preventRestore.current && err instanceof VisitError && err.status === 409) setError(unresolved);
+      else if (action === "join") setError(joinFailure(err, payload?.code, preventRestore.current));
       else setError(describe(err));
       return false;
     } finally {
@@ -396,7 +407,7 @@ export function GuestApp() {
   if (!info) return <Gate key={generation} checking={checking} busy={busy} message={error}
     progress={progress} cancel={() => clearSession("已取消本页恢复。可重新检查连接，或使用新的安全码。")}
     enter={code => void command("join", {code})}
-    retry={preventRestore.current ? undefined : () => void sync(true)} />;
+    retry={preventRestore.current ? undefined : () => void sync("retry")} />;
 
   function openQuestion(value?: string) {
     if (value && question.trim() && !window.confirm("用这个问题替换还没发送的文字？")) return;

@@ -135,6 +135,7 @@ def test_relay(host, upstream, slow_reload=False, slow_start=False):
             headers["x-forwarded-proto"] = "https"
             timing = headers.pop("x-qa-exit", None)
             cold = headers.pop("x-qa-cold", None) == "1"
+            delay_join = headers.pop("x-qa-join", None) == "hold"
             if timing == "wait" and incoming.url.path == "/visit/state":
                 await asyncio.wait_for(revoked.wait(), 7)
             elif timing == "release" and incoming.url.path == "/visit/state":
@@ -155,6 +156,10 @@ def test_relay(host, upstream, slow_reload=False, slow_start=False):
                     payload = b"".join([chunk async for chunk in result.aiter_raw()])
                 finally:
                     await result.aclose()
+                if delay_join and incoming.method == "POST" and incoming.url.path == "/visit/join":
+                    # The invitation has been spent. Hold the original cookie and body together.
+                    assert result.status_code == 200 and "set-cookie" in result.headers
+                    await asyncio.sleep(10.75)
                 if timing == "hold" and incoming.url.path == "/visit/leave":
                     assert result.status_code == 204 and "set-cookie" in result.headers
                     revoked.set()
@@ -314,8 +319,9 @@ async def relay_server(caddy, root, front, visitor, remote, cert, key, slow_relo
 async def exercise(
     root, browser_env, caddy, slow_reload=False, slow_upload=False, slow_start=False
 ):
+    from app.core.loopback import browser_listener
     from app.db.database import engine
-    from app.local_server import WorkspaceServer, create_local_app, listeners
+    from app.local_server import WorkspaceServer, create_local_app
     from app.remote import service
     from app.remote.service import RemoteService
     from app.services.local_access import LocalAccess
@@ -361,7 +367,7 @@ async def exercise(
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     await asyncio.to_thread(command.upgrade, config, "head")
     cert, key, pin = certificate(root)
-    with listeners(0) as local, listeners(0) as front, check_background_errors():
+    with browser_listener() as local, browser_listener() as front, check_background_errors():
         port = local[0].getsockname()[1]
         https = front[0].getsockname()[1]
         app = create_local_app()
@@ -369,7 +375,7 @@ async def exercise(
         app.state.remote = remote
         app.state.local_access = LocalAccess(TestIdentity(port), port, on_lock=remote.revoke)
         owner = WorkspaceServer(browser_config(app))
-        with listeners(0) as reserved:
+        with browser_listener() as reserved:
             visitor = reserved[0].getsockname()[1]
         try:
             async with (
@@ -389,6 +395,9 @@ async def exercise(
                     env={
                         **browser_env,
                         "AGENTDEMO_QA_DELAY_EXIT": "0" if caddy else "1",
+                        "AGENTDEMO_QA_DELAY_JOIN": (
+                            "0" if caddy or slow_start or slow_reload or slow_upload else "1"
+                        ),
                         "AGENTDEMO_QA_SLOW_START": "1" if slow_start else "0",
                         "AGENTDEMO_QA_SLOW_RELOAD": "1" if slow_reload else "0",
                         "AGENTDEMO_QA_SLOW_UPLOAD": "1" if slow_upload else "0",

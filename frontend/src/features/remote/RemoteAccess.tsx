@@ -2,8 +2,8 @@ import { Check, ChevronDown, Copy, Eye, EyeOff, Globe2, LoaderCircle, RefreshCw,
 import { useEffect, useId, useRef, useState } from "react";
 import { onDevice } from "../workspace/LocalAccess";
 import { useWorkspace } from "../workspace/Workspace";
-import { ForwardTarget, localhostRunPrivacy, ModelDestination, RemoteSetup, transportLabels } from "./RemoteSetup";
-import { validInstallId, type RemoteAccessState, type RemoteCommand } from "./remoteAccessApi";
+import { ForwardTarget, ModelDestination, RemoteSetup, sshServices, transportLabels } from "./RemoteSetup";
+import { isSshMode, sshModes, validInstallId, type RemoteAccessState, type RemoteCommand, type RemoteMode } from "./remoteAccessApi";
 import { hasExpired, useRemoteAccess } from "./useRemoteAccess";
 import "./remoteAccess.css";
 
@@ -85,7 +85,7 @@ function ShareDetails({status, busy, submit}: {
       <p>本机访客入口已监听，请检查公网连通性。临时域名变更后，请关闭本次分享，填入新网址并重新开启。</p>
       {status.port && <ForwardTarget port={String(status.port)} />}
       <p>分享结束时，请另行停止外部转发。</p>
-    </> : <p>{status.mode === "localhost_run" ? localhostRunPrivacy : "访客数据会经过 Cloudflare。"}
+    </> : <p>{isSshMode(status.mode) ? sshServices[status.mode].notice : "访客数据会经过 Cloudflare。"}
       临时地址可能需要几分钟才生效。请先发地址，等访客核对网址并看到「进入访客空间」后再发安全码。安全码过期时，点「换一个安全码」即可。</p>}
     <ModelDestination model={catalog?.models.find(model => model.id === status.model_id)} local={status.model_id === "local"} />
     {url && <div className="remote-item">
@@ -127,7 +127,7 @@ function Manager() {
   const {identity, catalog} = useWorkspace();
   const remote = identity?.remote;
   const [continuedDownload, setContinuedDownload] = useState<string>();
-  const [setupMode, setSetupMode] = useState<"quick" | "localhost_run" | null>(null);
+  const [setupMode, setSetupMode] = useState<RemoteMode | null>(null);
   const expanded = setupMode !== null;
   const sharing = remote?.activity === "active" || remote?.activity === "starting";
   const {status, now, run, pending, checkError, error} = useRemoteAccess(expanded || sharing, remote?.report);
@@ -164,8 +164,10 @@ function Manager() {
   const summary = unverified ? "状态待核对" : expired ? "已到期，正在核对" :
     state ? labels[state] : "正在读取状态…";
   const canConfigure = status && !status.share_id && (state === "off" || state === "error");
-  const rateLimited = state === "error" && status?.message?.includes("429") && status.message.includes("Cloudflare");
-  function showSetup(mode: "quick" | "localhost_run" | null) {
+  const rateLimited = status?.state === "error" && (status.issue === undefined
+    ? status.message?.includes("429") && status.message.includes("Cloudflare")
+    : status.issue === "quick_rate_limit");
+  function showSetup(mode: RemoteMode | null) {
     setSetupMode(mode);
     if (mode) void run({action: "status"}, true);
   }
@@ -214,7 +216,7 @@ function Manager() {
       <div className="remote-until">
         <strong>已连接 {status.guests} / 5 位访客</strong>
         {status.mode === "quick" && <span>连接方式 · {transportLabels[status.transport ?? "auto"]}</span>}
-        {status.mode === "localhost_run" && <span>连接方式 · localhost.run（OpenSSH）</span>}
+        {isSshMode(status.mode) && <span>连接方式 · {sshServices[status.mode].name}（OpenSSH）</span>}
         {expires && <span><time dateTime={expires}>{time(expires)}</time> 自动关闭</span>}
       </div>
       {pending === "invite" && <p role="status">正在更换安全码…</p>}
@@ -229,9 +231,9 @@ function Manager() {
           onClick={() => showSetup(expanded ? null : "quick")}>
           <ChevronDown size={16} aria-hidden="true"/>{expanded ? "收起设置" : "设置远程访问"}
         </button>
-        {!expanded && !unverified && rateLimited &&
-          <button type="button" className="secondary-action" disabled={busy}
-            onClick={() => showSetup("localhost_run")}>改用 localhost.run</button>}
+        {!expanded && !unverified && rateLimited && sshModes.map(provider =>
+          <button key={provider} type="button" className="secondary-action" disabled={busy}
+            onClick={() => showSetup(provider)}>改用 {sshServices[provider].name}</button>)}
       </div>
       {setupMode && <RemoteSetup initialMode={setupMode} connector={status.connector}
         openssh={status.openssh} models={catalog?.models ?? []}

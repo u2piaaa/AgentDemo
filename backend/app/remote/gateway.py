@@ -19,7 +19,8 @@ from app.remote.visits import MAX_TURNS, Visit, Visitor, admitted, digest, stamp
 
 COOKIE = "__Host-AgentDemoVisitor"
 HEADERS = {
-    "Cache-Control": "no-store",
+    # Relay/CDN HTML rewriting can otherwise add scripts to the isolated visitor page.
+    "Cache-Control": "no-store, no-transform",
     "Referrer-Policy": "no-referrer",
     "X-Robots-Tag": "noindex, nofollow, noarchive",
     "X-Frame-Options": "DENY",

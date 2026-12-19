@@ -247,6 +247,24 @@ uv run --python 3.14.11 --locked --extra dev pytest -q tests/test_repository_lay
 uv run --python 3.14.11 --locked --extra dev python scripts/check_remote.py
 ```
 
+Use the ordinary browser run as well as the slow transfer runs. Only the
+ordinary local relay delays the first successful join for 10.75 seconds. It
+checks that the guest clears the code, waits and submits it once. The settings
+fixture simulates a Cloudflare allocation limit and the local OpenSSH state.
+Check fresh consent for both SSH options. All managed relay starts stay
+blocked in this fixture. Set an absolute `AGENTDEMO_QA_REPORT_DIR` to retain
+`remote-tunnl-gg.png`. Keep the clean-install pictures separate from the
+previous-version upgrade run.
+
+For an explicitly authorized public check, use an isolated installation,
+a new browser context, a synthetic document and the local excerpt model.
+Confirm the provider warning and verify the invitation origin, entry and
+script before sending a new one-time code. Check private route isolation,
+code reuse, two turns, the graph, reload and revocation. Close the relay
+immediately and verify the listener and SSH process have exited. Never save
+live addresses, codes, cookies or raw public traffic in the report.
+See the [observations and limits](../desktop/remote-verification.md#真实公网验证).
+
 On Linux, omit `--python 3.14.11` from both commands to use the environment
 prepared above. CI runs `uv run --locked --extra dev python scripts/check_remote.py`
 on Linux with Python 3.12.
@@ -408,12 +426,12 @@ client. Record only its duration, transfer count, pinned size and digest. Do not
 include signed asset URLs or private configuration. Public testing requires an
 independent synthetic workspace and separate authorization.
 
-### Windows 2.1.4
+### Windows 2.1.6
 
 Use `AGENTDEMO_QA_PICTURES` for `desktop/verify_release.py --browser` and
 `AGENTDEMO_QA_REPORT_DIR` separately for `backend/scripts/check_remote.py`.
 The browser fixture intercepts the managed connectors' local commands. It
-selects HTTP/2, simulates a 429, requires separate consent for localhost.run,
+selects HTTP/2, simulates a 429, requires fresh consent for each SSH provider,
 then models a missing and restored OpenSSH feature. The Python test server
 supplies the synthetic download and rejects every start except its own loopback relay.
 Chrome checks the 320 px welcome screen in both themes while scripts are
@@ -442,7 +460,7 @@ isolated directory, a new browser profile and local excerpts. Do not forward
 the personal UI, API or database. Test one provider at a time and stop it
 afterwards. Check the owned process, listener, permissions and revoked browser
 session. Never save live addresses, codes, cookies, credentials or request logs
-in Git. The [Windows connector tests](../../backend/tests/remote/test_localhost_run.py)
+in Git. The [localhost.run tests](../../backend/tests/remote/test_localhost_run.py) and [tunnl.gg tests](../../backend/tests/remote/test_tunnl_gg.py)
 use test processes, synthetic events and local system checks without a relay.
 Use directories with synthetic data under the [cleanup root](../desktop/cache.md).
 Keep final packages and reports in a separate ignored release directory.

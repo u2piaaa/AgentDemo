@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 import socket
 from unittest.mock import AsyncMock, Mock
@@ -8,6 +9,7 @@ import pytest
 
 from app import local_server
 from app.api.routes.health import readiness
+from app.core import loopback
 
 
 def build_assets(root: Path):
@@ -52,6 +54,38 @@ def test_partially_built_frontend_is_rejected(tmp_path):
     (tmp_path / "assets" / "app.js").unlink()
     with pytest.raises(FileNotFoundError, match="npm run build"):
         local_server.create_local_app(tmp_path)
+
+
+@pytest.mark.parametrize("usable", [True, False])
+def test_browser_listener_releases_blocked_allocations_and_keeps_the_selected_socket(
+    monkeypatch, usable
+):
+    reserved = []
+    released = []
+
+    @contextmanager
+    def candidate(port):
+        assert port == 0 and len(reserved) == len(released)
+        chosen = 18080 if usable and reserved else 10080
+        sock = Mock()
+        sock.getsockname.return_value = ("127.0.0.1", chosen)
+        reserved.append(sock)
+        try:
+            yield [sock]
+        finally:
+            released.append(sock)
+
+    monkeypatch.setattr(loopback, "listeners", candidate)
+    if usable:
+        with loopback.browser_listener() as sockets:
+            assert sockets == reserved[1:] and sockets[0].getsockname()[1] == 18080
+            assert released == reserved[:1]
+    else:
+        with pytest.raises(OSError, match="浏览器"):
+            with loopback.browser_listener():
+                pytest.fail("a browser-blocked port must never be selected")
+        assert len(reserved) == 16
+    assert released == reserved
 
 
 def test_duplicate_and_occupied_ports_never_start_another_listener():

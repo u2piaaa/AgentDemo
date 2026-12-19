@@ -37,7 +37,7 @@ async function page(owner = false, scheme = "light", holdScripts = false) {
     // The relay itself also produces a synthetic 502 and a 503 after shutdown.
     if (res.status() === 502 || res.status() === 503) return;
     const headers = res.headers();
-    if (headers["cache-control"] !== "no-store") incidents.push("Missing visitor no-store");
+    if (headers["cache-control"] !== "no-store, no-transform") incidents.push("Unexpected visitor cache policy");
     const api = path.startsWith("/visit/");
     if ((path === "/" || api) && headers["content-encoding"]) incidents.push("Unexpected compression");
     if (res.status() === 204) return;
@@ -84,7 +84,7 @@ async function page(owner = false, scheme = "light", holdScripts = false) {
     assert.equal(await current.locator(".guest-loading").count(), 0);
     assert(packed, "Expected a gzip-compressed visitor script");
     assert.deepEqual(media, new Set(["text/html","text/javascript","text/css","image/svg+xml","application/json"]));
-    console.log("PASS 320px", scheme, "static welcome, no early form, compressed scripts, no-store and guest app takeover");
+    console.log("PASS 320px", scheme, "static welcome, no early form, compressed scripts, no-store, no-transform and guest app takeover");
     await current.setViewportSize({width:1366,height:930});
   }
   return current;
@@ -117,6 +117,49 @@ async function code(panel) {
 async function enter(p,value) {
   await p.getByLabel("安全码", {exact:true}).fill(value);
   await button(p,"进入访客空间").click();
+}
+async function checkSlowJoin(tab, value) {
+  // One real POST through the existing origin guard. Only the test relay sees the marker.
+  const path = publicOrigin + "/visit/join";
+  const attempts = [];
+  let started;
+  const count = req => {
+    if (req.url() !== path) return;
+    started ??= performance.now();
+    attempts.push(req.method());
+  };
+  const hold = route => route.fallback({headers:{...route.request().headers(),"x-qa-join":"hold"}});
+  await tab.route(path,hold,{times:1});
+  tab.on("request",count);
+  try {
+    const pending = tab.getByRole("status").filter({hasText:/正在核对安全码.*无需重复提交/});
+    async function inspect() {
+      await Promise.all([tab.waitForRequest(path),enter(tab,value)]);
+      await pending.waitFor({timeout:4000});
+      assert.deepEqual(attempts,["POST"]);
+      // The old nine-second deadline has passed, but the relay still holds the 200 response.
+      await tab.waitForTimeout(Math.max(0, 9500 - (performance.now() - started)));
+      assert(await pending.isVisible());
+      assert(await button(tab,"正在进入…").isDisabled());
+      assert(await button(tab,"显示安全码").isDisabled());
+      assert(await tab.getByLabel("安全码",{exact:true}).evaluate(el =>
+        el.type === "password" && el.readOnly && !el.value));
+      assert.equal(await tab.locator("textarea,.guest-shell,[role=alert]").count(),0);
+      assert.equal(await button(tab,"重新检查连接").count(),0);
+    }
+    const [reply] = await Promise.all([
+      tab.waitForResponse(path,{timeout:20000}).then(r => ({status:r.status(), elapsed:performance.now()-started})),
+      inspect(),
+    ]);
+    assert.equal(reply.status,200);
+    assert(reply.elapsed >= 10500, "Expected a delayed join receipt");
+    await tab.getByText("先添加一份资料").waitFor();
+    assert.deepEqual(attempts,["POST"]);
+    console.log("PASS one real join, invitation cleared while waiting, successful entry after", Math.round(reply.elapsed), "ms");
+  } finally {
+    tab.off("request",count);
+    await tab.unroute(path,hold);
+  }
 }
 async function checkQuestionKeys(tab, input) {
   const ask = publicOrigin + "/visit/ask";
@@ -580,6 +623,20 @@ async function checkTransport(host, panel) {
   const path = localOrigin + "/api/auth/local/remote/*";
   const setup = button(panel,"设置远程访问");
   const start = button(panel,"开启远程访问");
+  const consent = panel.getByRole("checkbox");
+  const radio = name => panel.getByRole("radio",{name,exact:true});
+  const tunnl = radio("tunnl.gg 临时地址");
+  const localhost = radio("localhost.run 临时地址");
+  const useTunnl = button(panel,"改用 tunnl.gg");
+  const useLocalhost = button(panel,"改用 localhost.run");
+  async function defaults() {
+    assert.equal(await panel.getByRole("radio").count(),4);
+    assert(await radio("Cloudflare 临时地址").isChecked());
+    assert(await radio("自管隧道").isVisible() && await tunnl.isVisible() && await localhost.isVisible());
+    assert.equal(await panel.getByLabel("访问时长").inputValue(),"15");
+    assert.equal(await panel.getByLabel("访客模型").inputValue(),"local");
+    assert(!await consent.isChecked() && await start.isDisabled());
+  }
   const received = [];
   const status = {state:"off", connector:"ready", openssh:"ready", guests:0};
   const checks = [];
@@ -587,10 +644,12 @@ async function checkTransport(host, panel) {
     const request = route.request();
     const action = new URL(request.url()).pathname.split("/").at(-1);
     if (action === "start") {
-      received.push(request.postDataJSON());
+      const payload = request.postDataJSON();
+      received.push(payload);
       status.state = "error";
-      status.message = request.postDataJSON().mode === "quick"
-        ? "Cloudflare 暂时限制申请临时地址（429）。" : "连接 localhost.run 超时。";
+      status.issue = payload.mode === "quick" ? "quick_rate_limit" : undefined;
+      status.message = payload.mode === "quick" ? "Cloudflare 暂时限制申请临时地址（429）。"
+        : payload.mode === "tunnl_gg" ? "连接 tunnl.gg 超时。" : "连接 localhost.run 超时。";
     } else if (action === "status") {
       if (request.postDataJSON().refresh) checks.push(status.openssh);
     } else {
@@ -602,13 +661,13 @@ async function checkTransport(host, panel) {
   await host.route(path,control);
   try {
     await setup.click();
+    await defaults();
     const details = panel.locator(".remote-transport");
     const toggle = details.locator("summary");
     await toggle.waitFor();
     assert(!await details.evaluate(el => el.open));
     await toggle.click();
     const transport = panel.getByRole("combobox",{name:"连接方式"});
-    const consent = panel.getByRole("checkbox");
     assert.equal(await transport.inputValue(),"auto");
     await consent.check();
     await transport.selectOption("http2");
@@ -627,40 +686,65 @@ async function checkTransport(host, panel) {
     const first = {confirmed:true, mode:"quick", transport:"http2", minutes:15, model_id:"local"};
     assert.deepEqual(received,[first]);
     await button(panel,"收起设置").click();
-    const switchProvider = button(panel,"改用 localhost.run");
-    await switchProvider.waitFor();
+    await useLocalhost.waitFor();
+    await useTunnl.waitFor();
     await layout(host,320,".remote-access");
-    await host.setViewportSize({width:1366,height:930});
-    await shot(host,"remote-limit",panel);
-    await switchProvider.click();
-    const ssh = panel.getByRole("radio", {name:"localhost.run 临时地址", exact:true});
-    assert(await ssh.isChecked());
-    assert(!await consent.isChecked() && await start.isDisabled());
-    assert.equal(await details.count(),0);
-    assert.match(await panel.innerText(), /会话 Cookie.*日志/);
-    assert.deepEqual(received,[first]);
     await layout(host,1366,".remote-access");
-    await shot(host,"remote-localhost-run",panel);
-    await layout(host,320,".remote-access");
+    await shot(host,"remote-limit",panel);
+    await useLocalhost.click();
+    assert(await localhost.isChecked());
+    assert(!await consent.isChecked() && await start.isDisabled());
     await consent.check();
-    status.openssh = "missing";
-    await button(panel,"刷新状态").click();
-    await panel.getByText(/可选功能/).waitFor();
-    assert(!await consent.isChecked() && await start.isDisabled());
-    status.openssh = "ready";
-    await button(panel,"刷新状态").click();
-    await panel.getByText(/可选功能/).waitFor({state:"hidden"});
-    assert.deepEqual(checks,["missing","ready"]);
-    assert(!await consent.isChecked() && await start.isDisabled());
-    assert.deepEqual(received,[first]);
-    await consent.check();
-    await start.click();
-    await panel.getByRole("alert").filter({hasText:"localhost.run 超时"}).waitFor();
-    assert.equal(await switchProvider.count(),0);
-    await setup.click();
-    assert(await panel.getByRole("radio", {name:"Cloudflare 临时地址"}).isChecked());
-    assert(!await consent.isChecked() && await start.isDisabled());
-    assert.deepEqual(received,[first,{confirmed:true,mode:"localhost_run",minutes:15,model_id:"local"}]);
+    await button(panel,"收起设置").click();
+    await useTunnl.click();
+    assert(await tunnl.isChecked());
+    const expected = [first];
+    for (const {mode, selected, other, name, screenshot} of [
+      {mode:"tunnl_gg",selected:tunnl,other:localhost,name:"tunnl.gg",screenshot:"remote-tunnl-gg"},
+      {mode:"localhost_run",selected:localhost,other:tunnl,name:"localhost.run",screenshot:"remote-localhost-run"},
+    ]) {
+      if (mode === "localhost_run") await selected.check();
+      assert(!await consent.isChecked() && await start.isDisabled());
+      assert.equal(await details.count(),0);
+      assert.equal(await panel.getByLabel("公开网址").count(),0);
+      assert.equal(await panel.getByLabel("本机转发端口").count(),0);
+      const text = await panel.innerText();
+      assert.match(text,/Windows.*OpenSSH/);
+      if (mode === "tunnl_gg") {
+        assert.match(text,/tunnl\.gg.*Cloudflare/);
+        assert.match(text,/安全码.*会话 Cookie.*提交内容/);
+        assert.match(text,/警告页/);
+      } else assert.match(text,/会话 Cookie.*日志/);
+      await layout(host,1366,".remote-access");
+      await shot(host,screenshot,panel);
+      await layout(host,320,".remote-access");
+      await consent.check();
+      await other.check();
+      assert(!await consent.isChecked() && await start.isDisabled());
+      await consent.check();
+      await selected.check();
+      assert(!await consent.isChecked() && await start.isDisabled());
+      await consent.check();
+      status.openssh = "missing";
+      await button(panel,"刷新状态").click();
+      await panel.getByText(/可选功能/).waitFor();
+      assert(await consent.isDisabled() && !await consent.isChecked() && await start.isDisabled());
+      status.openssh = "ready";
+      await button(panel,"刷新状态").click();
+      await panel.getByText(/可选功能/).waitFor({state:"hidden"});
+      assert(!await consent.isChecked() && await start.isDisabled());
+      assert.deepEqual(received,expected);
+      await consent.check();
+      await start.click();
+      await panel.getByRole("alert").filter({hasText:name+" 超时"}).waitFor();
+      assert.equal(await useLocalhost.count(),0);
+      assert.equal(await useTunnl.count(),0);
+      expected.push({confirmed:true,mode,minutes:15,model_id:"local"});
+      assert.deepEqual(received,expected);
+      await setup.click();
+      await defaults();
+    }
+    assert.deepEqual(checks,["missing","ready","missing","ready"]);
     await button(panel,"收起设置").click();
   } finally {
     await host.unroute(path,control);
@@ -675,7 +759,7 @@ async function checkTransport(host, panel) {
   assert.equal((await verified.json()).state,"off");
   await panel.getByText("已关闭", {exact:true}).waitFor();
   console.log("PASS mock connector, TCP consent reset, one explicit request, no retry or saved choice after 429");
-  console.log("PASS mock localhost.run opt-in, missing feature, consent revoked and Cloudflare default restored");
+  console.log("PASS mock tunnl.gg and localhost.run opt-in, missing feature, consent revoked and Cloudflare default restored");
 }
 async function choose(panel, model) {
   const start = button(panel,"设置远程访问");
@@ -744,10 +828,11 @@ try {
   await shot(one,"remote-gate-mobile");
   await layout(one,1366,".guest-gate");
   await shot(one,"remote-gate");
-  await enter(one,first);
+  if (process.env.AGENTDEMO_QA_DELAY_JOIN === "1") await checkSlowJoin(one,first);
+  else await enter(one,first);
   await one.getByText("先添加一份资料").waitFor();
   const cookies = await one.context().cookies(publicOrigin);
-  assert(cookies.some(c=>c.name.startsWith("__Host-")&&c.httpOnly&&c.secure&&c.sameSite==="Strict"));
+  assert(cookies.some(c=>c.name==="__Host-AgentDemoVisitor"&&c.httpOnly&&c.secure&&c.sameSite==="Strict"));
   const another = await page(false,"dark",true);
   await enter(another,first);
   await another.getByRole("alert").filter({hasText:"安全码无效"}).waitFor();

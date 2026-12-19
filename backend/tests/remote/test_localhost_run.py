@@ -15,17 +15,34 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.remote import localhost_run as ssh
+from app.remote import localhost_run as ssh, openssh, tunnl_gg as gg
 from app.remote.tunnel import TunnelError, windows
 
 HOST = "aabbccddeeff0011.app.lhr.life"
 URL = "https://" + HOST
+GG_LABEL = "blue-whale-0123abcd"
+GG_URL = f"https://{GG_LABEL}.tunnl.gg"
 PORT = 47993
 
 
 def event(address=HOST):
     data = {"type": "run.localhost.tunnel.registered", "data": {"address": address}}
     return json.dumps(data).encode() + b"\r\n"
+
+
+def gg_event(label=GG_LABEL):
+    data = {
+        "event": "tunnel",
+        "stable": False,
+        "subdomain": label,
+        "url": f"https://{label}.tunnl.gg",
+    }
+    return json.dumps(data).encode() + b"\r\n"
+
+
+@pytest.fixture(params=[ssh.LocalhostRunTunnel, gg.TunnlGG])
+def connector(request):
+    return request.param
 
 
 @pytest.mark.parametrize(
@@ -94,29 +111,31 @@ def system(tmp_path, monkeypatch):
     program = folder / "OpenSSH" / "ssh.exe"
     program.parent.mkdir(parents=True)
     program.write_bytes(b"test")
-    monkeypatch.setattr(ssh, "_supported", lambda: True)
-    monkeypatch.setattr(ssh, "_system_directory", lambda: folder)
-    monkeypatch.setattr(ssh, "_protected", lambda path: path == program)
+    monkeypatch.setattr(openssh, "_supported", lambda: True)
+    monkeypatch.setattr(openssh, "_system_directory", lambda: folder)
+    monkeypatch.setattr(openssh, "_protected", lambda path: path == program)
     monkeypatch.setattr(windows, "lock_program", lambda path: nullcontext())
     return program
 
 
-async def test_system_ssh_only_and_verified_again_before_launch(system, tmp_path, monkeypatch):
+async def test_system_ssh_only_and_verified_again_before_launch(
+    system, tmp_path, monkeypatch, connector
+):
     monkeypatch.setenv("PATH", str(tmp_path))
     (tmp_path / "ssh.exe").write_bytes(b"private")
     assert await ssh.openssh_status() == "ready"
-    monkeypatch.setattr(ssh, "_protected", lambda path: False)
+    monkeypatch.setattr(openssh, "_protected", lambda path: False)
     assert await ssh.openssh_status() == "unverified"
     with pytest.raises(TunnelError, match="^ssh_unverified$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(PORT)
+        await connector(tmp_path).start(PORT)
     system.unlink()
     assert await ssh.openssh_status() == "missing"
-    monkeypatch.setattr(ssh, "_supported", lambda: False)
+    monkeypatch.setattr(openssh, "_supported", lambda: False)
     assert await ssh.openssh_status() == "unsupported"
 
 
 @pytest.mark.parametrize("entry", ["OpenSSH", "ssh.exe", ".local", "known_hosts"])
-async def test_reparse_points_never_launch(tmp_path, child, monkeypatch, entry):
+async def test_reparse_points_never_launch(tmp_path, child, monkeypatch, entry, connector):
     lstat = Path.lstat
 
     def redirect(path):
@@ -130,11 +149,13 @@ async def test_reparse_points_never_launch(tmp_path, child, monkeypatch, entry):
     monkeypatch.setattr(Path, "lstat", redirect)
     reason = "ssh_unverified" if entry in {"OpenSSH", "ssh.exe"} else "storage"
     with pytest.raises(TunnelError, match=f"^{reason}$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(PORT)
+        await connector(tmp_path).start(PORT)
     assert not child.launched.is_set()
 
 
-async def test_known_hosts_checked_after_lock_before_launch(tmp_path, child, monkeypatch):
+async def test_known_hosts_checked_after_lock_before_launch(
+    tmp_path, child, monkeypatch, connector
+):
     def tamper_before_lock(path):
         if path.name == "known_hosts":
             path.write_bytes(b"untrusted host key")
@@ -142,11 +163,11 @@ async def test_known_hosts_checked_after_lock_before_launch(tmp_path, child, mon
 
     monkeypatch.setattr(windows, "lock_program", tamper_before_lock)
     with pytest.raises(TunnelError, match="^ssh_unverified$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(PORT)
+        await connector(tmp_path).start(PORT)
     assert not child.launched.is_set()
 
 
-async def test_incomplete_key_write_is_cleaned_up(tmp_path, child, monkeypatch):
+async def test_incomplete_key_write_is_cleaned_up(tmp_path, child, monkeypatch, connector):
     original = Path.open
 
     @contextmanager
@@ -166,7 +187,7 @@ async def test_incomplete_key_write_is_cleaned_up(tmp_path, child, monkeypatch):
 
     monkeypatch.setattr(Path, "open", open_file)
     with pytest.raises(TunnelError, match="^storage$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(PORT)
+        await connector(tmp_path).start(PORT)
     assert not child.launched.is_set()
     assert not list((tmp_path / ".local" / "desktop" / "connectors").iterdir())
 
@@ -189,8 +210,10 @@ class Child:
 
 
 @pytest.fixture
-def child(system, monkeypatch):
+def child(system, monkeypatch, connector):
     child = Child()
+    if connector is gg.TunnlGG:
+        child.payload = gg_event()
 
     def probe(pid, port):
         assert (pid, port) == (os.getpid(), PORT)
@@ -207,28 +230,28 @@ def child(system, monkeypatch):
             stdout(BytesIO(child.payload))
         return child
 
-    monkeypatch.setattr(ssh, "_local_request", probe)
+    monkeypatch.setattr(openssh, "_local_request", probe)
     monkeypatch.setattr(windows, "launch", launch)
-    monkeypatch.setattr(ssh, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(openssh, "_POLL_SECONDS", 0.01)
     return child
 
 
 @pytest.mark.parametrize("port", [True, -1, 0, 22, 5173, 5432, 8000, 65536, 1422.0, "1234 -L"])
-async def test_reject_invalid_forward(tmp_path, child, port):
+async def test_reject_invalid_forward(tmp_path, child, port, connector):
     with pytest.raises(TunnelError, match="^invalid_port$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(port)
+        await connector(tmp_path).start(port)
     assert not child.launched.is_set()
 
 
-async def test_unowned_port_is_rejected_before_launch(tmp_path, child, monkeypatch):
-    monkeypatch.setattr(ssh, "_local_request", lambda *a: None)
+async def test_unowned_port_is_rejected_before_launch(tmp_path, child, monkeypatch, connector):
+    monkeypatch.setattr(openssh, "_local_request", lambda *a: None)
     with pytest.raises(TunnelError, match="^invalid_port$"):
-        await ssh.LocalhostRunTunnel(tmp_path).start(PORT)
+        await connector(tmp_path).start(PORT)
     assert not child.launched.is_set()
 
 
-async def test_cancel_during_port_check_never_launches(tmp_path, child, monkeypatch):
-    tunnel = ssh.LocalhostRunTunnel(tmp_path)
+async def test_cancel_during_port_check_never_launches(tmp_path, child, monkeypatch, connector):
+    tunnel = connector(tmp_path)
     loop = asyncio.get_running_loop()
     checking = asyncio.Event()
     release = Event()
@@ -238,7 +261,7 @@ async def test_cancel_during_port_check_never_launches(tmp_path, child, monkeypa
         assert release.wait(3)
         return b""
 
-    monkeypatch.setattr(ssh, "_local_request", probe)
+    monkeypatch.setattr(openssh, "_local_request", probe)
     task = asyncio.create_task(tunnel.start(PORT))
     try:
         await asyncio.wait_for(checking.wait(), 2)
@@ -251,24 +274,35 @@ async def test_cancel_during_port_check_never_launches(tmp_path, child, monkeypa
     assert not child.launched.is_set() and not tunnel.running
 
 
-async def test_fixed_arguments_pinned_host_key_and_stop(tmp_path, child, caplog):
-    tunnel = ssh.LocalhostRunTunnel(tmp_path)
-    assert await tunnel.start(PORT) == URL and tunnel.running
+async def test_fixed_arguments_pinned_host_key_and_stop(tmp_path, child, caplog, connector):
+    tunnel = connector(tmp_path)
+    if connector is gg.TunnlGG:
+        origin = GG_URL
+        prefix = ["-F", "none", "-n", "-T"]
+        destination = ["guest@proxy.tunnl.gg", "output=json"]
+        fingerprint = b"5uQ6VobmUpY4wyMmm5jnAwFtt3aX06WYDDM4ER+2WUw"
+        timeout = 27
+        assert tunnel._start_seconds == 45
+    else:
+        origin = URL
+        prefix = ["-F", "none", "-T"]
+        destination = [
+            "nokey@localhost.run",
+            "--",
+            "--output",
+            "json",
+            "--inject-http-proxy-headers",
+        ]
+        fingerprint = b"pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM"
+        timeout = 14
+        assert tunnel._start_seconds == 35
+    assert await tunnel.start(PORT) == origin and tunnel.running and tunnel.url == origin
     args = child.args
-    assert args[:3] == ["-F", "none", "-T"]
-    assert args[-9:] == [
-        "-p",
-        "22",
-        "-R",
-        f"80:127.0.0.1:{PORT}",
-        "nokey@localhost.run",
-        "--",
-        "--output",
-        "json",
-        "--inject-http-proxy-headers",
-    ]
-    assert all(key == "-o" for key in args[3:-9:2])
-    assert {
+    suffix = ["-p", "22", "-R", f"80:127.0.0.1:{PORT}", *destination]
+    assert args[: len(prefix)] == prefix and args[-len(suffix) :] == suffix
+    options = args[len(prefix) : -len(suffix)]
+    assert options[::2] == ["-o"] * len(options[1::2])
+    expected = {
         "UserKnownHostsFile=known_hosts",
         "GlobalKnownHostsFile=none",
         "IdentityFile=none",
@@ -290,23 +324,31 @@ async def test_fixed_arguments_pinned_host_key_and_stop(tmp_path, child, caplog)
         "ControlMaster=no",
         "PermitLocalCommand=no",
         "ExitOnForwardFailure=yes",
-    } <= set(args[4:-9:2])
+        "CheckHostIP=no",
+        "ClearAllForwardings=no",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=2",
+        f"ConnectTimeout={timeout}",
+    }
+    assert sorted(options[1::2]) == sorted(expected)
     host, kind, key = child.key.split()
-    assert (host, kind) == (b"localhost.run", b"ssh-ed25519")
+    assert (host, kind) == (destination[0].split("@")[1].encode(), b"ssh-ed25519")
     digest = hashlib.sha256(base64.b64decode(key, validate=True)).digest()
-    assert base64.b64encode(digest).rstrip(b"=") == b"pG6qrBxubYfWa1Zadu/V0NUgjEDiBds/7e2xzte/QNM"
+    assert base64.b64encode(digest).rstrip(b"=") == fingerprint
     assert child.known.parent.is_relative_to(tmp_path / ".local" / "desktop")
     await asyncio.gather(tunnel.stop(), tunnel.stop())
     assert not tunnel.running and tunnel.url is None and child.closed == 1
-    assert not child.known.parent.exists() and HOST not in caplog.text
+    assert not child.known.parent.exists() and origin.removeprefix("https://") not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["exit", "rotate", "invalid"])
-async def test_revoke_immediately_and_no_reconnect(tmp_path, child, mode):
-    tunnel = ssh.LocalhostRunTunnel(tmp_path)
-    assert await tunnel.start(PORT) == URL
+async def test_revoke_immediately_and_no_reconnect(tmp_path, child, mode, connector):
+    tunnel = connector(tmp_path)
+    assert await tunnel.start(PORT) == (GG_URL if connector is gg.TunnlGG else URL)
     if mode == "exit":
         child.alive_now = False
+    elif connector is gg.TunnlGG:
+        child.stdout(BytesIO(gg_event("green-tiger-abcdef01" if mode == "rotate" else GG_LABEL)))
     else:
         child.stdout(BytesIO(event("abcdabcdabcd.app.lhr.life" if mode == "rotate" else "")))
     assert not tunnel.running and tunnel.url is None
@@ -315,12 +357,12 @@ async def test_revoke_immediately_and_no_reconnect(tmp_path, child, mode):
 
 
 @pytest.mark.parametrize("mode", ["cancel", "stop", "timeout", "exit", "address"])
-async def test_failed_start_reaps_child(tmp_path, child, monkeypatch, mode):
-    tunnel = ssh.LocalhostRunTunnel(tmp_path)
+async def test_failed_start_reaps_child(tmp_path, child, monkeypatch, mode, connector):
+    tunnel = connector(tmp_path)
     child.payload = event("private.invalid") if mode == "address" else b""
     child.alive_now = mode != "exit"
     if mode == "timeout":
-        monkeypatch.setattr(ssh, "_START_SECONDS", 0.3)
+        monkeypatch.setattr(tunnel, "_start_seconds", 0.3)
     task = asyncio.create_task(tunnel.start(PORT))
     await asyncio.wait_for(child.launched.wait(), 3)
     if mode == "cancel":
@@ -337,16 +379,17 @@ async def test_failed_start_reaps_child(tmp_path, child, monkeypatch, mode):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Private Win32 job, read lock and TCP owner")
-async def test_native_owned_helper_reads_only_stdout_and_reaps_on_rotation(
-    tmp_path, monkeypatch, capfd, caplog
+@pytest.mark.parametrize("end", ["rotation", "eof"])
+async def test_native_owned_helper_reads_only_stdout_and_reaps_on_channel_loss(
+    tmp_path, monkeypatch, capfd, caplog, connector, end
 ):
     home = tmp_path / "visitor test"
     home.mkdir()
     monkeypatch.setenv("SSH_AUTH_SOCK", "private.invalid")
     monkeypatch.setenv("PROGRAMDATA", "private.invalid")
     python = Path(sys._base_executable)
-    monkeypatch.setattr(ssh, "_client", lambda: nullcontext(python))
-    monkeypatch.setattr(ssh, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(openssh, "_client", lambda: nullcontext(python))
+    monkeypatch.setattr(openssh, "_POLL_SECONDS", 0.01)
     received = asyncio.get_running_loop().create_future()
 
     async def accept(reader, writer):
@@ -355,20 +398,30 @@ async def test_native_owned_helper_reads_only_stdout_and_reaps_on_rotation(
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
     port = server.sockets[0].getsockname()[1]
+    if connector is gg.TunnlGG:
+        first, rotated, origin = gg_event(), gg_event("green-tiger-abcdef01"), GG_URL
+        prefix, traffic = b"", b'{"event":"request","path":"private.invalid"}\n'
+    else:
+        first, rotated, origin = event(), event("deadbeef12345678.app.lhr.life"), URL
+        prefix, traffic = b"banner\n", b""
     script = f"""
 import os, time
 from pathlib import Path
 assert not os.getenv("SSH_AUTH_SOCK") and os.read(0, 1) == b""
 assert all(Path(os.environ[key]) == Path.cwd() for key in ("HOME", "USERPROFILE", "PROGRAMDATA"))
-assert Path("known_hosts").read_bytes() == {ssh._HOST_KEY!r}
+assert Path("known_hosts").read_bytes() == {connector._host_key!r}
 os.write(2, {event("private.invalid")!r} + b"private.invalid" * 100000)
-os.write(1, b"banner\\n" * 10000)
-for c in {event()!r}:
+os.write(1, {prefix!r} * 10000)
+for c in {first!r}:
     os.write(1, bytes([c]))
+os.write(1, {traffic!r} * 10000)
 while not Path("signal").exists():
     time.sleep(0.01)
 Path("signal").unlink()
-os.write(1, {event("deadbeef12345678.app.lhr.life")!r})
+if {end!r} == "rotation":
+    os.write(1, {rotated!r})
+else:
+    os.close(1)
 time.sleep(30)
 """
     launch = windows.launch
@@ -381,10 +434,10 @@ time.sleep(30)
         return job
 
     monkeypatch.setattr(windows, "launch", fake)
-    tunnel = ssh.LocalhostRunTunnel(home)
+    tunnel = connector(home)
     async with server:
         try:
-            assert await asyncio.wait_for(tunnel.start(port), 5) == URL
+            assert await asyncio.wait_for(tunnel.start(port), 5) == origin
             assert await asyncio.wait_for(received, 2) == b""
             ((job, folder),) = jobs
             assert job.alive()

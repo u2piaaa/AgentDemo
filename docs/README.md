@@ -10,7 +10,7 @@
 | 不配置模型，导入[两份示例日志](../examples/README.md)并核对原文 | [按完整编号查原文](desktop/guide.md#逐个核对工单) |
 | 新建空间，查看图谱中的人物和项目，修正错误记忆 | [操作示例](desktop/guide.md#用图谱找回项目决定) · [管理长期记忆](desktop/guide.md#管理长期记忆) |
 | 选择本机模型或自有 API，了解哪些数据会离开电脑 | [模型与服务配置](desktop/model-services.md) · [第三方调用核查](desktop/api-review.md) |
-| 从其他网络邀请访客，核对临时资料范围 | [远程访问](desktop/remote-access.md) · [实测与限制](desktop/remote-verification.md) |
+| 从其他网络邀请访客，选择临时地址和核对资料范围 | [远程访问](desktop/remote-access.md) · [备用线路](desktop/remote-access.md#用-windows-自带的-openssh-开启备用地址) · [实测与限制](desktop/remote-verification.md) |
 | 迁移、更新或恢复安装 | [个人数据备份](desktop/guide.md#更新备份与卸载) · [Windows 维护](desktop/architecture.md) |
 
 ## 开发与验证

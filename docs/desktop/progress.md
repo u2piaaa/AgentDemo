@@ -1,5 +1,16 @@
 # Windows 客户端与网页共用工作区 · 实施记录
 
+## 2026-12-19 · 2.1.6 备用入口和首次兑换
+
+从 [9864c83](https://github.com/u2piaaa/AgentDemo/commit/9864c83404bf3d1e20701541ce3db034e5e94f8f) 开始。[test 第 100 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50360443128)和 [run 第 101 次检查](https://github.com/u2piaaa/AgentDemo/actions/runs/50361555923)通过。原有 localhost.run 可以完成公网操作。Cloudflare Quick Tunnel 地址申请持续返回 HTTP 429。用户希望试其他方法，保留默认线路和本地优先体验，验证只用新建的隔离目录和虚构内容。
+
+1. **比较可用入口**　按能否验证服务端、是否转发原网页、对访客显示的内容和安装成本比较。Pinggy 的首次提示和网页能打开，但本次兑换没完成，且[临时地址可能包含来源 IP](https://pinggy.io/blog/fixed_deceptive_website_warning/)，未加入产品。只读检查 [hostc 的重写规则](https://github.com/akazwz/hostc/blob/main/packages/client/src/rewrite.ts)，直接套用和当前的来源检查不匹配。保留检查，未部署该服务。
+2. **保留首次安全提示**　用 [tunnl.gg 文档](https://tunnl.gg/docs)核对服务公钥、地址事件和首次警告。浏览器通过正常提示页后发现访问入口比本机多了一段统计脚本，暂停兑换。参考 [Cloudflare 的说明](https://developers.cloudflare.com/web-analytics/faq/)，在访客响应上追加 `no-transform` 并保留禁止缓存和脚本限制。复测核对整个入口及脚本摘要后才发送新码。该提示由服务方管理。
+3. **单独复现慢请求**　主机可能已兑换而访客仍在等待。用本机 HTTPS 转发延迟成功响应 10.75 秒，2.1.5 在约 9 秒取消。延长首次兑换等待，清空已提交的输入，超时提供会话核对。新版在约 10.76 秒进入，只有一次兑换。保留原有锁定和权限检查时间。
+4. **并行实施与交叉核对**　各自检查系统 OpenSSH、设置页、浏览器与安装版脚本。合并后复核两条线路的授权重置、异常退出、数据提示和不自动切换。受控浏览器测试模拟 429 和组件缺失，真实公网测试单独进行。
+5. **修正测试环境差异**　在 Windows 上首次全工作区验收抽到浏览器禁止的 10080 端口，Chrome 在发请求前拒绝打开。本机验收改用能被浏览器访问的已绑定端口。自管入口也提前检查外部地址。补充固定坏端口再选可用端口的回归测试，复测工作区、两次访客和慢网均通过。
+6. **构建复核**　校验新的两个依赖锁文件和独立构建的运行环境。安装包中的两个 PEM 是相同的 certifi 公共根证书集合。另两处命中为同一依赖的格式标记。逐一核对内容和来源后继续安装验收。见[操作指南](remote-access.md)、[公网结果](remote-verification.md#真实公网验证)与[安装记录](verification.md)。
+
 ## 2026-12-19 · 2.1.5 访客首次访问
 
 基线 [39070f4](https://github.com/u2piaaa/AgentDemo/commit/39070f4d958657f9de82884bbe7e8bb29746057a) 已通过 [test 第 98 次](https://github.com/u2piaaa/AgentDemo/actions/runs/50354302679)和 [run 第 99 次](https://github.com/u2piaaa/AgentDemo/actions/runs/50355260250)的 Quality。上次公网实测的等待页在约 4.3 秒出现，脚本加载却用了约 55.7 秒。访客拿到链接后仍要等很久才能输入安全码。

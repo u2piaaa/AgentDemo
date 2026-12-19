@@ -276,14 +276,15 @@ async def smoke(root: Path, browser_env: dict[str, str], encoder: Path | None = 
         if not await local_encoder.one("本机检索验收"):
             raise RuntimeError("Could not verify and run the requested local encoder")
         browser_env["AGENTDEMO_QA_ENCODER"] = "1"
+    from app.core.loopback import browser_listener
     from app.db.database import engine
-    from app.local_server import create_local_app, listeners
+    from app.local_server import create_local_app
 
     config = Config()
     config.set_main_option("script_location", str(BACKEND / "migrations"))
     await asyncio.to_thread(command.upgrade, config, "head")
     server = uvicorn.Server(browser_config(create_local_app()))
-    with check_background_errors(), listeners(0) as sockets:
+    with check_background_errors(), browser_listener() as sockets:
         origin = f"http://127.0.0.1:{sockets[0].getsockname()[1]}/"
         task = asyncio.create_task(server.serve(sockets=sockets))
         try:

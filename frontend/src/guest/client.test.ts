@@ -96,12 +96,15 @@ it("requests compact snapshots only for authenticated text and state with a comp
       ["state", viewer, 1_000_000_000_000, false, 9000],
       ["state", viewer, Infinity, false, 9000], ["state", viewer, 0, true, 9000],
       ["text", undefined, 3, false, 36000], ["text", viewer, 3, true, 36000],
-      ["ask", viewer, 3, false, 9000], ["join", undefined, 3, false, 9000],
+      ["ask", viewer, 3, false, 9000], ["join", undefined, 3, false, 36000],
+      ["join", viewer, 3, false, 9000], ["leave", viewer, 3, false, 9000],
       ["clear", viewer, 3, false, 9000], ["stop", viewer, 3, false, 9000],
     ] as const) {
-      request.mockResolvedValueOnce(Response.json({...version, text: "规范化后的资料"}));
+      request.mockResolvedValueOnce(action === "leave" ? new Response(null, {status: 204}) :
+        Response.json({...version, text: "规范化后的资料"}));
       const data = await visit(action, action === "text" ? {text: "原稿"} : {}, identity, revision);
-      expect(data.text).toBe("规范化后的资料");
+      if (action === "leave") expect(data).toBeUndefined();
+      else expect(data.text).toBe("规范化后的资料");
       expect(lastHeaders().get("X-AgentDemo-Compact")).toBe(compact ? "1" : null);
       const command = identity && ["ask", "text", "clear"].includes(action);
       expect(lastHeaders().get("X-AgentDemo-Revision")).toBe(command ? "3" : compact && action === "state" ? "0" : null);
@@ -348,12 +351,27 @@ it("rejects a late success after sleep even when the browser paused its active-t
   vi.spyOn(Date, "now").mockImplementation(() => now);
   request.mockImplementationOnce(async () => {now += 9000; return Response.json(session);});
   await expect(checkSession(undefined, new AbortController().signal)).rejects.toMatchObject({name: "TimeoutError"});
-  request.mockImplementationOnce(async () => {now += 9000; return Response.json(session);});
+  request.mockImplementationOnce(async () => {now += 36000; return Response.json(version);});
   await expect(visit("join", {code: "demo"})).rejects.toMatchObject({name: "TimeoutError"});
   request.mockImplementationOnce(async () => {now += 36000; return Response.json(session);});
   await expect(visit("text", {text: "example"}, viewer)).rejects.toMatchObject({name: "TimeoutError"});
   request.mockImplementationOnce(async () => {now += 180000; return new Response(null, {status: 204});});
   await expect(visit("state", {}, viewer, 3, null, transfer())).rejects.toMatchObject({name: "TimeoutError"});
+});
+
+it.each([35999, 36000])("checks the initial join deadline after the entire reply at %i ms", async elapsed => {
+  const started = Date.now();
+  const time = vi.spyOn(Date, "now").mockReturnValue(started);
+  const reply = Response.json(version);
+  vi.spyOn(reply, "json").mockImplementation(async () => {
+    time.mockReturnValue(started + elapsed);
+    return version;
+  });
+  request.mockResolvedValueOnce(reply);
+  const pending = visit("join", {code: "one-time"});
+  if (elapsed < 36000) await expect(pending).resolves.toEqual(version);
+  else await expect(pending).rejects.toMatchObject({name: "TimeoutError"});
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it.each([8999, 9000])("checks the session deadline when reading the body at %i ms", async elapsed => {

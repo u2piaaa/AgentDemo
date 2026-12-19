@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+from app.core.loopback import BROWSER_BLOCKED_PORTS
+
 if TYPE_CHECKING:
     from app.services.workspace_turn import ModelTarget
 
@@ -40,6 +42,8 @@ def public_origin(value: str) -> str:
         port = parsed.port
     except ValueError:
         raise error from None
+    if port in BROWSER_BLOCKED_PORTS:
+        raise ValueError("浏览器禁止访问此公开端口，请改用标准 HTTPS 地址或其他允许的端口。")
     host = parsed.hostname or ""
     labels = host.split(".")
     if (

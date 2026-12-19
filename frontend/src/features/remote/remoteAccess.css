@@ -1,6 +1,6 @@
 /* The invitation is separate from the local workspace address. */
 .remote-access { scroll-margin-top: 12px; }
-.remote-header, .remote-until, .remote-actions, .remote-invite, .remote-modes {
+.remote-header, .remote-until, .remote-actions, .remote-invite {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
 }
 .settings-stack .remote-header h3 { margin: 0; }
@@ -16,7 +16,9 @@
   border: 0; padding: 12px 0 0; min-width: 0; margin: 0;
   display: grid; grid-template-columns: minmax(0, 1fr);
 }
-.remote-modes { gap: 4px 18px; }
+.remote-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 18px; }
+.remote-modes label { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.remote-modes svg { flex: none; }
 .remote-transport summary {
   width: fit-content; min-height: 44px; padding: 10px 0; font-size: 14px;
   line-height: 1.6; color: var(--primary);
@@ -66,11 +68,12 @@
   .remote-actions, .remote-invite { gap: 8px; }
   .remote-connector summary { min-height: 44px; line-height: 44px; }
 }
+@media (max-width: 600px) {
+  .remote-modes { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .remote-modes label { width: 100%; }
+}
 @media (max-width: 480px) {
   .remote-header { gap: 4px 10px; }
-  .remote-modes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .remote-modes label { width: 100%; overflow-wrap: anywhere; }
-  .remote-modes svg { flex: none; }
   .remote-until span { overflow-wrap: anywhere; }
   .remote-target, .remote-connector, .remote-item { padding: 12px; }
   .remote-setup > .primary-action { justify-self: stretch; }

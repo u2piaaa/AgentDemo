@@ -19,6 +19,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("rejects browser-blocked HTTPS ports without applying browser limits to the upstream", () => {
+  for (const port of [22, 6000, 6667, 10080]) {
+    expect(publicOrigin("https://guest.example.test:" + port + "/")).toBeNull();
+  }
+  expect(validPort("10080")).toBe(true);
+  expect(publicOrigin("https://guest.example.test:10081/")).toBe("https://guest.example.test:10081");
+});
+
 it("uses only same-origin authenticated local POSTs and keeps parameters out of URLs", async () => {
   const commands: RemoteCommand[] = [
     {action: "status"},
@@ -28,6 +36,7 @@ it("uses only same-origin authenticated local POSTs and keeps parameters out of 
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local"},
     {action: "start", confirmed: true, mode: "quick", minutes: 15, model_id: "local", transport: "http2"},
     {action: "start", confirmed: true, mode: "localhost_run", minutes: 60, model_id: "local"},
+    {action: "start", confirmed: true, mode: "tunnl_gg", minutes: 15, model_id: "local"},
     {action: "start", confirmed: true, mode: "custom", minutes: 60, model_id: "chosen",
       origin: "https://guest.example.org", port: 17837},
     {action: "invite", share_id: "current"},
@@ -139,8 +148,8 @@ it("recognizes the requested quick tunnel transports, older responses and idle n
   }
 });
 
-it("accepts localhost.run status without exposing a code, and rejects incompatible transports or OpenSSH states", async () => {
-  const live = {...off, state: "active", mode: "localhost_run", model_id: "local", share_id: "fixture",
+it.each(["localhost_run", "tunnl_gg"])("accepts %s status without exposing a code, and rejects incompatible transports or OpenSSH states", async mode => {
+  const live = {...off, state: "active", mode, model_id: "local", share_id: "fixture",
     url: "https://generated.example.test", port: 31337, expires_at: "2031-01-01T10:15:00Z", transport: null};
   for (const openssh of [undefined, "ready", "missing", "unsupported", "unverified"]) {
     fetchMock.mockResolvedValueOnce(Response.json({...live, openssh, code: "synthetic"}));
@@ -151,4 +160,14 @@ it("accepts localhost.run status without exposing a code, and rejects incompatib
     fetchMock.mockResolvedValueOnce(Response.json(state));
     await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
   }
+});
+
+it("accepts optional provider issue codes and rejects malformed ones", async () => {
+  for (const issue of [null, "quick_rate_limit", "ssh_timeout"]) {
+    const response = {...off, state: "error", issue};
+    fetchMock.mockResolvedValueOnce(Response.json(response));
+    await expect(manageRemoteAccess({action: "status"})).resolves.toEqual(response);
+  }
+  fetchMock.mockResolvedValueOnce(Response.json({...off, issue: 429}));
+  await expect(manageRemoteAccess({action: "status"})).rejects.toThrow("无法识别");
 });

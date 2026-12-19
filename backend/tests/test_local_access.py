@@ -330,7 +330,10 @@ async def test_remote_controls_follow_workspace_lock_not_page_lifetime(desktop, 
         assert (await command("status", cookie="ignored")).status_code == 422
         assert (await command("status", refresh=1)).status_code == 422
         assert (await command("status", refresh=True)).json()["state"] == "off"
-        assert (await command("start", mode="localhost_run", confirmed=True, port=17837)).status_code == 422
+        for ssh_mode in ("localhost_run", "tunnl_gg"):
+            response = await command("start", mode=ssh_mode, confirmed=True, port=17837)
+            assert response.status_code == 422
+            assert (await command("start", mode=ssh_mode, confirmed=False)).status_code == 422
         assert (await command("status?origin=unused")).status_code == 400
         visit = await start(a)
         stale = await command("cancel-install", b, install_id="a" * 32)

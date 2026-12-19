@@ -269,7 +269,8 @@ export async function visit<T = Snapshot>(
   const recovering = action === "state" && recovery;
   const transfer = recovering ? {...recovering, limit: snapshotLimit} :
     action === "text" && uploadSignal ? {signal: uploadSignal, limit: snapshotLimit} : undefined;
-  const timeout = recovering ? 180000 : action === "text" || (action === "state" && !viewer) ? 36000 : 9000;
+  const entering = !viewer && (action === "state" || action === "join");
+  const timeout = recovering ? 180000 : action === "text" || entering ? 36000 : 9000;
   const {response, result} = await exchange(action, compress ? {text: submitted} : body, viewer, {
     ...(known.size ? {"X-AgentDemo-Known-Turns": [...known.keys()].join(",")} : {}),
     ...(version !== undefined ? {"X-AgentDemo-Revision": String(version)} : {}),

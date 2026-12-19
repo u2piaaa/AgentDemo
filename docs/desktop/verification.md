@@ -2,6 +2,23 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-19 · Windows 2.1.6
+
+[访客操作](remote-access.md) · [真实公网与限制](remote-verification.md#真实公网验证) · [中继数据范围](api-review.md) · [复现步骤](../development/testing-strategy.md#visitor-checks)
+
+安装程序 `AgentDemo-Setup.exe` 为 156,909,708 字节，SHA-256 为 `c120ad5cb0565a8d3bab976a05bffce78b1e71f88b39dc05612a0dac6ed8d0dc`。本机生成，无 Windows 发布者签名。共 11,187 项通过 CRC 和路径检查。152 个源码和插件文件、12 个网页资源逐字节对应，核对 React、Preact 许可、公开主机公钥及 certifi 证书。未捆绑 ssh.exe、cloudflared.exe、个人配置或模型密钥。
+
+| 检查 | 结果和范围 |
+| --- | --- |
+| 后端 | Windows x64、Python 3.12.8 与 3.14.11，各通过 1,699 项，分别跳过自选 CMRC 基准、排除真实外部模型用例。3.14.11 覆盖率 92.20%。两组情景评测均为 27/27。Ruff、迁移和两个 uv 锁文件检查通过。PostgreSQL 16.16、pgvector 0.8.7，使用独立的临时数据库 |
+| 前端 | Node 24.24.0、Vite 8.4.4，32 个文件 345 项通过。TypeScript、个人和访客页面两次生产构建通过，npm 审计未报告已知漏洞。访客脚本 57,056 字节，gzip 后 22,771 字节。首次加载去重计算共 27,728 字节。项目介绍 27 个交付链接在 1,366、375 和 320 像素下可定位，无横向溢出或外部请求。离线指南和验收报告分别核对 17 张和 21 张图 |
+| 浏览器 | Chrome 159.0.8154.108。模拟限流和 OpenSSH 不可用，切换后重新同意。两位访客、320 像素明暗主题、私有接口隔离、延迟兑换、长文压缩、图谱、刷新与撤销通过。受控延迟 10.75 秒后只提交一次安全码。[限速记录](remote-verification.md#验证范围和限制) |
+| 个人工作区 | 使用本地 BGE 检索和实际 stdio 工具，模型回答与搜索源用本机模拟。核对资料与对话隔离、精确编号、图谱、计划和工具历史、两次独立确认、执行中刷新、引用和移动布局。首次随机端口 10080 被 Chrome 拒绝，修正选择规则并补回归，复测通过 |
+| 桌面与安装 | .NET SDK 7.0.201，195 项原生检查、31 项设置窗口检查和 16 次模拟断连清理通过。全新安装和 2.1.5 升级各用独立目录。检查免登录、注册和登录、保留历史、端口回退、损坏包、重启后继续执行、重复确认拒绝、服务配置、卸载重装和恢复。另用真实 WPF 客户端和独立 WebView2 配置检查本机身份、二次打开复用和退出 |
+| 公网 | 在新安装的独立工作区逐项核对 164 个文件。通过浏览器操作 Windows 主机的远程设置，默认关闭，手动选择 tunnl.gg、15 分钟、本地摘录。真实系统 OpenSSH 和 HTTPS 完成换码、12,000 字提交、图谱、两轮问答、重载、关闭和进程退出检查。仅同机经公网回连，未换实体设备。Cloudflare Quick Tunnel 地址申请仍未通过 |
+
+没有新增数据库迁移或服务密钥。升级时先结束访问，退出客户端并备份，刷新已有浏览器页面。回退时保留资料目录，使用已核验的 2.1.5 安装包或同版本前后端，重新构建个人和访客两页。详见[恢复说明](architecture.md#验证与恢复)。
+
 ## 2026-12-19 · Windows 2.1.5
 
 [访客步骤](remote-access.md) · [首次访问与公网复核](remote-verification.md#验证范围和限制) · [复现慢速访问](../development/testing-strategy.md#visitor-startup-on-a-slow-link) · [构建要求](architecture.md#215-访客网页构建)

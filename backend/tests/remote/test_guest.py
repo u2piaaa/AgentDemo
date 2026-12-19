@@ -57,7 +57,7 @@ async def test_guest_assets_and_api_have_no_host_routes(room, dist):
             r = await client.get(path)
             assert r.status_code == 200
             assert "private test" not in r.text
-            assert r.headers["cache-control"] == "no-store"
+            assert r.headers["cache-control"] == "no-store, no-transform"
             assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
             assert r.headers["referrer-policy"] == "no-referrer"
             assert "access-control-allow-origin" not in r.headers
@@ -305,7 +305,7 @@ async def test_unchanged_state_is_empty_but_always_rechecks_the_visitor(room, di
         revision = {"x-agentdemo-revision": "0"}
         poll = await client.post("/visit/state", headers=revision, json={})
         assert poll.status_code == 204 and poll.content == b""
-        assert poll.headers["cache-control"] == "no-store"
+        assert poll.headers["cache-control"] == "no-store, no-transform"
         response = await client.post("/visit/text", json={"text": "red sun"})
         assert response.json()["revision"] == 1
         update = await client.post("/visit/state", headers=revision, json={})
@@ -353,7 +353,7 @@ async def test_state_check_returns_only_current_metadata_even_for_matching_revis
                 "text_revision": text_revision,
                 "expires_at": stamp(room.expires),
             }
-            assert result.headers["cache-control"] == "no-store"
+            assert result.headers["cache-control"] == "no-store, no-transform"
             assert "content-encoding" not in result.headers and "set-cookie" not in result.headers
             assert len(result.content) < 256 and guest.last_use == touched
 
@@ -410,7 +410,10 @@ async def test_state_check_revalidates_after_reading_body(room, dist, change):
             content=interrupted(),
         )
         assert reply.status_code == (401 if change == "leave" else 410)
-        assert "viewer" not in reply.json() and reply.headers["cache-control"] == "no-store"
+        assert (
+            "viewer" not in reply.json()
+            and reply.headers["cache-control"] == "no-store, no-transform"
+        )
 
 
 async def test_state_check_keeps_origin_body_and_shared_request_limit(room, dist):
@@ -561,7 +564,7 @@ async def test_gzip_offer_only_in_full_snapshots_and_preserves_small_upload_rece
             "text_accepted": True,
         }
         assert "content-encoding" not in saved.headers and "set-cookie" not in saved.headers
-        assert saved.headers["cache-control"] == "no-store"
+        assert saved.headers["cache-control"] == "no-store, no-transform"
         full = await client.post("/visit/state", json={})
         assert full.json() == {**state, "text": text, "revision": 1}
         assert "content-encoding" not in full.headers
@@ -712,7 +715,7 @@ async def test_only_live_text_upload_timeouts_return_json(room, dist, case, monk
         path = "/visit/state" if case == "state" else "/visit/text"
         monkeypatch.setattr("app.remote.gateway.body_timeout", lambda *_: 0)
         result = await client.post(path, headers=headers, content=stalled())
-        assert result.headers["cache-control"] == "no-store"
+        assert result.headers["cache-control"] == "no-store, no-transform"
         if case == "revoke":
             assert result.status_code == 410 and not room.visitors
             return
@@ -748,7 +751,7 @@ async def test_large_history_reuses_only_declared_terminal_turns(room, dist):
         refs = [{"serial": key} for key in keys]
         poll = await client.post("/visit/state", headers=headers, json={})
         assert poll.json()["turns"] == refs and poll.json()["text_unchanged"]
-        assert len(poll.content) < 512 and poll.headers["cache-control"] == "no-store"
+        assert len(poll.content) < 512 and poll.headers["cache-control"] == "no-store, no-transform"
         assert "content-encoding" not in poll.headers
         save = await client.post("/visit/text", headers=headers, json={"text": text + "。"})
         assert save.json()["turns"] == refs and save.json()["text_accepted"]
@@ -828,7 +831,7 @@ async def test_large_document_synced_once_then_only_conversation_updates(room, d
         assert state["text_unchanged"] is True and "text" not in state
         assert "upload_encoding" not in state and "upload_encoding" not in first
         assert state["turns"] == first["turns"] and len(reply.content) < 4096
-        assert reply.headers["cache-control"] == "no-store"
+        assert reply.headers["cache-control"] == "no-store, no-transform"
         assert "content-encoding" not in reply.headers
         current = {**since, "x-agentdemo-revision": str(state["revision"])}
         assert (await client.post("/visit/state", headers=current, json={})).status_code == 204
