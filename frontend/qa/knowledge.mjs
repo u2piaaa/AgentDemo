@@ -241,6 +241,22 @@ export async function knowledge(page, { view, scan, picture }) {
   await page.keyboard.press("Escape");
   console.log("PASS installed offline word cloud, family and place evidence, and opening the source");
   await dialog.waitFor({ state: "hidden" });
+  const limit = page.getByRole("region", { name: "单篇范围", exact: true });
+  const card = q(".atlas-source").filter({ hasText: "航海志 · 家族" });
+  await b("只看此文", card).click();
+  await limit.filter({ hasText: "航海志 · 家族" }).waitFor();
+  await q(".body-count").filter({ hasText: "1 / 1" }).waitFor();
+  assert.match(await limit.innerText(), /来源标签「航海志」/);
+  await relation.waitFor();
+  assert.equal(await q('[data-entity="person:云禾·风帆"]').count(), 0);
+  assert.doesNotMatch(await q(".body-panel").innerText(), /云禾·风帆|航海志 · 人物/);
+  await limit.evaluate(el => el.scrollIntoView({ block: "start" }));
+  await scan(page, "Installed single-document relationships");
+  await snapshot("knowledge-single-source");
+  await b("解除单篇限制", limit).click();
+  await q(".body-count").filter({ hasText: "3 / 3" }).waitFor();
+  await q('[data-entity="person:云禾·风帆"]').waitFor();
+  console.log("PASS installed single-source limit and release in the original tag");
   await b("资料库").click();
   const shelf = page.getByRole("region", { name: "对照清单", exact: true });
   for (const [i, title] of ["航海志 · 家族", "航海志 · 人物"].entries()) {

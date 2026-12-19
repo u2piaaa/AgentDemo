@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useResource, useWorkspace } from "./Workspace";
 import { Empty, SearchBox, Status } from "./Shared";
-import type { BodyEntry } from "./bodyLink";
+import { bodyLink, type BodyEntry } from "./bodyLink";
 import { BodyPanel } from "./BodyPanel";
 import { MapCanvas } from "./MapCanvas";
 import { connections, type Connection } from "./mapConnections";
@@ -45,6 +45,7 @@ export function KnowledgeMap({ embedded = false, space = "", entry }: {
 }) {
   const { revision, spaces, navigate, refresh, catalog } = useWorkspace();
   const [view, setView] = useState<"graph" | "cloud">(entry?.view ?? (embedded ? "cloud" : "graph"));
+  const [bodyEntry, setBodyEntry] = useState(entry);
   const [q, search] = useState("");
   const [kind, changeKind] = useState("all");
   const [focus, choose] = useState("");
@@ -59,7 +60,9 @@ export function KnowledgeMap({ embedded = false, space = "", entry }: {
   const selected = spaces.find((s) => s.id === space);
   const [choice, prefer] = useState<{ space: string; body: boolean }>();
   const documentsOnly = !!selected?.documents && !selected.facts && !selected.episodes;
-  const body = !trying && (choice?.space === space ? choice.body : !!entry || documentsOnly);
+  const body = !trying && (choice?.space === space ? choice.body : !!bodyEntry || documentsOnly);
+  const restricted = body && !!bodyEntry?.source;
+  const localHash = restricted ? bodyLink(space, bodyEntry) : "";
   const personal = useResource<Projection>(trying || body ? null : "knowledge-map?" + params, revision, q ? 220 : 0);
   const { data, loading, error } = draft.state ?? personal;
   function clear() {
@@ -145,7 +148,12 @@ export function KnowledgeMap({ embedded = false, space = "", entry }: {
       ) : (
         <div className="section-heading">
           <h3>主题与关联</h3>
-          <button className="text-link" onClick={() => navigate("map", space)}>
+          <button className="text-link" disabled={restricted && !localHash}
+            title={restricted ? localHash ? "链接包含空间和文档编号、版本、实体名与来源筛选。" : "请先解除单篇限制。" : undefined}
+            onClick={() => {
+              if (localHash) location.hash = localHash;
+              else if (!restricted) navigate("map", space);
+            }}>
             打开知识图谱
             <ArrowUpRight size={16} />
           </button>
@@ -228,7 +236,7 @@ export function KnowledgeMap({ embedded = false, space = "", entry }: {
         </div>
       )}
       {body ? (
-        <BodyPanel key={space} space={space} view={view} entry={entry} />
+        <BodyPanel key={space} space={space} view={view} entry={bodyEntry} onScope={setBodyEntry} />
       ) : (
         <>
           <Status loading={loading} error={error} />

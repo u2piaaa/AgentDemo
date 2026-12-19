@@ -224,6 +224,17 @@
 .atlas-source button:hover strong { text-decoration: underline; }
 .atlas-source button span { color: var(--text-muted); font-size: 12px; flex: none; }
 .atlas-source > div { flex-wrap: wrap; gap: 5px; }
+.atlas-source .atlas-limit {
+  width: auto;
+  margin-left: auto;
+  padding: 5px 9px;
+  gap: 5px;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+.atlas-source .atlas-limit:hover { background: var(--primary-soft); }
 .atlas-source > div span {
   background: var(--surface-muted);
   color: var(--text-soft);
@@ -260,7 +271,7 @@
     padding-top: 8px;
   }
   .atlas-inspector .atlas-back { display: inline-flex; min-height: 44px; }
-  .work-page .atlas-tools select, .atlas-tools .check-option, .atlas-more summary {
+  .work-page .atlas-tools select, .atlas-tools .check-option, .atlas-more summary, .atlas-source .atlas-limit {
     min-height: 44px;
   }
   .atlas-more summary { padding-block: 12px; }

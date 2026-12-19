@@ -55,6 +55,27 @@ it("keeps statement direction, verbatim evidence, offsets, tags and source revis
   expect(props.onFocus).toHaveBeenCalledExactlyOnceWith("keeper");
 });
 
+it("keeps past-tense relations distinct from current roles and follows the selected source from an overview", () => {
+  const onLimit = vi.fn();
+  const house = { ...data.nodes[1], id: "house", kind: "house" as const, label: "辉弦家族" };
+  const land = { ...data.nodes[2], id: "land", kind: "region" as const, label: "织月原" };
+  const source = { ...excerpt, item_id: "33333333-3333-3333-3333-333333333333", excerpt: "辉弦家族曾统治织月原。" };
+  const history = { ...data.edges[0], left: house.id, right: land.id, predicate: "曾统治", evidence: [source] };
+  const head = { ...history, left: "keeper", right: house.id, predicate: "曾任族长",
+    evidence: [{ ...source, excerpt: "逐灯者曾任辉弦家族族长。" }] };
+  const projection = { nodes: [data.nodes[0], house, land], edges: [history, head] };
+  render(<BodyAtlas {...params()} data={projection} onLimit={onLimit} />);
+  expect(by("查看关系依据 逐灯者 曾任族长 辉弦家族")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("关系类型"), { target: { value: "曾统治" } });
+  fireEvent.click(by("查看关系依据 辉弦家族 曾统治 织月原"));
+  expect(panel().getByRole("heading", { name: "曾统治" })).toBeTruthy();
+  expect(panel().getByRole("blockquote").textContent).toBe(source.excerpt);
+  const limit = by("只看此文");
+  expect(limit.getAttribute("aria-describedby")).toBe(by("打开原文 星绢档案 第4版").id);
+  fireEvent.click(limit);
+  expect(onLimit).toHaveBeenCalledExactlyOnceWith(source, house.id);
+});
+
 it("never labels or draws a co-mention as a directed fact", () => {
   const { container } = render(<BodyAtlas {...params()} />);
   const inferred = container.querySelector('svg [data-inferred="true"]');

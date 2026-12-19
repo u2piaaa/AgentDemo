@@ -136,7 +136,14 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
           {page === "library" && <Library />}
           {page === "history" && <History />}
           {page === "spaces" && <Spaces />}
-          {page === "map" && <KnowledgeMap space={spaceId} entry={mapEntry} />}
+          {page === "map" && (mapEntry === "invalid" ? (
+            <div className="load-warning">
+              <Status error="图谱定位链接无效或不完整，未加载任何图谱。请重新复制链接。" />
+              <button className="text-link" onClick={() => navigate("map", spaceId)}>
+                {spaceId ? "返回空间图谱" : "打开知识图谱"}
+              </button>
+            </div>
+          ) : <KnowledgeMap space={spaceId} entry={mapEntry} />)}
           {page === "memories" && <Memories focus={spaceId} />}
           {page === "personas" && <Catalog kind="persona" />}
           {page === "workflows" && <Catalog kind="workflow" />}

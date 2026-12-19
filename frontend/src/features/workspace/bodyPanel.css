@@ -1,6 +1,30 @@
 .body-panel {
   min-width: 0;
 }
+.body-source {
+  margin-top: 12px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-soft);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.body-source > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.body-source strong { flex: 1 1 180px; min-width: 0; }
+.body-source strong svg {
+  vertical-align: -3px;
+  color: var(--primary-strong);
+  margin-right: 5px;
+}
+.body-source .text-link { white-space: nowrap; }
+.body-source p { margin: 2px 0 0; color: var(--text-muted); font-size: 12px; }
 .body-search {
   padding-top: 12px;
 }
@@ -17,6 +41,7 @@
   font-size: 13px;
 }
 .body-count .text-link { flex-shrink: 0; }
+.body-count small { font-size: 12px; }
 .body-count progress {
   height: 8px;
   width: clamp(90px, 18cqw, 210px);
@@ -121,6 +146,7 @@
   gap: 10px;
 }
 @container (max-width: 535px) {
+  .body-source .text-link { min-height: 44px; }
   .atlas-trail { padding-inline: 11px; }
   .trail-number { flex-basis: 100%; }
   .body-panel .atlas-recent button,

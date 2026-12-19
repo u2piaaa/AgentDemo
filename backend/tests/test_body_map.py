@@ -290,7 +290,7 @@ async def test_body_http_controls_are_bounded_private_and_authenticated(archive)
     app = FastAPI()
     app.include_router(router, prefix="/api")
     async with sessions() as db:
-        await add(db, owner, space, "初版", WEST)
+        item, doc = await add(db, owner, space, "初版", WEST)
         await db.commit()
         user = await db.get(User, owner)
         app.dependency_overrides[get_session] = lambda: db
@@ -328,6 +328,40 @@ async def test_body_http_controls_are_bounded_private_and_authenticated(archive)
             assert nearby.status_code == 200 and nearby.headers["cache-control"] == "no-store"
             assert [n["label"] for n in nearby.json()["nodes"]] == ["雨鸣堡", "雾枝郡"]
             assert area_for(build) is None
+
+            # A saved citation must not silently follow the same item to a new revision.
+            old = dict(params, item_id=str(item), item_version=1)
+            await db.execute(
+                update(KnowledgeDocument)
+                .where(KnowledgeDocument.id == doc)
+                .values(status="superseded")
+            )
+            await db.execute(update(LibraryItem).where(LibraryItem.id == item).values(version=2))
+            db.add(
+                KnowledgeDocument(
+                    user_id=owner,
+                    item_id=item,
+                    version=2,
+                    status="indexed",
+                    source_type="note",
+                    title="修订卷",
+                    library_text=EAST,
+                )
+            )
+            await db.commit()
+            current = dict(old, item_version=2)
+            assert (await http.get(path, params=old)).status_code == 404
+            assert (await http.get(path, params=current)).status_code == 409
+            assert (await http.post(build, params=params)).json()["processed"] == 1
+            response = await http.get(path, params=current)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            assert response.json()["source"] == {
+                "item_id": str(item),
+                "version": 2,
+                "title": "修订卷",
+            }
+            assert "松竹堡" in response.text and "雨鸣堡" not in response.text
+            assert (await http.get(path, params=old)).status_code == 404
 
 
 @pytest.mark.integration
@@ -627,3 +661,171 @@ async def test_rule_upgrade_hides_outdated_rows_then_rebuilds_only_once(archive)
         assert (await build_batch(db, owner, space))["processed"] == 1
         assert (await build_batch(db, owner, space))["processed"] == 0
         assert await body_map(db, owner, space) == before
+
+
+async def test_single_source_controls_reject_an_incomplete_or_ambiguous_pair_before_sql():
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    import httpx
+    from app.api.routes.auth import get_current_user
+    from app.api.routes.workspace import router
+    from app.db.database import get_session
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=uuid4())
+    app.dependency_overrides[get_session] = lambda: object()  # No SQL allowed here.
+    key = str(uuid4())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for params in (
+            {"item_id": key},
+            {"item_version": 1},
+            {"item_id": "-", "item_version": 1},
+            {"item_id": [key, str(uuid4())], "item_version": 1},
+            {"item_id": key, "item_version": [1, 2]},
+            *({"item_id": key, "item_version": v} for v in (0, -1, 2147483648, "1.0", "x")),
+        ):
+            assert (await client.get("/workspace/body-map", params=params)).status_code == 422
+
+
+@pytest.mark.integration
+async def test_single_source_separates_homonyms_and_filters_every_projection(archive):
+    sessions, (owner, _), (space, _) = archive
+    body = "🪶手记\n洛茵持有琉光权杖。\n密码 白杉家族"
+    focus = "person:洛茵"
+    async with sessions() as db:
+        item, doc = await add(db, owner, space, "北馆", body)
+        await add(db, owner, space, "北馆", "寒枝剑是洛茵的佩剑。")
+        await add(db, owner, space, "南馆", "银隼家族。")
+        await db.commit()
+        await build_batch(db, owner, space)
+        both = await body_map(db, owner, space, tag="北馆", focus=focus)
+        assert "source" not in both and both["nodes"][0]["documents"] == 2
+        assert {e["right"] for e in both["edges"] if e["predicate"] == "持有"} == {
+            "object:琉光权杖",
+            "object:寒枝剑",
+        }
+
+        title = (await db.get(KnowledgeDocument, doc)).title
+        identity = {"item_id": str(item), "title": title, "version": 1}
+        for filters in (
+            {},
+            {"query": "洛茵"},
+            {"kind": "object"},
+            {"focus": focus},
+            {"focus": focus, "kind": "object", "neighbor": "权杖"},
+            {"focus": "object:琉光权杖", "neighbor": "洛茵"},
+            {"focus": focus, "neighbor": "寒枝剑"},
+            {"query": "寒枝剑"},
+        ):
+            graph = await body_map(
+                db, owner, space, tag="北馆", item_id=item, item_version=1, **filters
+            )
+            assert graph["source"] == identity and graph["tags"] == ["北馆"]
+            assert graph["total"] == graph["ready"] == graph["redacted"] == 1
+            assert all(secret not in str(graph) for secret in ("寒枝剑", "南馆", "白杉家族"))
+            if "寒枝剑" in filters.values():
+                assert not graph["edges"]
+                assert [n["id"] for n in graph["nodes"]] == ([focus] if "focus" in filters else [])
+            else:
+                assert any(edge["predicate"] == "持有" for edge in graph["edges"])
+            for node in graph["nodes"] + graph["edges"]:
+                assert node["documents"] == 1
+                [ref] = node["evidence"]
+                assert identity.items() <= ref.items()
+                assert ref["excerpt"] == body[ref["start"] : ref["end"]]
+        assert both == await body_map(db, owner, space, tag="北馆", focus=focus)
+
+
+@pytest.mark.integration
+async def test_single_source_requires_active_membership_revision_and_current_index(archive):
+    sessions, (owner, other), (space, outside) = archive
+    async with sessions() as db:
+        item, doc = await add(db, owner, space, "沿海", WEST)
+        denied, _ = await add(db, owner, space, "沿海", WEST, decision="excluded")
+        note, _ = await add(db, owner, space, "沿海", WEST, kind="episode")
+        hidden, hidden_doc = await add(db, owner, space, "沿海", EAST)
+        await db.execute(
+            update(KnowledgeDocument)
+            .where(KnowledgeDocument.id == hidden_doc)
+            .values(title="我的密钥")
+        )
+        foreign, _ = await add(db, other, outside, "沿海", WEST)
+        await db.commit()
+        options = {"item_id": item, "item_version": 1, "space": space, "tag": "沿海"}
+
+        async def rejected(status, **changes):
+            with pytest.raises(HTTPException) as caught:
+                await body_map(db, owner, **{**options, **changes})
+            assert caught.value.status_code == status
+            return caught.value.detail
+
+        await rejected(409)
+        assert (await build_batch(db, owner, None))["processed"] == 3
+        await build_batch(db, other, outside)
+        missing = await rejected(404, item_id=uuid4())
+        for changes in [
+            {"item_id": denied},
+            {"item_id": note},
+            {"item_id": foreign, "space": None},
+            {"space": outside},
+            {"tag": "山林"},
+            {"item_version": 2},
+            {"item_id": hidden},
+        ]:
+            assert await rejected(404, **changes) == missing
+        await db.execute(update(BodyIndex).where(BodyIndex.document_id == doc).values(algorithm=0))
+        await db.commit()
+        await rejected(409)
+        assert (await build_batch(db, owner, space))["processed"] == 1
+        assert (await body_map(db, owner, **options))["nodes"]
+        await db.execute(
+            update(KnowledgeDocument)
+            .where(KnowledgeDocument.id == doc)
+            .values(updated_at=KnowledgeDocument.updated_at + timedelta(seconds=1))
+        )
+        await db.commit()
+        await rejected(409)
+        assert (await build_batch(db, owner, space))["processed"] == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("change", ["revision", "tag", "exclude"])
+async def test_single_source_rechecks_scope_after_reading_evidence(archive, monkeypatch, change):
+    from app.services import body_map as projection
+
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        item, _ = await add(db, owner, space, "沿海", WEST)
+        await db.commit()
+        await build_batch(db, owner, space)
+        original = projection.evidence
+        changed = False
+
+        async def racing(*args, **kwargs):
+            nonlocal changed
+            evidence = await original(*args, **kwargs)
+            if kwargs.get("edge"):
+                async with sessions() as writer:
+                    if change == "exclude":
+                        await writer.execute(
+                            update(SpaceLink)
+                            .where(SpaceLink.item_id == item)
+                            .values(decision="excluded")
+                        )
+                    else:
+                        new = {"version": 2} if change == "revision" else {"tags": ["内陆"]}
+                        await writer.execute(
+                            update(LibraryItem).where(LibraryItem.id == item).values(**new)
+                        )
+                    await writer.commit()
+                    changed = True
+            return evidence
+
+        monkeypatch.setattr(projection, "evidence", racing)
+        with pytest.raises(HTTPException) as caught:
+            await body_map(db, owner, space, "沿海", item_id=item, item_version=1)
+        assert changed and caught.value.status_code == 404

@@ -1912,7 +1912,7 @@ wheels = [
 
 [[package]]
 name = "personal-agent-backend"
-version = "2.2.3"
+version = "2.2.4"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },

@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../../api";
 import type { LocalIdentity } from "./useLocalAccount";
-import { bodyEntry } from "./bodyLink";
+import { bodyRoute } from "./bodyLink";
 import { FolderTracker } from "./folderTracker";
 import type { Conversation } from "../../types";
 import {
@@ -34,7 +34,7 @@ function readLocation() {
   const [slug, id] = location.hash.slice(1).split("/");
   const page: Page = Object.hasOwn(labels, slug) ? (slug as Page) : "chat";
   const spaceId = ["spaces", "map", "memories"].includes(page) && /^[a-f0-9-]{36}$/.test(id) ? id : "";
-  return { page, spaceId, mapEntry: page === "map" ? bodyEntry(location.hash, spaceId) : undefined };
+  return { page, spaceId, mapEntry: page === "map" ? bodyRoute(location.hash, spaceId) : undefined };
 }
 
 export function useWorkspaceState(userId?: string) {

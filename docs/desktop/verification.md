@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.2.4
+
+用两份同名家族、封地不同的资料，分别核查全局、单篇、过期定位和解除后的图谱。自动测试另覆盖同名人物、并发修改、索引过期、跨账号与标签隔离。见[单篇图谱验证记录](../memory-workspace/single-source.md#验证记录)。
+
 ## 2026-12-20 · Windows 2.2.3
 
 用两份虚构的年鉴和第三份管理备注核对跨搜索清单、仅当前勾选改标签、提取初版与当前版、选取补充段、跳到原文和本地提问。另检查 320 像素窄屏、对照资料失效以及图谱提取规则升级。详细结果、复现和回退见[对照阅读验收记录](../memory-workspace/comparison.md#验证记录)。

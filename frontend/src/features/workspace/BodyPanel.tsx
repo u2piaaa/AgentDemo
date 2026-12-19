@@ -1,18 +1,41 @@
-import { useEffect, useMemo, useState } from "react";
-import { BookOpen, CirclePause, CirclePlay, Link2, RefreshCw, Search } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, CirclePause, CirclePlay, FileSearch, Link2, RefreshCw, Search, X } from "lucide-react";
 import { workspaceApi } from "../../api";
 import { BodyAtlas, BodyKindSelect, type BodyEdge, type BodyEvidence, type BodyProjection } from "./BodyAtlas";
 import { BodyTrail, MAX_STEPS, type Visit } from "./BodyTrail";
-import { bodyLink, type BodyEntry } from "./bodyLink";
+import { bodyLink, validSource, type BodyEntry, type BodySource } from "./bodyLink";
 import { Empty, Status } from "./Shared";
 import { useWorkspace } from "./Workspace";
 import { errorText, selectionOptions } from "./types";
 import "./bodyPanel.css";
 
 type Progress = { total: number; ready: number; redacted: number };
-type Projection = BodyProjection & Progress & { tags: string[]; limited: boolean };
+type Projection = BodyProjection & Progress & {
+  tags: string[];
+  limited: boolean;
+  source?: BodySource & { title: string };
+};
 type Snapshot = { selection: string; run: string; focus: string; neighbor: string; value: Projection };
-type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry };
+type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry; onScope?: (entry: BodyEntry) => void };
+
+// Older servers ignore extra query parameters. Verify the echoed scope and
+// every citation before displaying any title, graph, link or question action.
+function verified(value: Projection, source: BodySource) {
+  const doc = value.source;
+  if (!doc || doc.item_id !== source.item_id || doc.version !== source.version ||
+      !doc.title?.trim() || value.total !== 1 || value.ready !== 1) return false;
+  return [...value.nodes, ...value.edges].every(row => row.documents === 1 && row.evidence.length > 0 &&
+    row.evidence.every(e => e.item_id === doc.item_id && e.version === doc.version && e.title === doc.title));
+}
+
+const unverified = new Error("未能核对单篇范围，结果已隐藏。请确认本机服务已更新后重试。");
+function sourceError(reason: unknown) {
+  if (reason === unverified) return unverified.message;
+  const status = reason && typeof reason === "object" && "status" in reason ? Number(reason.status) : 0;
+  if ([401, 403, 404].includes(status)) return "此文档或版本已不可用，可能已更新或移出当前范围。";
+  if (status === 409) return "此版本的正文索引尚未就绪。请稍后重试，或解除单篇限制后在原范围继续分析。";
+  return "无法读取指定文档，单篇限制仍然有效。请检查连接后重试。";
+}
 
 function indexPath(scope: string, tag: string) {
   const params = new URLSearchParams();
@@ -24,6 +47,7 @@ function indexPath(scope: string, tag: string) {
 function LocalLink({ space, entry }: { space: string; entry: BodyEntry }) {
   const { notify } = useWorkspace();
   const [manual, showManual] = useState("");
+  const note = useId();
   const fragment = bodyLink(space, entry);
   if (!fragment || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return null;
   const address = location.origin + "/" + fragment;
@@ -31,25 +55,32 @@ function LocalLink({ space, entry }: { space: string; entry: BodyEntry }) {
     try {
       await navigator.clipboard.writeText(address);
       showManual("");
-      notify("已复制本机图谱链接，包含空间编号、名称与来源筛选。");
+      notify(entry.source
+        ? "已复制本机链接，包含文档编号和版本，请勿外传。"
+        : "已复制本机图谱链接，包含空间编号、名称与来源筛选。");
     } catch {
       showManual(address);
     }
   }
   return (
     <>
-      <button type="button" className="text-link" onClick={copy}
+      <button type="button" className="text-link" onClick={copy} aria-describedby={entry.source ? note : undefined}
         title="链接含空间编号、实体名和来源标签。仅供本机同一账号定位，不会开放访问权限。">
         <Link2 size={14} aria-hidden="true" />复制本机定位链接
       </button>
+      {entry.source && <small id={note}>含空间和文档编号、版本、实体名与来源筛选，请勿外传。</small>}
       {manual === address && <input className="atlas-link-manual" readOnly value={address}
         aria-label="本机定位链接，请手动复制" onFocus={e => e.target.select()} />}
     </>
   );
 }
 
-export function BodyPanel({ space, view, entry }: Props) {
+export function BodyPanel({ space, view, entry, onScope }: Props) {
   const { revision, open, options, compose } = useWorkspace();
+  const [source, setSource] = useState(entry?.source);
+  const banner = useRef<HTMLElement>(null);
+  const toolbar = useRef<HTMLDivElement>(null);
+  const changedSource = useRef(false);
   const [tag, setTag] = useState(entry?.tag ?? "");
   const [input, setInput] = useState("");
   const [focus, setFocus] = useState(entry?.focus ?? "");
@@ -67,7 +98,7 @@ export function BodyPanel({ space, view, entry }: Props) {
   const [writeError, setWriteError] = useState("");
   const [refresh, bump] = useState(0);
   const query = input.trim();
-  const scope = JSON.stringify([space, tag, revision]);
+  const scope = JSON.stringify([space, tag, revision, source?.item_id, source?.version]);
   // A permission failure on a batch also invalidates any in-flight map read.
   const access = useMemo(() => new AbortController(), [scope, retry]);
   const text = focus && neighborInput?.scope === scope ? neighborInput.text : "";
@@ -79,7 +110,8 @@ export function BodyPanel({ space, view, entry }: Props) {
   const [trail, setTrail] = useState<{ run: string; entries: Visit[] }>();
   const entries = trail?.run === run ? trail.entries : [];
   const progress = count?.scope === scope ? count : undefined;
-  const building = !!progress && progress.ready < progress.total;
+  const documentTitle = progress && snapshot?.value.source?.title;
+  const building = !source && !!progress && progress.ready < progress.total;
   // Retain a visible selection during a refresh, never during a change of corpus.
   const current = snapshot?.selection === selection ? snapshot : undefined;
   const data = current?.value;
@@ -90,8 +122,22 @@ export function BodyPanel({ space, view, entry }: Props) {
   const loading = switching || pending;
   const target = data?.nodes.find(n => n.id === focus);
 
+  useLayoutEffect(() => {
+    if (!changedSource.current) return;
+    changedSource.current = false;
+    const element = source ? banner.current : toolbar.current;
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ block: "nearest" });
+  }, [source]);
+
+  // The surrounding map can switch between article and memory views. Retain
+  // only the location, never a title, excerpt or free-form search.
+  useEffect(() => {
+    if (source) onScope?.({ view, focus, kind, tag, source });
+  }, [source, view, focus, kind, tag, onScope]);
+
   function discardIfDenied(reason: unknown) {
-    if (reason && typeof reason === "object" && "status" in reason && [401, 403, 404].includes(Number(reason.status))) {
+    if (source || (reason && typeof reason === "object" && "status" in reason && [401, 403, 404].includes(Number(reason.status)))) {
       access.abort();
       setSnapshot(undefined);
       setTrail(undefined);
@@ -105,6 +151,14 @@ export function BodyPanel({ space, view, entry }: Props) {
     const controller = new AbortController();
     const signal = AbortSignal.any([access.signal, controller.signal]);
     const params = indexPath(space, tag);
+    if (source) {
+      if (!validSource(source)) {
+        setReadError(unverified.message);
+        return;
+      }
+      params.set("item_id", source.item_id);
+      params.set("item_version", String(source.version));
+    }
     if (query) params.set("q", query);
     if (focus) params.set("focus", focus);
     if (kind) params.set("kind", kind);
@@ -114,6 +168,7 @@ export function BodyPanel({ space, view, entry }: Props) {
         if (signal.aborted) return;
         const value = await workspaceApi<Projection>("body-map?" + params, "GET", undefined, signal);
         if (signal.aborted) return;
+        if (source && !verified(value, source)) throw unverified;
         setTags(value.tags);
         setSnapshot({ selection, run, focus, neighbor, value });
         // A second window can update an item before the workspace revision arrives.
@@ -133,7 +188,7 @@ export function BodyPanel({ space, view, entry }: Props) {
       } catch (e) {
         if (signal.aborted) return;
         discardIfDenied(e);
-        setReadError(errorText(e));
+        setReadError(source ? sourceError(e) : errorText(e));
       }
     }, neighbor || (query && !focus) ? 240 : 0);
     setReadError("");
@@ -141,7 +196,7 @@ export function BodyPanel({ space, view, entry }: Props) {
       controller.abort();
       window.clearTimeout(id);
     };
-  }, [space, tag, scope, query, kind, selection, focus, run, neighbor, access]);
+  }, [space, tag, scope, source, query, kind, selection, focus, run, neighbor, access]);
 
   useEffect(() => {
     if (!building || paused || access.signal.aborted) return;
@@ -219,11 +274,26 @@ export function BodyPanel({ space, view, entry }: Props) {
     setTag(value);
   }
 
+  function changeSource(next?: BodySource, center = focus) {
+    access.abort();
+    setSnapshot(undefined);
+    setTrail(undefined);
+    setCount(undefined);
+    setTags([]);
+    setReadError("");
+    setWriteError("");
+    setNeighborInput(undefined);
+    setFocus(center);
+    changedSource.current = true;
+    setSource(next);
+    if (!next) onScope?.({ view, focus: center, kind, tag });
+  }
+
   function reset() {
     search("");
     setExplicit(false);
     setAnchorKind("");
-    changeTag("");
+    if (!source) changeTag("");
   }
 
   const browse = { kind, change: focus ? setNeighborKind : setAnchorKind };
@@ -238,18 +308,33 @@ export function BodyPanel({ space, view, entry }: Props) {
 
   return (
     <div className="body-panel">
-      <div className="map-toolbar body-search">
+      {source && (
+        <section ref={banner} tabIndex={-1} className="body-source" aria-label="单篇范围">
+          <div>
+            <strong aria-live="polite">
+              <FileSearch size={16} aria-hidden="true" />
+              {documentTitle ? "只看「" + documentTitle + "」" : error ? "单篇范围未核实" : "正在核对单篇范围"}
+              {" · 第"}{source.version}版
+            </strong>
+            <button type="button" className="text-link" onClick={() => changeSource()}>
+              <X size={15} aria-hidden="true" />解除单篇限制
+            </button>
+          </div>
+          <p>{tag && "来源标签「" + tag + "」。"}同名人物仍可能不同，请核对原文。</p>
+        </section>
+      )}
+      <div ref={toolbar} tabIndex={-1} role="group" aria-label="正文查找与筛选" className="map-toolbar body-search">
         <label className="work-search">
           <Search size={16} aria-hidden="true" />
           <input type="search" aria-label="查找正文实体" placeholder="查找人物、家族、地区或事件…"
             maxLength={108} value={input} onChange={e => search(e.target.value)} />
         </label>
-        <select aria-label="按来源标签筛选" value={tag} onChange={e => changeTag(e.target.value)}>
+        {!source && <select aria-label="按来源标签筛选" value={tag} onChange={e => changeTag(e.target.value)}>
           <option value="">全部来源标签</option>
           {tag && !tags.includes(tag) && <option value={tag}>{tag}</option>}
           {tags.map(t => <option key={t} value={t}>{t}</option>)}
-        </select>
-        {(query || tag || focus || kind) && (
+        </select>}
+        {(query || (!source && tag) || focus || kind) && (
           <button type="button" className="text-link" onClick={reset}>清除筛选</button>
         )}
       </div>
@@ -272,7 +357,7 @@ export function BodyPanel({ space, view, entry }: Props) {
             )}
           </>}
           {data && !neighbor && !loading && !error && !!data.nodes.length && (!query || focus) &&
-            <LocalLink space={space} entry={{ view, focus, tag, kind }} />}
+            <LocalLink space={space} entry={{ view, focus, tag, kind, source }} />}
           {progress.redacted > 0 &&
             <span title="疑似敏感的标题或段落已跳过，包括网址和凭据等。">有 {progress.redacted.toLocaleString()} 份跳过了疑似敏感内容</span>}
         </div>
@@ -302,12 +387,16 @@ export function BodyPanel({ space, view, entry }: Props) {
       ) : (
         <>
           <BodyAtlas data={projection} view={view} focus={focus} onFocus={choose} onFollow={choose} browse={browse}
+            onLimit={source ? undefined : ({ item_id, version }, center) => changeSource({ item_id, version }, center)}
             filters={{ text, change: value => setNeighborInput({ scope, text: value }), pending, failed: !!readError,
               limited: data.limited, explicit, setExplicit }}
-            onAsk={(sources, labels) => {
+            onAsk={source && loading ? undefined : (sources, labels) => {
               const ids = [...new Set(sources.map(e => e.item_id))];
               const subject = labels.map(s => "「" + s + "」").join("和");
-              const question = labels.length > 1
+              const question = source
+                ? "这份资料中" + subject + (labels.length > 1 ? "之间有什么联系？" : "有哪些记载？") +
+                  "请列出原文依据，注意区分同名对象和不同时期。"
+                : labels.length > 1
                 ? subject + "之间有什么联系？请按来源分别列出依据，标明有分歧或无法确定的地方。"
                 : "关于" + subject + "，各份资料分别提到了什么？请标明来源和时间。";
               compose({
@@ -320,7 +409,7 @@ export function BodyPanel({ space, view, entry }: Props) {
             {data.limited && "这里显示部分结果，可搜索全部已分析的实体。"}
             {view === "cloud"
               ? "按文档数、词频与类型排序，兼顾不同文字的名称。选择词语可查看原文与关联。"
-              : "实线来自语句匹配，可能误读同名、时间或立场。可按来源标签分开核对。"}
+              : "实线来自语句匹配，可能误读同名、时间或立场。" + (source ? "" : "可按来源标签分开核对。")}
           </p>}
         </>
       ))}

@@ -3,13 +3,14 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { workspaceApi } from "../../api";
 import { BodyPanel } from "./BodyPanel";
+import { KnowledgeMap } from "./KnowledgeMap";
 import type { BodyEdge, BodyNode } from "./bodyLayout";
 
 const workspace = vi.hoisted(() => ({
   open: vi.fn(), notify: vi.fn(), compose: vi.fn(), options: { model_ids: ["remote"], remember: true },
-  revision: 0, sheet: null as { type: string } | null,
+  revision: 0, sheet: null as { type: string } | null, spaces: [], navigate: vi.fn(),
 }));
-vi.mock("./Workspace", () => ({ useWorkspace: () => workspace }));
+vi.mock("./Workspace", () => ({ useWorkspace: () => workspace, useResource: () => ({ loading: false }) }));
 vi.mock("../../api", () => ({ workspaceApi: vi.fn() }));
 
 // Let requests settle after their AbortSignal fires to simulate competing reads and writes.
@@ -344,11 +345,228 @@ it("distinguishes same-name nodes, translation, co-mention and jumps with no vis
 const departure = { ...sample(), nodes: [group, port], edges: [anchor] };
 const arrival = { ...sample(), nodes: [port, island], edges: [landing] };
 const first = { view: "graph" as const, focus: group.id, tag: "", kind: "" };
+const folio = { item_id: "9bae455a-6841-4bb0-b06c-240b559c18c0", version: 3 };
+const source = { ...folio, title: "暮色纪闻" };
+const single = { item_id: source.item_id, item_version: String(source.version) };
+function scoped(nodes = [group, port], edges = [anchor]) {
+  const restrict = <T extends BodyNode | BodyEdge>(row: T) => ({
+    ...row, evidence: row.evidence.map(e => ({ ...e, ...source })),
+  });
+  return {
+    ...departure, total: 1, ready: 1, tags: [] as string[], source,
+    nodes: nodes.map(restrict), edges: edges.map(restrict),
+  };
+}
 const toggle = () => screen.queryByRole("button", { name: "沿途依据" });
 const relation = () => screen.getByLabelText("关系类型") as HTMLSelectElement;
 const explicit = () => screen.getByLabelText("只看明确关系") as HTMLInputElement;
 const neighborInput = () => screen.getByRole("searchbox", { name: "查找直接邻居" }) as HTMLInputElement;
 const neighborSearch = (value: string) => fireEvent.change(neighborInput(), { target: { value } });
+
+it("remembers only the selected article when leaving the body view and revalidates it before returning", async () => {
+  render(<KnowledgeMap space="s" entry={first} />);
+  const params = { focus: group.id };
+  await (await request("GET", params)).finish({ ...scoped(), source: undefined });
+  fireEvent.click(button("只看此文"));
+  await (await request("GET", { ...params, ...single })).finish(scoped());
+  point(port);
+  const pinned = { focus: port.id, ...single };
+  await (await request("GET", pinned)).finish(scoped([port, island], [landing]));
+  fireEvent.click(button("来源与记忆"));
+  fireEvent.click(button("文章正文"));
+  expect(toggle()).toBeNull();
+  expect(screen.queryByRole("blockquote")).toBeNull();
+  await (await request("GET", pinned)).fail("不可访问", 404);
+  expect(button("解除单篇限制")).toBeTruthy();
+  fireEvent.click(button("解除单篇限制"));
+  await (await request("GET", { focus: port.id })).finish(arrival);
+  fireEvent.click(button("来源与记忆"));
+  fireEvent.click(button("文章正文"));
+  await (await request("GET", { focus: port.id })).finish(arrival);
+  expect(screen.queryByRole("region", { name: "单篇范围" })).toBeNull();
+  expect(pending).toHaveLength(0);
+});
+
+it("carries the restricted article from an embedded view into its full map without dropping the scope", async () => {
+  const space = "11111111-1111-1111-1111-111111111111";
+  const params = { space_id: space, focus: group.id, ...single };
+  render(<KnowledgeMap embedded space={space} entry={{ ...first, source: folio }} />);
+  await (await request("GET", params)).finish(scoped());
+  fireEvent.click(button("主题词云"));
+  fireEvent.click(button("打开知识图谱"));
+  try {
+    expect(location.hash).toBe("#map/" + space + "/body?" +
+      new URLSearchParams({ view: "cloud", focus: group.id, ...single }));
+    expect(workspace.navigate).not.toHaveBeenCalled();
+  } finally {
+    history.replaceState(null, "", location.pathname);
+  }
+});
+
+it("limits an entity to the chosen document, keeps neighbours and both views within it, and clears the trail on exit", async () => {
+  const entry = { ...first, tag: "晨卷" };
+  const { rerender } = render(<BodyPanel space="s" view="graph" entry={entry} />);
+  const original = { focus: group.id, tag: entry.tag };
+  const pinned = { ...original, ...single };
+  await (await request("GET", original)).finish({ ...scoped(), total: 5, ready: 2, source: undefined, tags: ["晨卷"] });
+  const batch = await request("POST", { tag: entry.tag });
+  fireEvent.click(button("只看此文"));
+  expect(batch.signal.aborted).toBe(true);
+  expect(screen.queryByRole("blockquote")).toBeNull();
+  const area = screen.getByRole("region", { name: "单篇范围" });
+  expect(document.activeElement).toBe(area);
+  await (await request("GET", pinned)).finish(scoped());
+  expect(area.textContent).toContain(source.title);
+  expect(area.textContent).toContain("第3版");
+  expect(area.textContent).toContain("同名");
+  expect(screen.queryByRole("button", { name: "只看此文" })).toBeNull();
+  await batch.finish(progress(4));
+  await advance(500);
+  expect(pending).toHaveLength(0);
+  fireEvent.click(button("查找邻居"));
+  neighborSearch(port.label);
+  await advance(250);
+  await (await request("GET", { ...pinned, neighbor: port.label })).finish(scoped());
+  fireEvent.click(button("选择实体 浮筏港"));
+  await (await request("GET", { ...pinned, focus: port.id })).finish(scoped([port, island], [landing]));
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByRole("blockquote").textContent).toBe(anchor.evidence[0].excerpt);
+  rerender(<BodyPanel space="s" view="cloud" entry={entry} />);
+  expect(screen.getByRole("region", { name: "正文词云" })).toBeTruthy();
+  fireEvent.click(button("用这 1 份资料提问"));
+  expect(workspace.compose).toHaveBeenCalledWith(expect.objectContaining({
+    scope: { mode: "items", item_ids: [source.item_id], space_ids: [], edition: "current" },
+    model_ids: ["local"], remember: false, tools_enabled: false,
+  }), expect.stringContaining(port.label));
+  fireEvent.click(button("回到 飞星社"));
+  await (await request("GET", pinned)).finish(scoped());
+  point(port);
+  await (await request("GET", { ...pinned, focus: port.id })).finish(scoped([port, island], [landing]));
+  expect(toggle()).toBeTruthy();
+  fireEvent.click(button("解除单篇限制"));
+  expect(toggle()).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("group", { name: "正文查找与筛选" }));
+  expect(screen.queryByRole("region", { name: "单篇范围" })).toBeNull();
+  expect(screen.queryByRole("blockquote")).toBeNull();
+  await (await request("GET", { ...original, focus: port.id })).finish(arrival);
+  expect(screen.getByRole("blockquote")).toBeTruthy();
+  expect(pending).toHaveLength(0);
+});
+
+it("opens exactly the chosen edge citation, drops earlier hops and limits the local link to the verified revision", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+  const space = "11111111-1111-1111-1111-111111111111";
+  const base = { space_id: space, tag: "晨卷" };
+  const current = { ...base, focus: port.id };
+  const entry = { ...first, tag: base.tag };
+  const onScope = vi.fn();
+  render(<BodyPanel space={space} view="graph" entry={entry} onScope={onScope} />);
+  await (await request("GET", { ...base, focus: group.id })).finish(departure);
+  point(port);
+  const quote = { ...landing.evidence[0], ...source };
+  const other = { ...quote, item_id: "33333333-3333-3333-3333-333333333333", version: 1, title: "早期资料" };
+  await (await request("GET", current)).finish({
+    ...arrival, edges: [{ ...landing, documents: 2, evidence: [other, quote] }],
+  });
+  expect(toggle()).toBeTruthy();
+  fireEvent.click(button("查看关系依据 浮筏港 位于 流光岛"));
+  fireEvent.click(screen.getByText("另有 1 段原文"));
+  const article = button("打开原文 暮色纪闻 第3版").closest("article")!;
+  fireEvent.click(within(article).getByRole("button", { name: "只看此文" }));
+  expect(onScope).toHaveBeenCalledExactlyOnceWith({ ...entry, focus: port.id, source: folio });
+  expect(toggle()).toBeNull();
+  expect(screen.queryByRole("button", { name: /复制本机|提问|打开原文/ })).toBeNull();
+  const restricted = { ...current, ...single };
+  await (await request("GET", restricted)).finish(scoped([port, island], [landing]));
+  expect(screen.queryByText("早期资料")).toBeNull();
+  fireEvent.click(button("查看关系依据 浮筏港 位于 流光岛"));
+  fireEvent.click(button("打开原文 暮色纪闻 第3版"));
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: source.item_id, version: source.version, start: quote.start, end: quote.end,
+  });
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.getByText(/文档编号.*请勿外传/)).toBeTruthy();
+  fireEvent.click(button("复制本机定位链接"));
+  await advance();
+  const hash = "#map/" + space + "/body?" +
+    new URLSearchParams({ view: "graph", tag: base.tag, focus: port.id, ...single });
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(location.origin + "/" + hash);
+  fireEvent.click(button("清除筛选"));
+  await (await request("GET", { ...base, ...single })).finish(scoped([], []));
+  expect(button("解除单篇限制")).toBeTruthy();
+  expect(screen.getByText("当前范围暂无可显示的实体。")).toBeTruthy();
+  expect(pending).toHaveLength(0);
+});
+
+it.each([
+  ["old whole-library response", { source: undefined }],
+  ["another document", { source: { ...source, item_id: "33333333-3333-3333-3333-333333333333" } }],
+  ["another revision", { source: { ...source, version: 4 } }],
+  ["unfinished index", { ready: 0 }],
+  ["unexpected document count", { total: 2 }],
+  ["mixed node citations", { nodes: [group, port] }],
+  ["mixed edge citations", { edges: [anchor] }],
+  ["stale title", { source: { ...source, title: "不应显示的标题" } }],
+])("refuses %s even if the remaining metadata matches, never builds the larger index", async (_, change) => {
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, source: folio }} />);
+  const params = { ...single, focus: group.id };
+  await (await request("GET", params)).finish({ ...scoped(), ...change });
+  expect(screen.getByRole("alert").textContent).toContain("未能核对单篇范围");
+  expect(screen.queryByText(/飞星社|暮色纪闻|不应显示的标题/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /打开原文|提问|复制本机/ })).toBeNull();
+  expect(button("解除单篇限制")).toBeTruthy();
+  await advance(30000);
+  expect(pending).toHaveLength(0);
+  fireEvent.click(button("重试"));
+  await (await request("GET", params)).finish(scoped());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(button("打开原文 暮色纪闻 第3版")).toBeTruthy();
+});
+
+it.each([[404, "不可用"], [409, "尚未就绪"], [502, "无法读取"]] as const)(
+  "discards the document, its questions and trail on %s and retries only the same revision", async (status, message) => {
+    const params = { ...single, tag: "晨卷" };
+    const initial = { ...first, source: folio, tag: "晨卷" };
+    const { rerender } = render(<BodyPanel space="s" view="graph" entry={initial} />);
+    await (await request("GET", { ...params, focus: group.id })).finish(scoped());
+    point(port);
+    const current = { ...params, focus: port.id };
+    await (await request("GET", current)).finish(scoped([port, island], [landing]));
+    fireEvent.click(button("沿途依据"));
+    expect(step(1).getByRole("blockquote")).toBeTruthy();
+    fireEvent.click(button("查找邻居"));
+    neighborSearch("流光");
+    await advance(250);
+    const late = await request("GET", { ...current, neighbor: "流光" });
+    neighborSearch("流光岛");
+    await advance(250);
+    const lookup = { ...current, neighbor: "流光岛" };
+    await (await request("GET", lookup)).fail("不应直接显示的详细消息", status);
+    await late.finish(scoped([port, island], [landing]));
+    expect(late.signal.aborted).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain(message);
+    expect(screen.queryByText(/暮色纪闻|飞星社|浮筏港|不应直接显示/)).toBeNull();
+    expect(toggle()).toBeNull();
+    expect(screen.queryByRole("button", { name: /打开原文|提问|查找邻居/ })).toBeNull();
+    expect(button("解除单篇限制")).toBeTruthy();
+    await advance(30000);
+    expect(pending).toHaveLength(0);
+    fireEvent.click(button("重试"));
+    await advance(250);
+    await (await request("GET", lookup)).finish(scoped([port, island], [landing]));
+    expect(button("用这 1 份资料提问")).toBeTruthy();
+    expect(toggle()).toBeNull();
+    workspace.revision++;
+    rerender(<BodyPanel space="s" view="graph" entry={initial} />);
+    expect(screen.queryByRole("blockquote")).toBeNull();
+    await (await request("GET", current)).fail("旧版本", 404);
+    fireEvent.click(button("解除单篇限制"));
+    await (await request("GET", { focus: port.id, tag: params.tag })).finish(arrival);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pending).toHaveLength(0);
+  },
+);
 
 it("keeps explicit statements but never carries a predicate to the next focus or back", async () => {
   render(<BodyPanel space="s" view="graph" entry={first} />);

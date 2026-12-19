@@ -27,6 +27,7 @@
 
 ## 资料、记忆与检索
 
+- [从出处进入单篇关系图，避免混淆同名人物](memory-workspace/single-source.md)
 - [跨搜索对照文档、补充段落和验证记录](memory-workspace/comparison.md)
 - [正文词云与实体关系](memory-workspace/body-atlas.md) · [设计、测试与限制](memory-workspace/body-atlas-verification.md)
 

@@ -8,7 +8,7 @@ Evidence spans always refer to unmodified Python string offsets in the body.
 import re
 from collections.abc import Iterator
 
-from app.services.body_terms import classify_label
+from app.services.body_terms import GENERIC_PLACES, classify_label
 
 _MAX_RELATIONS = 40
 _MAX_CLAUSE = 200
@@ -122,7 +122,8 @@ _VERBS = _aliases(
         "出身于": "出身于|出身於|出自|来自于|来自|來自|was born into|comes from|hails from",
         "出生于": "出生于|出生於|生于|生於|was born in|was born at",
         "发生于": "发生于|發生於|发生在|發生在|爆发于|爆發於|took place at|took place in|occurred in",
-        "统治": "统治|統治|统治着|統治著|rules|ruled",
+        "统治": "统治|統治|统治着|統治著|rules",
+        "曾统治": "ruled|formerly ruled|once ruled",
         "隶属于": "隶属于|隸屬於|隶属|隸屬|belongs to",
         "效忠": "效忠于|效忠於|效忠|宣誓效忠|is sworn to|was sworn to|swore allegiance to|serves",
         "位于": "位于|位於|坐落在|坐落于|坐落於|地处|地處|lies in|is located in|is situated in|stands in",
@@ -271,9 +272,11 @@ _OFFICE = re.compile(
     rf"(?:这使得)?{_ZH}(?:出任|担任|成为|被任命为|当选为)了?"
     rf"(?:第[零一二三四五六七八九十百千\d]{{1,8}}任)?{_ZH}的?(?:总司令|首席指挥官|指挥官|队长|军团长)"
 )
-_HEAD = re.compile(rf"{_ZH}(曾任|曾是|是){_HOUSE}的?(前任|现任)?(?:族长|家主)")
+_HEAD = re.compile(rf"{_ZH}(曾[经經]?)?(任|担任|出任|是){_HOUSE}的?(前任|现任)?(?:族长|家主)")
 _HEAD_REVERSE = re.compile(rf"{_HOUSE}的(现任|前任)(?:族长|家主)是{_ZH}")
-_EN_HEAD = re.compile(rf"{_EN} (was|is) the (?:(former|current) )?head of {_EN}")
+_EN_HEAD = re.compile(
+    rf"{_EN} (was|is|served as) (?:the )?(?:(former|current) )?head of (?:the )?{_EN}"
+)
 _EN_PAST_HEAD = re.compile(rf"{_EN}['’]s head was {_EN}")
 _RAISED = re.compile(rf"{_ZH}由{_ZH}(?:在{_ZH})?(?:抚养|撫養)(长大|長大)?")
 _GROW = re.compile(rf"{_ZH}在{_ZH}(?:长大|長大)")
@@ -336,8 +339,10 @@ _PARENT_AFTER = re.compile(
 )
 _RULED = re.compile(
     rf"{_ZH}(?:[数几一二三四五六七八九十百千\d]{{1,8}}年来)?(?:历来|一直|长期|世代)?"
-    rf"由(?:[\u3400-\u9fff]{{2,12}}的)?{_HOUSE}(?:统治|統治)"
+    rf"(曾[经經]?)?由(?:[\u3400-\u9fff]{{2,12}}的)?{_HOUSE}(?:统治|統治)"
 )
+_ONCE_RULED = re.compile(rf"{_HOUSE}(?:曾[经經]?[统統]治[过過]?|[统統]治[过過]){_ZH}")
+_EN_RULED = re.compile(rf"{_EN} (was|were|is|are) (formerly )?ruled by {_EN}")
 _RULER = re.compile(rf"{_ZH}的(?:统治|統治)家族是{_HOUSE}")
 _EVENT = re.compile(
     rf"{_ZH}是(?:发生在|发生于|發生於)?{_ZH}(?:期间|中)(?:规模最大|最大|最早|最后)?的"
@@ -386,18 +391,21 @@ def _capital_role(verb: str) -> str:
 
 def _leadership(clause: str) -> tuple[str, str, str] | None:
     if m := _HEAD.fullmatch(clause):
-        if m[2] == "是" and not m[4]:
+        if not m[2] and m[3] == "是" and not m[5]:
             return None  # Admit the longer form with an additional title below.
-        member, house, when = m[1], m[3], m[4] or m[2]
+        member, house, when = m[1], m[4], "曾任" if m[2] else m[5]
     elif m := _HEAD_REVERSE.fullmatch(clause):
         member, house, when = m[3], m[1], m[2]
     elif m := _EN_HEAD.fullmatch(clause):
-        member, house, when = m[1], m[4], m[3] or m[2]
+        member, house, when = m[1], m[4], m[3] if m[2] == "is" else "was"
     elif m := _EN_PAST_HEAD.fullmatch(clause):
         member, house, when = m[2], m[1], "was"
     else:
         return None
-    if when in ("former", "was", "前任", "曾任", "曾是"):
+    past = when in ("former", "was", "前任", "曾任")
+    if " head " in clause and classify_label(house) == "group":
+        return member, "曾任职于" if past else "任职于", house
+    if past:
         return member, "曾任族长", house
     return house, "现任族长" if when in ("current", "现任") else "族长", member
 
@@ -510,8 +518,17 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
     if "家族" in clause and (m := _FIEF_IN.fullmatch(clause)):
         yield m[1], "封地所在", m[2]
         return
-    if "治" in clause and ((m := _RULED.fullmatch(clause)) or (m := _RULER.fullmatch(clause))):
+    if "治" in clause and (m := _RULED.fullmatch(clause)):
+        yield m[3], "曾统治" if m[2] else "统治", m[1]
+        return
+    if "治" in clause and (m := _ONCE_RULED.fullmatch(clause)):
+        yield m[1], "曾统治", m[2]
+        return
+    if "治" in clause and (m := _RULER.fullmatch(clause)):
         yield m[2], "统治", m[1]
+        return
+    if " ruled by " in clause and (m := _EN_RULED.fullmatch(clause)):
+        yield m[4], "曾统治" if m[2] in ("was", "were") or m[3] else "统治", m[1]
         return
     if clause.endswith(("役", "斗", "突", "之一")) and (m := _EVENT.fullmatch(clause)):
         yield m[1], "属于", m[2]
@@ -554,10 +571,16 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
             yield m[2], "分支", m[1]
             return
         if m := _HOUSE_AT.fullmatch(clause):
-            if m[1]:
+            family = m[2]
+            prefix, _, branch = family.partition("的")
+            if branch and prefix in GENERIC_PLACES:
+                # A settlement description is neither a branch name nor
+                # evidence that its owner is another geographical location.
+                family = branch
+            elif m[1] and not _TITLE.search(m[1]):
                 yield m[2], "地域关联", m[1]
             relation = "来自" if m[3] else "地域关联"
-            yield m[2], "统治" if m[5].startswith(("统治", "統治")) else relation, m[4]
+            yield family, "统治" if m[5].startswith(("统治", "統治")) else relation, m[4]
             return
         if m := _FROM.fullmatch(clause):
             yield m[1], "出身于", m[2]
@@ -605,7 +628,7 @@ _TYPES = {
     **dict.fromkeys(_EQUIPMENT, (("person",), ("object",))),
     "获赠": (("person",), ("object",)),
     "赠出": (("person",), ("object",)),
-    "统治": (("house",), _AREA),
+    **dict.fromkeys(("统治", "曾统治"), (("house",), _AREA)),
     "封地所在": (("house",), _AREA),
     "加入": (("person",), ("group", "house")),
     "选择加入": (("person",), ("group", "house")),
@@ -646,7 +669,7 @@ _TYPES = {
     "敌对": (_ACTOR, _ACTOR),
 }
 _PEOPLE = (("person",), ("person",))
-_SKIP = set(
+_SKIP = GENERIC_PLACES | set(
     "对手 甚至 安全 其他人 其父 此时 曾经 现在 目前 前任 "
     "我 你 他 她 它 我们 他们 她们 自己 两人 双方 此人 对方 前者 后者 有人 人们 "
     "父亲 母亲 妻子 丈夫 儿子 女儿 兄弟 姐妹 领主 国王 骑士 家族 城堡 这里 当地 此地 "
@@ -722,6 +745,7 @@ def _kind(
     if _NOT_NAME.search(label) and not (
         "house" in allowed
         and re.fullmatch(_QUALIFIED, label)
+        and label.partition("的")[0] not in GENERIC_PLACES
         and not _NOT_NAME.search(label.replace("的", ""))
         and (label == subject or classify_label(label.partition("的")[0]) in _AREA)
     ):
@@ -840,6 +864,47 @@ def _scene(sentence: str):
         yield m[3], "曾任职于" if m[1] in ("former", "late") else "任职于", m[2]
 
 
+_AUTHORITY = re.compile(r"族长|家主|[统統]治| head | rule[sd] ")
+_ERA = rf"(?:the )?(?:reign of )?{_EN_NAME}"
+_PAST_INTRO = re.compile(rf"\s*(?:历史上|当时|昔日|过去|Historically|During {_ERA})[,，]\s*")
+_PAST_LEAD = re.compile(r"^(?:历史上(?:的)?|昔日的?|过去的?)")
+_RULE_END = (
+    r"(?:直到|直至)[^，,]{0,42}(?:战败|落败|败北|被击败|覆灭|灭亡)(?:为止)?"
+    r"| until (?:their defeat|they were defeated|its fall)"
+)
+_PAST_END = re.compile(rf"(?: during {_ERA}|{_RULE_END})$")
+_PAST_ASIDE = re.compile(
+    rf"(?:[,，]\s*(?:{_RULE_END})|"
+    rf"(?:, (?:and )?(?:Lord|Lady|Warden|Protector) of (?:the )?{_EN_NAME}){{1,3}} during {_ERA})"
+    r"(?=$|[,，])"
+)
+
+
+def _dated_authority(sentence: str, start: int, end: int, clause: str):
+    """Keep the qualifier in the quote. Never scan a second person's clause for dates."""
+    offset, tail = start, end
+    if start and start <= _MAX_CLAUSE and _PAST_INTRO.fullmatch(sentence, 0, start):
+        offset = 0
+    if aside := _PAST_ASIDE.match(sentence, end):
+        tail = aside.end()
+    core = _PAST_END.sub("", _PAST_LEAD.sub("", clause))
+    if (offset == start and tail == end and core == clause) or not core:
+        return None
+    if tail - offset > _MAX_CLAUSE:
+        # Do not assert an undated office when its full evidence cannot fit.
+        return start, end, clause, ()
+    for left, role, right in _statements(core):
+        if role in ("族长", "现任族长"):
+            return offset, tail, core, [(right, "曾任族长", left)]
+        if role == "统治":
+            return offset, tail, core, [(left, "曾统治", right)]
+        if " head " in core and role in ("任职于", "曾任职于"):
+            return offset, tail, core, [(left, "曾任职于", right)]
+        if role in ("曾任族长", "曾统治"):
+            return offset, tail, core, [(left, role, right)]
+    return None
+
+
 def _readings(sentence: str):
     # Local parentheses can be complete even in a long list. Keep each
     # qualifier with its own area and still vet the whole sentence below.
@@ -861,6 +926,11 @@ def _readings(sentence: str):
             continue
         if "是" in clause:
             clause = re.sub(r"\s*[,，]?\s*是", "是", clause)
+        if _AUTHORITY.search(clause) and (
+            dated := _dated_authority(sentence, match.start(), match.end(), clause)
+        ):
+            yield dated
+            continue
         yield match.start(), match.end(), clause, _statements(clause)
 
 
@@ -891,9 +961,10 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
             # If an article explicitly uses a place-qualified family name,
             # keep it intact. Several branches can share the same surname.
             if (
-                predicate in ("来自", "地域关联", "统治")
+                predicate in ("来自", "地域关联", "统治", "曾统治")
                 and subject.endswith("的" + left)
                 and original.startswith(subject)
+                and subject.partition("的")[0] not in GENERIC_PLACES
                 and re.fullmatch(_QUALIFIED, subject)
             ):
                 left = subject
@@ -924,7 +995,7 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
                 strict=predicate in _PERSONAL_EVENTS
                 or predicate in _EQUIPMENT
                 or (predicate in _BELIEF and not deity)
-                or predicate in ("发生于", "统治", "位于", "封地所在", "主要信仰")
+                or predicate in ("发生于", "统治", "曾统治", "位于", "封地所在", "主要信仰")
                 or predicate.endswith("首府"),
                 subject=subject,
             )
@@ -1041,6 +1112,8 @@ _NOT_TRANSLATION = re.compile(
 
 def _translation(subject: str, sentence: str, base: int) -> dict | None:
     """Record a literal pairing, never merge entities by name or infer identity."""
+    if subject.partition("的")[0] in GENERIC_PLACES:
+        return None
     match = _PAIR_NAME.match(sentence)
     if not match or _label(match[1]) != subject or match.end() - match.start(1) > _MAX_CLAUSE:
         return None

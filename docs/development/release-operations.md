@@ -51,8 +51,11 @@ uv run --locked --extra dev alembic current
 cd ..
 ```
 
-The required migration is `0016_body_atlas`. The 2.2.0 through 2.2.3
-clients use extraction versions 1 through 4 respectively. Close the previous
+The required migration is `0016_body_atlas`. The 2.2.0 through 2.2.4
+clients use extraction versions 1 through 5 respectively. A 2.2.4
+single-document link needs its exact current revision and index. Let the
+ordinary, unpinned map finish indexing first. Use the same backend and web
+build. Older clients cannot interpret single-document links. Close the previous
 process and install the verified client. On first visit to each scope, old
 derived rows stay hidden while the app rebuilds them in batches. Rolling
 back to an earlier 2.2.x release also triggers this rebuild without changing the

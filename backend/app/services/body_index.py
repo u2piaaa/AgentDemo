@@ -18,7 +18,7 @@ from app.services.memory_extract import sensitive
 
 # Bump this whenever extraction rules change. Old rows are invisible until their
 # documents have been atomically reprocessed, independently of the DB revision.
-ALGORITHM = 4
+ALGORITHM = 5
 KINDS = {"house", "person", "place", "region", "event", "culture", "object", "group", "topic"}
 BATCH_DOCS = 160
 BATCH_CHARS = 640_000

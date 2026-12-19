@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import {
   ArrowLeft, ArrowRight, BookOpen, Box, CalendarDays, ChevronLeft, ChevronRight, Crosshair,
-  Flag, Focus, Globe2, Landmark, ListFilter, MessageSquarePlus, MapPin, Minus, Plus, Search, UserRound, Users,
+  FileSearch, Flag, Focus, Globe2, Landmark, ListFilter, MessageSquarePlus, MapPin, Minus, Plus, Search, UserRound, Users,
   Waypoints, type LucideIcon,
 } from "lucide-react";
 import {
@@ -9,6 +9,7 @@ import {
   type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
 } from "./bodyLayout";
 import { findMatches } from "./passages";
+import { validSource } from "./bodyLink";
 import "./map.css";
 import "./bodyAtlas.css";
 
@@ -31,6 +32,7 @@ type Props = {
   browse?: Browse;
   filters?: Filters;
   onAsk?: (sources: BodyEvidence[], labels: string[]) => void;
+  onLimit?: (source: BodyEvidence, focus: string) => void;
   onFocus: (id: string) => void;
   onFollow?: (id: string, via?: BodyEdge) => void;
   onOpen: (evidence: BodyEvidence) => void;
@@ -315,21 +317,32 @@ function markedExcerpt(text: string, labels: string[]) {
   return [...parts, text.slice(offset)];
 }
 
-function Sources({ evidence, labels, onOpen, onAsk }: {
+function Sources({ evidence, labels, onOpen, onAsk, onLimit }: {
   evidence: BodyEvidence[];
   labels: string[];
   onOpen: Props["onOpen"];
   onAsk?: Props["onAsk"];
+  onLimit?: (source: BodyEvidence) => void;
 }) {
+  const base = useId();
   function source(e: BodyEvidence, i: number) {
+    const id = base + "-" + i;
+    const canLimit = onLimit && validSource(e);
     return (
       <article className="atlas-source" key={i}>
-        <button type="button" onClick={() => onOpen(e)} aria-label={"打开原文 " + e.title + " 第" + e.version + "版"}>
+        <button id={id} type="button" onClick={() => onOpen(e)} aria-label={"打开原文 " + e.title + " 第" + e.version + "版"}>
           <BookOpen size={15} aria-hidden="true" />
           <strong>{e.title}</strong>
           <span>第{e.version}版</span>
         </button>
-        {!!e.tags.length && <div>{e.tags.map((tag, j) => <span key={j}>{tag}</span>)}</div>}
+        {(!!e.tags.length || canLimit) && <div>
+          {e.tags.map((tag, j) => <span key={j}>{tag}</span>)}
+          {canLimit && (
+            <button className="atlas-limit" type="button" aria-describedby={id} onClick={() => onLimit(e)}>
+              <FileSearch size={14} aria-hidden="true" />只看此文
+            </button>
+          )}
+        </div>}
         <blockquote>{markedExcerpt(e.excerpt, labels)}</blockquote>
       </article>
     );
@@ -370,7 +383,7 @@ function EntityLink({ node, onFocus, frequency }: {
   );
 }
 
-function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: Props & {
+function Inspector({ data, focus, view, edge, onOpen, onAsk, onLimit, select, onFocus }: Props & {
   edge?: BodyEdge;
   select: (next?: BodyEdge) => void;
 }) {
@@ -419,11 +432,12 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: 
             <EntityLink node={nodes.get(edge.right)!} onFocus={onFocus} />
           </div>
           <Sources evidence={edge.evidence} labels={[nodes.get(edge.left)!.label, nodes.get(edge.right)!.label]}
-            onOpen={onOpen} onAsk={onAsk} />
+            onOpen={onOpen} onAsk={onAsk} onLimit={onLimit && (e => onLimit(e, focus || edge.left))} />
         </>
       ) : (
         <>
-          {subject && <Sources evidence={subject.evidence} labels={[subject.label]} onOpen={onOpen} onAsk={onAsk} />}
+          {subject && <Sources evidence={subject.evidence} labels={[subject.label]} onOpen={onOpen} onAsk={onAsk}
+            onLimit={onLimit && (e => onLimit(e, subject.id))} />}
           {!!list.length && (
             <div className="atlas-links">
               <h4>{showEdges ? "关系" : "实体"} · {list.length}</h4>

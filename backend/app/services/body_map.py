@@ -5,16 +5,19 @@ from contextlib import asynccontextmanager
 import re
 from uuid import UUID
 
+from fastapi import HTTPException
 from sqlalchemy import Numeric, case, func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
+    BodyIndex,
     BodyLink as Edge,
     BodyTerm as Term,
     KnowledgeDocument as Doc,
     LibraryItem as Item,
+    MemorySpace,
 )
-from app.services.body_index import eligibility, normalize, progress, scoped
+from app.services.body_index import eligibility, indexed, normalize, progress, scoped
 from app.services.library import require_spaces
 from app.services.memory_extract import sensitive
 
@@ -300,6 +303,37 @@ async def projection_plan(db: AsyncSession):
         await db.execute(text("SET LOCAL plan_cache_mode = auto"))
 
 
+async def _source(db, owner, space, tag, item_id, item_version):
+    """Resolve an accessible current revision before disclosing even its indexing status."""
+    statement = (
+        select(
+            Doc.id,
+            Doc.item_id,
+            Doc.version,
+            Doc.title,
+            Doc.updated_at,
+            Item.tags,
+            BodyIndex.redacted,
+        )
+        .select_from(Doc)
+        .join(Item, Item.id == Doc.item_id)
+        .outerjoin(BodyIndex, indexed())
+        .where(*eligibility(owner, space, tag), Item.id == item_id, Doc.version == item_version)
+    )
+    if space:
+        statement = statement.where(
+            select(MemorySpace.id)
+            .where(MemorySpace.id == space, MemorySpace.user_id == owner)
+            .exists()
+        )
+    row = (await db.execute(statement)).one_or_none()
+    if row is None or sensitive(row.title):
+        raise HTTPException(404, "当前范围内找不到这份资料或版本")
+    if row.redacted is None:
+        raise HTTPException(409, "这份资料的正文索引尚未就绪，请返回后更新索引。")
+    return row
+
+
 async def body_map(
     db: AsyncSession,
     owner: UUID,
@@ -310,19 +344,56 @@ async def body_map(
     kind: str = "",
     *,
     neighbor: str = "",
+    item_id: UUID | None = None,
+    item_version: int | None = None,
 ):
-    await require_spaces(db, owner, [space] if space else [])
+    if (item_id is not None or item_version is not None) and (
+        not isinstance(item_id, UUID)
+        or type(item_version) is not int
+        or not 1 <= item_version <= 2_147_483_647
+    ):
+        raise HTTPException(422, "请同时指定资料和有效的版本号")
+    if item_id is None:
+        await require_spaces(db, owner, [space] if space else [])
     async with projection_plan(db):
-        return await _project(db, owner, space, tag, query, focus, kind, normalize(neighbor))
+        corpus = scoped(owner, space, tag)
+        if item_id is None:
+            status = await progress(db, owner, space, tag)
+            status["tags"] = await tags(db, owner, space)
+        else:
+            source = await _source(db, owner, space, tag, item_id, item_version)
+            corpus = corpus.where(
+                Item.id == item_id,
+                Doc.id == source.id,
+                Doc.version == item_version,
+                Doc.updated_at == source.updated_at,
+            )
+            status = {
+                "total": 1,
+                "ready": 1,
+                "redacted": int(source.redacted),
+                "tags": [tag] if tag and not sensitive(tag) else [],
+                "source": {
+                    "item_id": str(source.item_id),
+                    "version": source.version,
+                    "title": source.title,
+                },
+            }
+        result = await _project(
+            db, corpus.subquery(), status, query, focus, kind, normalize(neighbor)
+        )
+        # Separate ranking and excerpt queries must not outlive a revision, scope or index change.
+        if item_id is not None and source != await _source(
+            db, owner, space, tag, item_id, item_version
+        ):
+            raise HTTPException(404, "当前范围内找不到这份资料或版本")
+        return result
 
 
-async def _project(db: AsyncSession, owner, space, tag, query, focus, kind, target):
-    status = await progress(db, owner, space, tag)
-    labels = await tags(db, owner, space)
-    result = {**status, "tags": labels, "nodes": [], "edges": [], "limited": False}
+async def _project(db: AsyncSession, corpus, status, query, focus, kind, target):
+    result = {**status, "nodes": [], "edges": [], "limited": False}
     if not status["ready"]:
         return result
-    corpus = scoped(owner, space, tag).subquery()
     nodes, edges, limited = await choose(db, corpus, normalize(query), focus, kind, target)
     sources = await evidence(db, corpus, [n["id"] for n in nodes])
     typed = {normalize(n["label"]) for n in nodes if n["kind"] != "topic" and sources[n["id"]]}

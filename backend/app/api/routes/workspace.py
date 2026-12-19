@@ -97,19 +97,40 @@ async def index_body(
 
 @router.get("/body-map")
 async def body_projection(
-    user: CurrentUser, db: DB, response: Response,
-    space_id: UUID | None = None, tag: AtlasTag = "",
+    user: CurrentUser,
+    db: DB,
+    request: Request,
+    response: Response,
+    space_id: UUID | None = None,
+    tag: AtlasTag = "",
     q: str = Query("", max_length=108, pattern=r"^[^\x00]*$"),
     focus: str = Query("", max_length=144, pattern=r"^[^\x00]*$"),
     kind: str = Query("", max_length=12),
     neighbor: str = Query("", max_length=108, pattern=r"^[^\x00]*$"),
+    item_id: UUID | None = None,
+    item_version: int | None = Query(None, ge=1, le=2_147_483_647),
 ):
+    if any(len(request.query_params.getlist(k)) > 1 for k in ("item_id", "item_version")):
+        raise HTTPException(422, "只能指定一篇资料及其版本")
+    if item_version is not None and not request.query_params["item_version"].isdecimal():
+        raise HTTPException(422, "资料版本必须是正整数")
     if neighbor.strip() and not focus.strip():
         raise HTTPException(422, "请先选择要查找邻居的实体")
     if kind and kind not in KINDS:
         raise HTTPException(422, "未知的正文实体类别")
     response.headers["Cache-Control"] = "no-store"
-    return await body_map(db, user.id, space_id, tag, q, focus, kind, neighbor=neighbor)
+    return await body_map(
+        db,
+        user.id,
+        space_id,
+        tag,
+        q,
+        focus,
+        kind,
+        neighbor=neighbor,
+        item_id=item_id,
+        item_version=item_version,
+    )
 
 
 @router.get("/knowledge-map")
