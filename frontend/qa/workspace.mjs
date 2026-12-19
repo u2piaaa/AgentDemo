@@ -107,7 +107,16 @@ async function bodyMap() {
   try {
     const dialog = q("dialog");
     const start = calls().length;
+    await b("新建空间").click();
+    await b("项目", dialog).click();
+    await page.getByLabel("空间名称").fill("潮汐图册");
+    await b("创建空间", dialog).click();
+    await b("在这里提问").waitFor();
+    await dialog.waitFor({ state: "hidden" });
     await b("知识图谱").click();
+    await page.getByLabel("图谱空间").selectOption({ label: "潮汐图册" });
+    const space = await page.getByLabel("图谱空间").inputValue();
+    assert.match(space, /^[a-f0-9-]{36}$/);
     for (const [edition, town] of [["初版", "雨鸣堡"], ["改编", "松竹堡"]]) {
       await b("写笔记").click();
       await dialog.getByLabel("标题", { exact: true }).fill(edition + "·航海志");
@@ -182,7 +191,54 @@ async function bodyMap() {
     await q(".citation-list details").first().waitFor();
     assert.match(await q(".citation-list").first().innerText(), /初版·航海志/);
     assert.doesNotMatch(await q(".message-list").innerText(), /松竹堡/);
+    // Open two independent locations in the same space. The clipboard belongs to
+    // this throw-away browser profile and never touches the host clipboard.
+    const path = new URL(page.url()).origin + "/#map/" + space + "/body?";
+    const anchor = path + new URLSearchParams({
+      view: "graph", tag: "初版", kind: "place", focus: "house:银隼家族",
+    });
+    await page.goto(anchor);
+    await first.waitFor();
+    assert.equal(await label("实体类别").inputValue(), "place");
+    assert.equal(await other.count(), 0);
+    await q('[data-entity="place:雨鸣堡"]').click();
+    await b("回到 银隼家族").waitFor();
+    await q('[data-entity="region:雾枝郡"]').click();
+    await b("回到 雨鸣堡").waitFor();
+    await b("回到 银隼家族").click();
+    await first.waitFor();
+    assert.equal(await label("实体类别").inputValue(), "place");
+    assert.equal(await q(".atlas-recent").count(), 0);
+    await q('[data-entity="place:雨鸣堡"]').click();
+    await b("回到 银隼家族").waitFor();
+    await label("按来源标签筛选").selectOption({ label: "改编" });
+    await q(".body-count").filter({ hasText: "1 / 1" }).waitFor();
+    assert.equal(await q(".atlas-recent").count(), 0);
+    await page.reload();
+    await first.waitFor();
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        writeText: async (text) => { window.savedLocalLink = text; },
+      } });
+    });
+    await b("复制本机定位链接").click();
+    assert.equal(await page.evaluate(() => window.savedLocalLink), anchor);
+    const cloudLink = path + new URLSearchParams({ view: "cloud", tag: "改编", kind: "house" });
+    await page.goto(cloudLink);
+    await q('.atlas-word[data-entity="house:银隼家族"]').waitFor();
+    assert.equal(await label("按来源标签筛选").inputValue(), "改编");
+    assert.equal(await label("实体类别").inputValue(), "house");
+    assert.equal(await first.count(), 0);
+    await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error("blocked"); }; });
+    await b("复制本机定位链接").click();
+    assert.equal(await label("本机定位链接，请手动复制").inputValue(), cloudLink);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await scan("Local link in a narrow document map");
+    await page.goBack();
+    await first.waitFor();
+    assert.equal(await label("按来源标签筛选").inputValue(), "初版");
     assert.equal(calls().length, start, "Indexing and exploration must never call an LLM");
+    console.log("PASS same-space location, typed neighbour, source tag, manual link and browser back");
     console.log("PASS document body cloud, typed relations, edition filters, original Unicode citation, mobile");
   } catch (error) {
     await capture(page, "body-failure");

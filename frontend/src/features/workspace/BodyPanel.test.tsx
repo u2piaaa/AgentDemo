@@ -63,6 +63,17 @@ function sample(label = "逐灯者", version = 2, ready = 5) {
   };
 }
 
+it("opens a saved neighbour filter then clears its source and centre together", async () => {
+  const entry = { view: "graph" as const, focus: "keeper", kind: "place", tag: "暮卷" };
+  render(<BodyPanel space="s" view="graph" entry={entry} />);
+  const params = { focus: "keeper", kind: "place", tag: "暮卷" };
+  await (await request("GET", params)).finish(sample());
+  expect((screen.getByLabelText("按来源标签筛选") as HTMLSelectElement).value).toBe("暮卷");
+  fireEvent.click(button("清除筛选"));
+  await (await request("GET")).finish(sample());
+  expect(screen.queryByRole("button", { name: "清除筛选" })).toBeNull();
+});
+
 it("pauses an in-flight batch, waits for resume and retries a failed write to completion", async () => {
   render(<BodyPanel space="s" view="graph" />);
   await (await request("GET")).finish(sample("逐灯者", 2, 1));

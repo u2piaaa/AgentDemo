@@ -5,7 +5,7 @@ import {
   Waypoints, type LucideIcon,
 } from "lucide-react";
 import {
-  bodyCloud, bodyGraph, filterProjection, relation,
+  bodyCloud, bodyGraph, filterProjection, rankNames, relation,
   type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
 } from "./bodyLayout";
 import { findMatches } from "./passages";
@@ -133,7 +133,7 @@ function Canvas({ data, focus, view, edge, select, onFocus, clear }: CanvasProps
     const text = kinds[node.kind][0] + " " + node.label + "，" + node.mentions + " 次提及，" + node.documents + " 份资料";
     return {
       "aria-label": text, "aria-pressed": focus === node.id, "data-entity": node.id,
-      "data-hue": kinds[node.kind][1], title: text,
+      "data-hue": kinds[node.kind][1], "data-exact": node.exact || undefined, title: text,
       onClick: () => onFocus(node.id),
       onMouseEnter: () => setHover(node.id), onMouseLeave: () => setHover(""),
       onFocus: () => setHover(node.id), onBlur: () => setHover(""),
@@ -315,7 +315,7 @@ function EntityLink({ node, onFocus, frequency }: {
       aria-label={"聚焦 " + node.label} onClick={() => onFocus(node.id)}>
       <Icon size={16} aria-hidden="true" />
       <strong>{node.label}</strong>
-      <small>{frequency ? node.mentions + " 次" : kind}</small>
+      <small>{node.exact ? "完整匹配" : frequency ? node.mentions + " 次" : kind}</small>
       <Crosshair size={15} aria-hidden="true" />
     </button>
   );
@@ -329,8 +329,9 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: 
   const nodes = new Map(data.nodes.map(n => [n.id, n]));
   const subject = nodes.get(focus);
   const showEdges = !!data.edges.length && (!!subject || view === "graph");
+  const equivalents = subject ? data.edges.filter(e => !e.inferred && e.predicate === "文中对译") : [];
   const list = showEdges ? data.edges : subject ? [] : view === "cloud"
-    ? [...data.nodes].sort((a, b) => b.score - a.score || b.mentions - a.mentions) : data.nodes;
+    ? [...data.nodes].sort(rankNames) : data.nodes;
   const label = edge ? (edge.inferred ? "共同提及" : "明确陈述")
     : subject ? kinds[subject.kind][0] : "本图概览";
   const title = edge ? relation(edge) : subject?.label ??
@@ -341,13 +342,23 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: 
         <span>{label}</span>
         <h3>{title}</h3>
         {edge ? (
-          <p>{edge.documents} 份资料{edge.inferred ? " · 仅在同一段落提及，不能据此确定具体关系。" : ""}</p>
+          <p>{edge.documents} 份资料{edge.inferred ? " · 仅在同一段落提及，不能据此确定具体关系。"
+            : edge.predicate === "文中对译" ? " · 名称在文中并列标注，两个名称各自保留来源。" : ""}</p>
         ) : subject ? (
           <p>{subject.mentions} 次提及 · {subject.documents} 份资料</p>
         ) : (
           <p>{showEdges ? "选中一条关系核对原文，或点击节点查看出处。" : "选择实体查看原文和出处。"}</p>
         )}
       </div>
+      {!edge && equivalents.length > 0 && (
+        <div className="atlas-translations">
+          {equivalents.slice(0, 3).map(pair => {
+            const name = nodes.get(pair.left === focus ? pair.right : pair.left)?.label;
+            return <button key={pair.left + "/" + pair.right} className="text-link" type="button"
+              onClick={() => select(pair)}>核对译名 · {name}</button>;
+          })}
+        </div>
+      )}
       {edge ? (
         <>
           <button type="button" className="text-link" onClick={() => select()}>

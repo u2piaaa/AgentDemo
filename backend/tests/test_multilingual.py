@@ -81,3 +81,62 @@ def test_model_subdirectory_can_be_supplied_for_local_checkout(tmp_path: Path, m
     assets = tmp_path / "runtime" / "models" / local.MODEL_ID
     assets.mkdir(parents=True)
     assert local.directory() == assets
+
+
+@pytest.mark.parametrize(
+    "scores, expected", [([0.90, 0.66, 0.88, 0.86], 1), ([0.90, 0.82, 0.88, 0.86], 0)]
+)
+async def test_window_support_resolves_weak_peaks_but_preserves_strong_matches(
+    monkeypatch, scores, expected
+):
+    monkeypatch.setattr(local, "available", lambda: True)
+    lead = "A meeting to discuss the evening service was arranged. " * 7
+    noise = "The canteen subsequently placed an order for extra chairs. " * 6
+    action = "The duty manager assigned a replacement for the evening run. " * 6
+    detail = "The replacement service stops by the back entrance after six. " * 5
+    sections = [lead + noise, action + detail, "The office sells postcards."]
+    calls = []
+
+    def encode(query, passages, deadline):
+        calls.append(passages)
+        return [*scores, 0.65]
+
+    monkeypatch.setattr(local, "run", encode)
+    found = await local.best("晚班的替代服务停靠哪里？", {"record": sections})
+    assert calls == [[lead.strip(), noise.strip(), action.strip(), detail.strip(), sections[2]]]
+    assert found["record"][0] == expected
+
+
+async def test_repeated_tail_prefers_complete_context_only_in_that_document(monkeypatch):
+    monkeypatch.setattr(local, "available", lambda: True)
+    shared = "The archive entry has the revised address. ".ljust(120)
+    tail = shared + "\nCC BY-SA"
+    preceding = "The new terminal is near the gym. " + shared
+    sections = {
+        "overlap": [preceding, tail],
+        "independent": ["Separate offices.", tail],
+    }
+    monkeypatch.setattr(local, "run", lambda *args: [0.79, 0.91, 0.7, 0.91])
+    result = await local.best("Where is the revised address?", sections)
+    assert result["overlap"] == (0, pytest.approx(0.91))
+    assert result["independent"] == (1, pytest.approx(0.91))
+
+
+async def test_removes_only_the_clipped_repeat_and_keeps_new_tail_evidence(monkeypatch):
+    monkeypatch.setattr(local, "available", lambda: True)
+    shared = "iver completed the first delivery. ".ljust(120)
+    first = "The designated dr" + shared
+    remainder = "The next delivery was cancelled because of snow."
+    last = shared + remainder
+    calls = []
+
+    def encode(query, passages, deadline):
+        calls.append(passages)
+        return [0.68, 0.9]
+
+    monkeypatch.setattr(local, "run", encode)
+    sections = {"round": [first, last]}
+    result = await local.best("为什么取消第二次配送？", sections)
+    assert result["round"][0] == 1
+    assert calls == [[first.strip(), remainder]]
+    assert sections["round"] == [first, last]

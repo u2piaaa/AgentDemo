@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { BookOpen, CirclePause, CirclePlay, RefreshCw, Search } from "lucide-react";
+import { BookOpen, CirclePause, CirclePlay, Link2, RefreshCw, Search } from "lucide-react";
 import { workspaceApi } from "../../api";
 import { BodyAtlas, BodyKindSelect, type BodyProjection } from "./BodyAtlas";
+import { bodyLink, type BodyEntry } from "./bodyLink";
 import { Empty, Status } from "./Shared";
 import { useWorkspace } from "./Workspace";
 import { errorText, selectionOptions } from "./types";
@@ -10,7 +11,8 @@ import "./bodyPanel.css";
 type Progress = { total: number; ready: number; redacted: number };
 type Projection = BodyProjection & Progress & { tags: string[]; limited: boolean };
 type Snapshot = { selection: string; focus: string; value: Projection };
-type Props = { space: string; view: "graph" | "cloud" };
+type Visit = { id: string; label: string; neighbors: string };
+type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry };
 
 function indexPath(scope: string, tag: string) {
   const params = new URLSearchParams();
@@ -19,13 +21,40 @@ function indexPath(scope: string, tag: string) {
   return params;
 }
 
-export function BodyPanel({ space, view }: Props) {
+function LocalLink({ space, entry }: { space: string; entry: BodyEntry }) {
+  const { notify } = useWorkspace();
+  const [manual, showManual] = useState("");
+  const fragment = bodyLink(space, entry);
+  if (!fragment || !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) return null;
+  const address = location.origin + "/" + fragment;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(address);
+      showManual("");
+      notify("已复制本机图谱链接，包含空间编号、名称与来源筛选。");
+    } catch {
+      showManual(address);
+    }
+  }
+  return (
+    <>
+      <button type="button" className="text-link" onClick={copy}
+        title="链接含空间编号、实体名和来源标签。仅供本机同一账号定位，不会开放访问权限。">
+        <Link2 size={14} aria-hidden="true" />复制本机定位链接
+      </button>
+      {manual === address && <input className="atlas-link-manual" readOnly value={address}
+        aria-label="本机定位链接，请手动复制" onFocus={e => e.target.select()} />}
+    </>
+  );
+}
+
+export function BodyPanel({ space, view, entry }: Props) {
   const { revision, open, options, compose } = useWorkspace();
-  const [tag, setTag] = useState("");
+  const [tag, setTag] = useState(entry?.tag ?? "");
   const [input, setInput] = useState("");
-  const [focus, setFocus] = useState("");
-  const [anchorKind, setAnchorKind] = useState("");
-  const [neighborKind, setNeighborKind] = useState("");
+  const [focus, setFocus] = useState(entry?.focus ?? "");
+  const [anchorKind, setAnchorKind] = useState(!entry?.focus ? entry?.kind ?? "" : "");
+  const [neighborKind, setNeighborKind] = useState(entry?.focus ? entry.kind : "");
   const kind = focus ? neighborKind : anchorKind;
   const [tags, setTags] = useState<string[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -38,6 +67,10 @@ export function BodyPanel({ space, view }: Props) {
   const query = input.trim();
   const scope = JSON.stringify([space, tag, revision]);
   const selection = JSON.stringify([scope, query, kind]);
+  const [trail, setTrail] = useState<{ scope: string; entries: Visit[] }>();
+  // A route is only a history of clicks. Drop it when the visible documents
+  // change, so that a previous account, revision or tag cannot leave names on screen.
+  const entries = trail?.scope === scope ? trail.entries : [];
   const progress = count?.scope === scope ? count : undefined;
   const building = !!progress && progress.ready < progress.total;
   // Retain a visible selection during a refresh, never during a change of corpus.
@@ -106,7 +139,23 @@ export function BodyPanel({ space, view }: Props) {
     };
   }, [building, space, scope, tag, paused, retry]);
 
+  function visit(index: number) {
+    setFocus(entries[index].id);
+    setNeighborKind(entries[index].neighbors);
+    setTrail({ scope, entries: entries.slice(0, index) });
+  }
+
   function choose(value: string) {
+    const previous = data?.nodes.find(n => n.id === focus);
+    const seen = entries.findIndex(step => step.id === value);
+    if (value && seen !== -1) {
+      visit(seen);
+      return;
+    }
+    if (value && previous) {
+      const item = { id: previous.id, label: previous.label, neighbors: neighborKind };
+      setTrail({ scope, entries: [...entries.slice(-5), item] });
+    } else setTrail(undefined);
     setNeighborKind("");
     setFocus(value);
   }
@@ -117,6 +166,7 @@ export function BodyPanel({ space, view }: Props) {
   }
 
   function changeTag(value: string) {
+    setTrail(undefined);
     setWriteError("");
     setTag(value);
   }
@@ -172,9 +222,22 @@ export function BodyPanel({ space, view }: Props) {
               </button>
             )}
           </>}
+          {data && !loading && !error && !!data.nodes.length && (!query || focus) &&
+            <LocalLink space={space} entry={{ view, focus, tag, kind }} />}
           {progress.redacted > 0 &&
             <span title="疑似敏感的标题或段落已跳过，包括网址和凭据等。">有 {progress.redacted.toLocaleString()} 份跳过了疑似敏感内容</span>}
         </div>
+      )}
+      {!!entries.length && !!focus && !loading && (
+        <nav className="atlas-recent" aria-label="在本次浏览中返回之前查看的对象">
+          <span>最近查看</span>
+          {entries.map((item, i) => (
+            <button type="button" className="filter-chip" key={item.id}
+              aria-label={"回到 " + item.label} title={item.label} onClick={() => visit(i)}>
+              {item.label}
+            </button>
+          ))}
+        </nav>
       )}
       {error && (
         <div className="body-failure">

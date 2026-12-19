@@ -102,7 +102,7 @@ function SettingsPage() {
 }
 
 export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; compact: boolean }) {
-  const { page, spaceId, navigate, loadError, refresh } = useWorkspace();
+  const { page, spaceId, mapEntry, navigate, loadError, refresh } = useWorkspace();
   return (
     <section className="workspace work-section" inert={compact} aria-label={labels[page]}>
       <header className="topbar work-top">
@@ -123,7 +123,7 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
           <Settings2 size={18} />
         </button>
       </header>
-      <div className="work-scroll" key={page + spaceId}>
+      <div className="work-scroll" key={page + spaceId + (mapEntry ? JSON.stringify(mapEntry) : "")}>
         <div className={`work-page page-${page}`}>
           {loadError && (
             <div className="load-warning">
@@ -136,7 +136,7 @@ export function WorkspacePage({ showMenu, compact }: { showMenu: () => void; com
           {page === "library" && <Library />}
           {page === "history" && <History />}
           {page === "spaces" && <Spaces />}
-          {page === "map" && <KnowledgeMap space={spaceId} />}
+          {page === "map" && <KnowledgeMap space={spaceId} entry={mapEntry} />}
           {page === "memories" && <Memories focus={spaceId} />}
           {page === "personas" && <Catalog kind="persona" />}
           {page === "workflows" && <Catalog kind="workflow" />}

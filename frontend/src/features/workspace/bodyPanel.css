@@ -11,6 +11,12 @@
 .body-count {
   line-height: 1.55;
 }
+.body-count .atlas-link-manual {
+  min-width: 0;
+  width: 100%;
+  font-size: 13px;
+}
+.body-count .text-link { flex-shrink: 0; }
 .body-count progress {
   height: 8px;
   width: clamp(90px, 18cqw, 210px);
@@ -19,6 +25,22 @@
 .body-count > span:last-child:not(:first-child) {
   margin-right: 0;
   font-size: 12px;
+}
+.atlas-recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--text-muted);
+  padding-bottom: 10px;
+}
+.atlas-recent .filter-chip {
+  display: block;
+  max-width: min(100%, 18ch);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
 }
 .body-failure {
   display: flex;

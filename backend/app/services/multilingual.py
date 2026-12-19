@@ -29,6 +29,7 @@ MODEL_ID = "multilingual-e5-small-q8"
 MAX_CHUNKS = 64
 MAX_FILES = 4
 MAX_WINDOWS = 224
+CHUNK_OVERLAP = 120  # paragraph-v1, checked against the actual text before use
 TIMEOUT = 5.0
 ROOT = Path(__file__).resolve().parents[3]
 log = logging.getLogger(__name__)
@@ -154,6 +155,28 @@ def windows(raw):
         yield " ".join(parts)
 
 
+def _ranking_tail(previous: str, tail: str) -> str | None:
+    """Rank new evidence in a short final chunk. None means a complete repeat."""
+    overlap = CHUNK_OVERLAP
+    if len(previous) <= overlap or len(tail) <= overlap or previous[-overlap:] != tail[:overlap]:
+        return tail
+    parts = list(windows(tail))
+    if len(parts) != 1:
+        return tail
+    shared = tail[:overlap]
+    if " ".join(parts[0].split()) in " ".join(shared.split()):
+        return None
+    # A cut through a word can leave the action without its subject. The full
+    # sentence already competes in the preceding chunk. Keep all new text.
+    if previous[-overlap - 1].isalpha() and tail[0].islower():
+        boundary = re.search(r"(?<=[.!?])\s+", shared)
+        if boundary:
+            remaining = tail[boundary.end() :]
+            if next(windows(remaining), None):
+                return remaining
+    return tail
+
+
 def supported(query: str):
     return 5 <= len(query.strip()) <= 512 and bool(script(query)) and available()
 
@@ -174,8 +197,9 @@ async def rank(query, passages):
         rows = [[] for _ in passages]
         for (i, _), score in zip(samples, scores, strict=True):
             rows[i].append(score)
-        # Favor a matching sentence even when the rest of the passage changes subject.
-        return [0.88 * max(r) + 0.12 * sum(r) / len(r) if r else 0.0 for r in rows]
+        # Keep a strong local match, but prefer sustained evidence over a
+        # near-tie where only a single window mentions the scene.
+        return [0.8 * max(r) + 0.2 * sum(r) / len(r) if r else 0.0 for r in rows]
     except Exception:
         log.warning("Local multilingual ranking skipped. Continuing with ordinary retrieval.")
         return []
@@ -186,6 +210,7 @@ async def best(query: str, groups: dict):
     if not supported(query) or len(groups) > MAX_FILES:
         return {}
     candidates = {}
+    repeated = set()
     for key, texts in groups.items():
         if len(texts) < 2:
             continue
@@ -195,7 +220,10 @@ async def best(query: str, groups: dict):
             continue
         if source == "latin" and script(query) == "latin" and len(query.split()) < 4:
             continue
-        candidates[key] = texts
+        tail = _ranking_tail(texts[-2], texts[-1])
+        if tail is None:
+            repeated.add(key)
+        candidates[key] = [*texts[:-1], tail or texts[-1]]
     passages = [text for texts in candidates.values() for text in texts]
     scores = await rank(query, passages)
     if not scores or len(scores) != len(passages):
@@ -209,5 +237,8 @@ async def best(query: str, groups: dict):
         # Absolute scores tend to be high for this model. Do not present flat results
         # or low scores as successful recall. Existing labelled fallback still applies.
         if values[index] >= 0.76 and values[index] - sum(values) / len(values) >= 0.006:
-            output[key] = (index, values[index])
+            # The selected window occurs verbatim in the previous chunk too.
+            # Cite its fuller context without ever crossing document boundaries.
+            chosen = index - 1 if key in repeated and index == len(texts) - 1 else index
+            output[key] = (chosen, values[index])
     return output

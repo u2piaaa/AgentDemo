@@ -39,7 +39,8 @@ def test_a_named_subject_replaces_the_same_generic_term():
 
 def test_balance_does_not_merge_names_or_overpromote_an_isolated_mention():
     english = [
-        dict(id=f"town{i}", label=f"Town {i}", documents=50, score=100 - i * 0.5) for i in range(120)
+        dict(id=f"town{i}", label=f"Town {i}", documents=50, score=100 - i * 0.5)
+        for i in range(120)
     ]
     chinese = [dict(id=f"place{i}", label=f"云港{i}", documents=6, score=30 - i) for i in range(7)]
     rare = dict(id="rare", label="城西", documents=1, score=1)
@@ -357,3 +358,42 @@ async def test_exact_name_precedes_more_than_one_window_of_popular_substrings(ar
         result = await body_map(db, owner, space, query="雾港")
         assert result["limited"] and len(result["nodes"]) == 90
         assert result["nodes"][0]["label"] == "雾港"
+        assert [n["label"] for n in result["nodes"] if n["exact"]] == ["雾港"]
+
+
+@pytest.mark.integration
+async def test_statement_displaces_only_the_in_scope_hint_for_the_same_pair(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        await add(db, owner, space, "叙事", WEST)
+        await add(db, owner, space, "索引", "雨鸣堡、银隼家族。")
+        await db.commit()
+        assert (await build_batch(db, owner, space))["ready"] == 2
+        focus = "house:银隼家族"
+        all_tags = await body_map(db, owner, space, focus=focus)
+        pairs = [e for e in all_tags["edges"] if "place:雨鸣堡" in (e["left"], e["right"])]
+        assert {e["predicate"] for e in pairs} == {"封地"}
+        single = await body_map(db, owner, space, tag="索引", focus=focus)
+        assert [e["predicate"] for e in single["edges"]] == ["同段出现"]
+
+
+@pytest.mark.integration
+async def test_rule_upgrade_hides_outdated_rows_then_rebuilds_only_once(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        _, doc = await add(db, owner, space, "初版", WEST)
+        await db.commit()
+        await build_batch(db, owner, space)
+        before = await body_map(db, owner, space)
+        assert before["nodes"] and before["edges"]
+        await db.execute(
+            update(BodyIndex)
+            .where(BodyIndex.document_id == doc)
+            .values(algorithm=body_index.ALGORITHM - 1)
+        )
+        await db.commit()
+        stale = await body_map(db, owner, space)
+        assert stale["ready"] == 0 and not stale["nodes"] and not stale["edges"]
+        assert (await build_batch(db, owner, space))["processed"] == 1
+        assert (await build_batch(db, owner, space))["processed"] == 0
+        assert await body_map(db, owner, space) == before

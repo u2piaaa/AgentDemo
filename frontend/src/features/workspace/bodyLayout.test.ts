@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { bodyCloud, bodyGraph, filterProjection, type BodyProjection } from "./bodyLayout";
+import { bodyCloud, bodyGraph, filterProjection, rankNames, type BodyProjection } from "./bodyLayout";
 
 function sample(count: number): BodyProjection {
   const nodes = Array.from({ length: count }, (_, i) => ({
@@ -37,6 +37,30 @@ it("sizes cloud words by the displayed ranking even when raw mention counts diff
   expect(words[0].font).toBeGreaterThan(words[1].font);
   expect(nodes[0].mentions).toBe(91);
 });
+
+it("promotes the exact result in both the word cloud and inspector", () => {
+  const { nodes } = sample(90);
+  nodes[89].exact = true;
+  const shown = bodyCloud(nodes, "", 282, 398);
+  expect(shown[0].node.id).toBe("89");
+  expect([...nodes].sort(rankNames).slice(0, 2).map(n => n.id)).toEqual(["89", "0"]);
+  expect(shown[0].font).toBeGreaterThanOrEqual(shown[1].font);
+});
+
+it.each([[250, 360, 7], [330, 402, 7], [548, 480, 14], [722, 455, 16], [910, 500, 16]])(
+  "keeps the first %i × %i display's leading %i names visible with mixed name lengths",
+  (width, height, expected) => {
+    const { nodes } = sample(90);
+    nodes.forEach((n, i) => {
+      n.label = i % 3 ? "House of the " + (i % 2 ? "Mariners" : "Fireflies") + i : "远航海鸥家族" + i;
+      n.score = 450 / (20 + i);
+    });
+    const visible = bodyCloud(nodes, "", width, height);
+    expect(visible.slice(0, expected).map(r => r.node.id)).toEqual(nodes.slice(0, expected).map(n => n.id));
+    expect(visible.every(r => r.font >= 14)).toBe(true);
+    disjoint(visible, width, height);
+  },
+);
 
 it("keeps standalone entities accessible and ignores missing endpoints", () => {
   const { nodes, edges } = sample(4);

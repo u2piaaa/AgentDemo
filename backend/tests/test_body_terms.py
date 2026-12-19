@@ -301,3 +301,159 @@ def test_empty_and_long_noisy_runs_are_bounded():
     assert all(len(t) <= 72 for t in terms(("Azalirriar" + "n" * 23 + " ") * 76))
     text = ("the wind " * 10_000) + "Lady Vaela Vellor entered 岚砂堡。"
     assert set(terms(text)) == {"Vaela Vellor", "岚砂堡"}
+
+
+def test_boundaries_between_an_action_a_title_and_a_name():
+    text = (
+        "总司令葵娅·岚澄偷袭漱灯城，随后围攻漱灯城。"
+        "当葵娅·岚澄大人收复漱灯城时，大家都在准备对付云巢家族。"
+        "历史上云巢家族曾统治南境，南境之王蕾兰·枝曦代表云巢家族。"
+        "雾陶家族与暮雾陶家族如同云巢家族，都曾定居于漱灯城。"
+    )
+    rows = terms(text)
+    for label, count in (
+        ("葵娅·岚澄", 2),
+        ("漱灯城", 4),
+        ("蕾兰·枝曦", 1),
+        ("云巢家族", 4),
+    ):
+        assert rows[label]["count"] == count
+        assert not any(label in other for other in rows if other != label)
+    assert rows["雾陶家族"]["kind"] == rows["暮雾陶家族"]["kind"] == "house"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "她将佩剑月檐赠予骑士。",
+        "展示架上放着祖传巨剑月檐。",
+        "她挥起宝剑月檐斩断绳索。",
+        "侍从递上家传兵器月檐。",
+        "那是一柄名叫月檐的黑铜长剑。",
+        "骑士用月檐砍下树枝。",
+        "家传族剑名为月檐。",
+        "她佩戴着钢剑“月檐”。",
+        "他取出月檐，拔出月檐刺杀敌军。",
+    ],
+)
+def test_one_named_weapon_inside_an_ordinary_sentence(text):
+    rows = terms(text)
+    assert rows["月檐"]["kind"] == "object"
+    assert not any("月檐" in word and word != "月檐" for word in rows)
+
+
+def test_weapon_evidence_does_not_start_in_a_longer_place_or_battle():
+    text = "月檐湾位于西部。月檐之战之后，工匠把宝剑月檐交给士兵。"
+    rows = terms(text)
+    assert rows["月檐"]["start"] == text.rindex("月檐")
+    assert rows["月檐"]["count"] == 1
+    assert rows["月檐湾"]["kind"] == "place"
+    assert rows["月檐之战"]["kind"] == "event"
+    assert "月檐" not in terms("他挥起武器，转向月檐湾。月檐之战结束。")
+
+
+def test_roles_and_regional_definitions_need_local_evidence():
+    rows = terms(
+        "巡霜人（Frost Rovers）是一个守护寒原的军团。石隙（Stonespan）是大陆西部的半岛。"
+        "火葵（Fire Orchid）是一种宗教信仰。泉语者加入巡雾人。"
+        "有人从岚间地带回一件南风王座。"
+    )
+    assert rows["巡霜人"]["kind"] == rows["巡雾人"]["kind"] == "group"
+    assert rows["石隙"]["kind"] == rows["岚间地"]["kind"] == "region"
+    assert rows["火葵"]["kind"] == "culture"
+    assert rows["南风王座"]["kind"] == "object"
+    assert "巡霜人" not in terms("这里只剩一名巡霜人。")
+    for label in (
+        "一名骑士",
+        "当地贵族家族",
+        "南境贵族家族",
+        "北方家族",
+        "家教",
+        "多种宗教",
+        "守军",
+    ):
+        assert label not in terms(label + "。")
+
+
+def test_english_definitions_and_named_objects_take_precedence_over_shape():
+    rows = terms(
+        "Glimmerreef [8] was an ancient bronze greatsword. "
+        "The lady's sword named Hazelwind broke. "
+        "Skylark Horn was a lakeside settlement. "
+        "Gods Circle is a deep lake, home to the fleets. "
+        "Faith Defenders was the military order of House Callivor. "
+        "Sunlight is a title granted to a warrior."
+    )
+    assert rows["Glimmerreef"]["kind"] == rows["Hazelwind"]["kind"] == "object"
+    assert rows["Skylark Horn"]["kind"] == rows["Gods Circle"]["kind"] == "place"
+    assert rows["Faith Defenders"]["kind"] == "group"
+    assert "Sunlight" not in rows
+    assert "Glimmerreef" not in terms("Glimmerreef is the keeper of a bronze sword.")
+    assert "Hazelwind" not in terms("Her sword was broken. Hazelwind walked away.")
+
+
+def test_ordinary_equipment_does_not_name_a_person_action_or_modifier():
+    text = (
+        "她用匕首刺穿帷幕。宝剑非常锋利。她想把宝剑送给别人。武器师傅介绍武器装备。"
+        "祖传兵器已经锈蚀，战士高举长剑大声宣布。匕首打滑，长剑形状奇特。"
+    )
+    assert not [r for r in terms(text).values() if r["kind"] == "object"]
+    assert "Ravia" not in terms("Ravia was a castle guard.")
+    assert "Merrow" not in terms("Merrow was a sword instructor.")
+
+
+def test_accession_and_chronicles_keep_the_actual_subject():
+    text = (
+        "蕾兰·枝曦说，黎明时到达苍烛城。"
+        "各方争夺辉月王座。她最终登上辉月王座，坐上辉月王座。"
+        "105年星砂议会召开。雾陶家族取代云巢家族。"
+    )
+    rows = terms(text)
+    assert rows["辉月王座"]["kind"] == "object"
+    assert rows["辉月王座"]["count"] == 3
+    assert rows["星砂议会"]["kind"] == "group"
+    for label in ("蕾兰·枝曦", "苍烛城", "雾陶家族", "云巢家族", "辉月王座", "星砂议会"):
+        assert label in rows
+        assert not any(label in other for other in rows if other != label)
+    assert list(terms("苍烛城争夺战在入冬前爆发。")) == ["苍烛城争夺战"]
+
+
+def test_english_homonyms_and_publication_context_do_not_cross_sentences():
+    text = (
+        "The Temple Militia met the Faith Militants. Near the Gods Wheel they stopped. "
+        "On the shores of the Gods Wheel, the fog rose. "
+        "In The Borrowed Pike, the novelist describes a garden. "
+        "A new edition of The Jade Dagger was published. "
+        "They found the Bronze Sword at Finnabriar."
+    )
+    rows = terms(text)
+    assert rows["Faith Militants"]["kind"] == "group"
+    assert rows["Temple Militia"]["kind"] == "group"
+    assert rows["Gods Wheel"]["kind"] == "place"
+    assert "Jade Dagger" not in rows
+    assert rows["Bronze Sword"]["kind"] == "object"
+    assert rows["Finnabriar"]["kind"] == "place"
+
+
+def test_group_affiliation_and_generic_discourse_keep_distinct_types():
+    rows = terms(
+        "骑士加入了巡铃人。织岚者的成员在场。"
+        "军团一同变节，某种习俗被禁止。宗教信仰也不相同。"
+        "她发现柳月钢，工匠用柳月钢铸造长剑。"
+    )
+    assert rows["巡铃人"]["kind"] == rows["织岚者"]["kind"] == "group"
+    assert rows["柳月钢"]["kind"] == "object"
+    assert not [r for r in rows.values() if r["kind"] == "culture"]
+    assert "普通人" not in terms("曾有普通人从这里走过。")
+    assert "钢" not in rows
+
+
+def test_english_location_context_does_not_override_explicit_artifacts():
+    rows = terms(
+        "Near the Cedar Throne stood the Oak Staff. "
+        "The novelist quotes from The Brass Sword, the second volume. "
+        "Alyris stood on the shores of the Gods Ring."
+    )
+    assert rows["Cedar Throne"]["kind"] == rows["Oak Staff"]["kind"] == "object"
+    assert rows["Gods Ring"]["kind"] == "place"
+    assert "Brass Sword" not in rows

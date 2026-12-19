@@ -40,14 +40,14 @@ def _blank(match: re.Match) -> str:
 
 # Longer compound endings take precedence over generic place/object markers.
 _ZH_SUFFIX = {
-    "event": "之战 战役 战争 之乱 叛乱 之变 政变 起义 保卫战 争夺战 围城战 会战 战事 会盟 远征 革命 条约",
+    "event": "之战 战役 战争 之乱 叛乱 之变 政变 起义 保卫战 争夺战 围城战 会战 战事 会盟 远征 革命 条约 纪元 时代",
     "house": "家族 世家 宗族 氏族 家系 王室 家门 王朝 一族",
     "culture": "习俗 风俗 传统 庆典 节庆 仪式 节日 信仰 风尚 之礼 祭典 节 祭 语 教",
-    "group": "骑士团 军团 兵团 守卫队 佣兵团 使团 卫队 舰队 商队 联盟 行会 公会 教团 修会 学派 教会 部落 军",
-    "region": "封地 领地 地区 行省 王国 公国 帝国 大陆 群岛 半岛 山脉 平原 草原 荒原 高原 诸岛 诸国 诸邦 省 州 郡",
+    "group": "骑士团 军团 兵团 守卫队 佣兵团 使团 卫队 舰队 商队 联盟 行会 公会 教团 修会 学派 教会 部落 军 议会 禁卫 组织",
+    "region": "封地 领地 地区 行省 王国 公国 帝国 大陆 群岛 半岛 山脉 平原 草原 荒原 高原 诸岛 诸国 诸邦 间地 省 州 郡",
     "place": "城堡 城镇 庄园 首府 寺院 学院 港口 要塞 宫殿 神庙 灯塔 城池 海峡 山谷 河谷 大道"
     " 城 镇 村 堡 港 湾 岛 关 领 塔 宫 山 河 湖 海 桥 寺 庙 谷 岭 峰 堡垒 林 亭",
-    "object": "长剑 战斧 头盔 戒指 权杖 王冠 皇冠 号角 旗帜 盔甲 护符 吊坠 匕首 圣物"
+    "object": "长剑 战斧 头盔 戒指 权杖 王冠 皇冠 王座 号角 旗帜 盔甲 护符 吊坠 匕首 圣物"
     " 剑 刃 刀 斧 弓 盾 矛 枪 戒 玺 甲 盔 杖 鼎",
 }
 _ZH_KINDS = {ending: kind for kind, words in _ZH_SUFFIX.items() for ending in words.split()}
@@ -64,6 +64,7 @@ _VARIANTS = (
     " 來来 於于 與与 從从 為为 將将 對对 該该 這这 們们 後后 裡里 內内 間间"
     " 聯联 隸隶 屬属 擊击 敗败 進进 駐驻 統统 舉举 傳传 獲获 創创 據据"
     " 寶宝 鋼钢 種种 鐵铁 親亲 錄录 見见 結结 記记 聖圣 參参 術术 峽峡"
+    " 紀纪 時时 組组 織织 議议 圍围 襲袭 當当 贈赠 揮挥 斬斩 斷断 鑄铸 盜盗"
 ).split()
 _FOLD = str.maketrans(dict(_VARIANTS))
 _HAS_VARIANT = re.compile("[" + "".join(pair[0] for pair in _VARIANTS) + "]")
@@ -76,12 +77,12 @@ _EN_WORDS = {
     "kingdoms provinces cities territories realms freehold",
     "place": "castle fort harbor harbour keep citadel city village town hall isle island bay pass "
     "river valley tower hill hills woods port palace lake peak gate bridge forest temple "
-    "sea mountains mountain mount fortress stronghold hold abbey shrine tomb haven "
+    "sea mountains mountain mount fortress stronghold hold abbey shrine tomb haven settlement "
     "landing rock spring springs ridge crossing point cape inlet quay road cliffs grove channel",
     "culture": "festival feast rite rites custom tradition celebration ceremony faith language worship god gods",
-    "object": "sword blade crown ring staff axe spear shield helm horn relic dagger jewel bow scepter shard throne",
+    "object": "sword greatsword longsword broadsword blade crown ring staff axe spear shield helm horn relic dagger jewel bow scepter shard throne",
     "group": "order company brotherhood council guard guild knights league fleet regiment legion "
-    "alliance army watch tribe band battalion companions",
+    "alliance army watch tribe band battalion companions militia militant militants defenders",
 }
 _EN_KINDS = {word: kind for kind, words in _EN_WORDS.items() for word in words.split()}
 _EN_CAPITALS = re.compile(r"[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+")
@@ -116,6 +117,13 @@ def classify_label(label: str) -> str:
         first = words[1].casefold()
     # A geographical head takes precedence in "Dagger Lake", but not in
     # "Siege of Dagger Lake". An explicit family prefix also stays intact.
+    if (
+        first.endswith("s")
+        and _EN_KINDS.get(first) in {"culture", "group"}
+        and "of" not in words
+        and last not in _EN_KINDS
+    ):
+        return "topic"
     if first in _EN_KINDS and (
         _EN_KINDS[first] in {"house", "event"} or "of" in words or last not in _EN_KINDS
     ):
@@ -142,7 +150,7 @@ def classify_label(label: str) -> str:
 # Use lexical boundaries rather than every substring: a single occurrence of a
 # name should not put each of its overlapping bigrams in the cloud.
 _ZH_ROLES = set(
-    "领主 公爵 侯爵 伯爵 子爵 骑士 亲王 将军 夫人 女王 国王 大王 王子 公主 大臣 爵士".split()
+    "领主 公爵 侯爵 伯爵 子爵 骑士 亲王 将军 夫人 女王 国王 大王 王子 公主 大臣 爵士 总司令 统帅 总督".split()
 )
 _ZH_STOP = (
     set(
@@ -156,13 +164,15 @@ _ZH_STOP = (
         " 大海 深山 山林 大军 小岛 国都 祖先 索引 贡献信息 编者 维基百科 参考文献"
         " 族语 词语 言语 宗教 主教 进军 冠军 矛盾 孩子 对照 推测 贡献者 居城"
         " 之一 之位 死后 之间 之手后 时候 头衔 身份 可能 本人 所杀 指挥 行军"
-        " 手下 麾下 身边 随从 之前 后者 当年 一同 战死 新任 盟友 反对 术语 话语".split()
+        " 手下 麾下 身边 随从 之前 后者 当年 一同 战死 新任 盟友 反对 术语 话语"
+        " 大人 之王 私生子 首领 司令 一带 人类 人群 兵器 家教 多种宗教 一习俗 低语 宗教信仰".split()
     )
     | _ZH_ROLES
     | _ZH_KINDS.keys()
 )
 _ZH_GENERIC = re.compile(
     r"(?:.{0,8}(?:细节|情节|环节|关节|使节|章节|音节|季节|时节|礼节|之手|主教)|"
+    r".{1,5}贵族家族|.{0,8}(?:变节|种习俗)|"
     r"(?:主要|重要|当地|古老|强大|其他|庞大|显赫|著名|一个|另一|小|大|贵族|骑士)+"
     r"(?:家族|贵族|氏族|城堡|封地|庄园|领地|部落|城镇|骑士团))"
 )
@@ -170,11 +180,17 @@ _ZH_BREAK = re.compile(
     r"[^·•・\u3400-\u9fff\uf900-\ufaff]+|"
     r"出生|出身|位于|坐落|隶属|效忠于|来自|出自|属于|加入|率领|带领|跟随|率军|"
     r"居住|世居|居于|定居|掌管|保管|保留|占据|统辖|发源|建于|建造|历经|身处|进军|"
-    r"抵达|来到|回到|返回|前往|赶往|逃往|驶向|穿过|经过|渡过|穿越|进入|离开|驻守|驻扎|"
+    r"抵达|到达|来到|回到|返回|前往|赶往|逃往|驶向|穿过|经过|渡过|穿越|进入|离开|驻守|驻扎|"
     r"守卫(?!队)|守护|控制|统治|统领|夺取|占领|攻占|袭击|保卫(?!战)|攻打|击败|攻陷|"
     r"对抗|背叛|效忠|服务|支持|反对|建立|创建|结盟|联姻|结婚|娶了|嫁给|遇见|会见|会面|"
+    r"偷袭|围攻|进攻|包围|围困|奇袭|突袭|夜袭|退守|救援|拿下|夺回|收复|通过|"
+    r"对付|交付|托付|归顺|归还给?|协助|冒犯|授予|赠予|赐予|交给|嫁入|封君|主家|"
+    r"代表|包括|如同|例如|比如|历史上|一旦|老朋友|朋友|好友|同伴|私生子|陪伴|"
+    r"写给|派出|寻找|负责|同期|回忆|注意|一起|已有|重建|取出|拿出|递上|送给|赠给|给了|"
+    r"砍下|挥起|手举|抄起|斩首|斩断|战胜|抵御|刺杀|行刑|处决|熔化|重铸|打造|"
+    r"保护|登上|坐上|推上|围绕|争夺(?!战)|召开|取代|投靠|侍奉|效力于?|指责|反抗|说服|"
     r"拜访|会合|见到|带回|签订|守住|命令|杀死|击杀|打败|死于|去世|曾用|"
-    r"担任|成为|继承|获得|发现|拥有|使用|名为|称为|叫做|又名|庆祝|举行|参加|爆发|"
+    r"担任|成为|继承|获得|发现|拥有|使用|名为|名叫|称为|叫做|又名|庆祝|举行|参加|爆发|"
     r"献上|带着|携带|手持|佩戴|铸造|拔出|射落|拿起|守着|留下|传说|记载|用于|认为|以及|"
     r"之前|之后|期间|当时|这里|他们|我们|他的|她的|后来|随后|常年|主要|古老|祖传|"
     r"还要|还高|还大|更高|更大|更为|起来比|比起|许多|无数|据说|另外|尊称|参与|"
@@ -182,19 +198,40 @@ _ZH_BREAK = re.compile(
     r"父亲|母亲|哥哥|弟弟|姐姐|妹妹|儿子|女儿|妻子|丈夫|长子|次子|长女|次女|"
     r"[一两二三四五六七八九十][座把柄种支位名场个处条间幅件枚艘幢面]|"
     r"领主|公爵|侯爵|伯爵|子爵|骑士(?!团)|亲王|将军|夫人|女王|国王|王子|公主|大臣|爵士|"
+    r"总司令|统帅|总督|大人|之王|之手|"
     r"[的了和与及或由从向在于至到为是有将把被对让也并而曾又再其该这那他她它们用]"
 )
 _ZH_PERSON_CUES = _ZH_ROLES | {"嫁给", "娶了", "会见", "拜访", "遇见"}
-_ZH_PLACE_CUES = {"抵达", "前往", "赶往", "逃往", "驶向", "驻守", "定居", "攻占"}
-_OBJECT_NOUN = r"(?:武器|神兵|宝物|神器|佩剑|长剑|宝剑|利剑|巨剑|战斧|匕首|护符|权杖|传家宝)"
-_OBJECT_BEFORE = re.compile(_OBJECT_NOUN + r"(?:名为|叫做|是)?[‘“「『《']?$")
+_ZH_PLACE_CUES = {"抵达", "到达", "前往", "赶往", "逃往", "驶向", "驻守", "定居", "攻占"}
+_ZH_PREFIX = re.compile(
+    r"^(?:(?:当|但|以|着|时期|新任|时任|此时|有些|一些|一群|一只|几个|诸多|所有))+"
+)
+_ZH_GROUP_CUES = {"加入", "率领", "指挥", "统领", "带领", "隶属", "效忠", "背叛", "效力于", "投靠"}
+_ZH_MEMBERS = re.compile(r"的(?:成员|首领|士兵|领袖|军官|指挥官|战士|一员)")
+# A generic item or role can still be a recurring topic. It is not a named
+# artefact or political faction just because it ends with a type marker.
+_COMMON = set(
+    "长矛 长枪 宝剑 巨剑 弯刀 短剑 短刀 佩剑 长弓 海军 陆军 守军 叛军 联军 敌军 友军 骑兵 援军 远征军".split()
+)
+_OBJECT_NOUN = r"(?:兵器|武器|神兵|宝物|神器|佩剑|长剑|大剑|族剑|钢剑|宝剑|利剑|巨剑|战斧|匕首|护符|权杖|传家宝)"
+_OBJECT_BEFORE = re.compile(_OBJECT_NOUN + r"(?:名为|名叫|叫做|是)?[‘“「『《']?$")
+# Unquoted names require a descriptive weapon noun. A generic noun before
+# an occupation or a verb (e.g. 武器师傅 or 匕首刺穿) is too weak.
+_ATTACHED_OBJECT = re.compile(
+    r"[\u3400-\u9fff]{0,7}?(?:[佩族钢宝巨神]剑|宝刀|家传[兵武]器)"
+    r"((?!已经|非常|经常|原本|几乎|完全|击|刺|架|要|送|来|呈|上|下|之|所|给)[\u3400-\u9fff]{2,4})"
+)
+_OBJECT_ACTIONS = {"砍下", "斩首", "斩断", "抵御", "刺杀", "行刑", "处决"}
+_OBJECT_CUES = {"用", "使用", "挥起", "手举", "抄起", "拔出", "拿起", "手持"}
 _OBJECT_AFTER = re.compile(
-    r"[’”」』》']?(?:是|为|，|、|乃)(?:一[把柄件])?(?:\w{0,6}的)?" + _OBJECT_NOUN
+    r"[’”」』》']?(?:(?:是|为|乃)(?:一[把柄件])?|，一[把柄件])(?:\w{0,6}的)?" + _OBJECT_NOUN
 )
-_OBJECT_GLOSS = re.compile(
-    r"[（(][^）)\n]{1,72}[）)]，?(?:是|为|乃)[^。；，\n]{0,28}"
-    r"(?:剑|刀|弓|护符|武器|器物|钢铁|金属|合金|矿石)(?=[。，；、\n]|$)"
+_IDENTITY = re.compile(
+    r"(?:[ \t]?[（(][^）)\n\0]{1,72}[）)]，?(?:是|为|乃)|(?:是|为|乃)一[个支种柄把件座])"
+    r"[^。；，、\n\0]{0,36}?(剑|刀|弓|护符|武器|器物|钢铁|金属|合金|矿石|军团|组织|"
+    r"卫队|议会|舰队|骑士团|半岛|群岛|地区|行省|王国|平原|信仰|仪式|习俗|节日)(?=[。，；、\n]|$)"
 )
+_NAMED_SWORD = re.compile(r"的[\u3400-\u9fff]{0,9}剑(?=[。，；、\n]|$)")
 
 
 def _chinese(source, add):
@@ -208,24 +245,70 @@ def _chinese(source, add):
         label = text[start : cut.start()]
         if label in _ZH_STOP or label != label.strip("·•・"):
             continue
+        # Only peel short particles in front of a recognisable name. Treating
+        # every 以 or 着 as a word boundary breaks transliterated names.
+        if label.startswith("年") and before[-1:].isdigit():
+            start += 1
+            label = label[1:]
+        elif len(label) > 3 and (prefix := _ZH_PREFIX.match(label)):
+            rest = label[prefix.end() :]
+            if len(rest) >= 3 and classify_label(rest) != "topic":
+                start += prefix.end()
+                label = rest
         # Trim a locative or temporal particle only after a recognized name.
         if (
             len(label) > 2
-            and label[-1] in "内外中上下里前后时"
+            and (
+                label[-1] in "内外中上下里前后时"
+                or (label.endswith("说") and _FULL_NAME.fullmatch(label[:-1]))
+            )
             and classify_label(label[:-1]) != "topic"
         ):
             label = label[:-1]
         if label in _ZH_STOP or _ZH_GENERIC.fullmatch(label):
             continue
         kind = classify_label(label)
-        if _OBJECT_BEFORE.search(text[max(0, start - 10) : start]) or (
-            kind == "topic"
-            and (
-                _OBJECT_AFTER.match(text, start + len(label))
-                or _OBJECT_GLOSS.match(text, start + len(label))
-            )
+        if kind == "house" and label[:-2] in _ZH_AREA:
+            continue
+        # In Chinese the object type is often immediately adjacent to its
+        # proper name. Keep the name's own span, including in traditional text.
+        if (
+            len(label) >= 4
+            and (attached := _ATTACHED_OBJECT.fullmatch(label))
+            and attached[1] not in _ZH_STOP
+            and not attached[1].endswith(("给", "着", "战"))
+        ):
+            start += attached.start(1)
+            label = attached[1]
+            kind = "object"
+        elif label in _COMMON:
+            kind = "topic"
+        elif (
+            before in {"名为", "名叫", "叫做", "是"}
+            or before.endswith(("‘", "“", "「", "『", "《", "'"))
+        ) and _OBJECT_BEFORE.search(text[max(0, start - 10) : start]):
+            kind = "object"
+        elif kind == "topic" and len(label) >= 3 and label.endswith("钢"):
+            kind = "object"
+        elif kind == "topic" and (gloss := _IDENTITY.match(text, cut.start())):
+            kind = _ZH_KINDS.get(gloss[1], "object")
+        elif kind == "topic" and (
+            _OBJECT_AFTER.match(text, cut.start())
+            or (before in {"名叫", "名为", "叫做"} and _NAMED_SWORD.match(text, cut.start()))
+            or (before in _OBJECT_CUES and cut[0] in _OBJECT_ACTIONS)
         ):
             kind = "object"
+        elif (
+            kind == "topic"
+            and len(label) >= 3
+            and label.endswith(("人", "者", "卫"))
+            and (
+                before in _ZH_GROUP_CUES
+                or (before == "了" and text[max(0, start - 3) : start - 1] in _ZH_GROUP_CUES)
+                or _ZH_MEMBERS.match(text, cut.start())
+            )
+        ):
+            kind = "group"
         elif kind == "topic" and len(label) <= 4 and before in _ZH_PLACE_CUES:
             kind = "place"
         elif kind == "topic" and len(label) <= 4 and before in _ZH_PERSON_CUES:
@@ -244,6 +327,7 @@ def _chinese(source, add):
 
 
 _WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+(?:[-’'][A-Za-zÀ-ÖØ-öø-ÿ0-9_]+)*")
+_EN_CODE = re.compile("[0-9_]")
 _ROLE = set(
     "lord lady ser sir king queen prince princess duke duchess captain general commander "
     "knight earl master count baron countess".split()
@@ -292,6 +376,26 @@ _PRODUCTION = re.compile(
 )
 _SENTENCE = re.compile(r"[.!?;\n\r\0]")
 
+# A nearby definition outweighs an ambiguous final noun. Stop at a
+# preposition, so a keeper of a weapon is not classified as the weapon.
+_EN_DEFINITION = re.compile(
+    r"(?:[ \t\0]{1,80}(?:is|was|were|are) |, the )"
+    r"(?:(?!(?:for|of|to|on|at|in|with|from|who|and) )[a-z-]{1,22} ){0,6}?"
+    r"(greatsword|longsword|broadsword|sword|axe|dagger|spear|blade|shield|"
+    r"settlement|lake|city|fortress|castle|island|temple|region|province|"
+    r"order|regiment|guild|fleet|brotherhood|military arm|title)"
+    r"(?=$|[.,;:!?\r\n\0]| (?:of|in|and|that|which|near|on|to|from|for|with|granted|named|located|used)\b)",
+    re.I,
+)
+_EN_NAMED = re.compile(r"\b(?:sword|blade|dagger|axe|spear|shield) (?:named|called) $", re.I)
+_EN_LOCATION = re.compile(
+    r"\b(?:near|across|towards?|beyond|beneath|shores? of|banks? of|east of|west of|north of|south of) (?:the )?$",
+    re.I,
+)
+_EN_WORK = re.compile(
+    r"\b(?:edition|publication|chapter|adaptation|excerpt|translation) of (?:the )?$", re.I
+)
+
 
 def _production_credit(text, start, end):
     """A work mentioned in a cast credit is not a family, battle or institution."""
@@ -313,7 +417,7 @@ def _english(text, add):
         key = value.casefold()
         if key in _EN_STOP or not 2 <= len(value) <= 36:
             continue
-        if "_" in value or any(c.isdigit() for c in value):
+        if not value.isalpha() and _EN_CODE.search(value):
             continue
         if not value.istitle() and not _EN_CAPITALS.fullmatch(value):
             if key.isalpha() and value.islower() and len(key) >= 5 and key not in _EN_KINDS:
@@ -356,6 +460,18 @@ def _english(text, add):
         ):
             continue
         kind = classify_label(label)
+        if kind == "object":
+            context = text[max(0, start - 24) : start]
+            if _EN_WORK.search(context) or (
+                context.endswith(("from The ", "in The ", "In The "))
+                and text.startswith((", the ", " ("), offset)
+            ):
+                continue
+            if context.casefold().endswith(("shores of the ", "banks of the ")):
+                kind = "place"
+        if definition := _EN_DEFINITION.match(text, offset):
+            noun = definition[1].casefold()
+            kind = {"title": "topic", "military arm": "group"}.get(noun, _EN_KINDS.get(noun))
         if kind == "topic" and text.startswith(" & ", offset):
             continue
         if (
@@ -365,11 +481,17 @@ def _english(text, add):
         ):
             continue
         if kind == "topic":
-            prefix = text[max(0, start - 12) : start].lower().split()
+            context = text[max(0, start - 26) : start].lower()
+            prefix = context.split()
             if prefix:
                 if prefix[-1] in _ROLE:
                     kind = "person"
-                elif not possessive and prefix[-1] in {"at", "in", "near", "toward", "across"}:
+                elif prefix[-1] in {"named", "called"} and _EN_NAMED.search(context):
+                    kind = "object"
+                elif not possessive and (
+                    prefix[-1] in {"at", "in", "near", "toward", "across"}
+                    or (" " in label and _EN_LOCATION.search(context))
+                ):
                     kind = "place"
         add(start, label, kind)
 
@@ -437,6 +559,10 @@ def extract_terms(title: str, text: str) -> list[dict]:
                 # place hypothesis with every occurrence inside a full name.
                 if term.kind == "place":
                     term.kind = "topic"
+                continue
+            if term.kind == "object" and classify_label(term.label) != "object":
+                # Short names are also parts of unrelated places and battles.
+                # Count the segmented occurrences and retain their evidence.
                 continue
             if _HAN.search(term.label):
                 term.count = clean.count(term.label)

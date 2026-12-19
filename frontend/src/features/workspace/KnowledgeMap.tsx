@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useResource, useWorkspace } from "./Workspace";
 import { Empty, SearchBox, Status } from "./Shared";
+import type { BodyEntry } from "./bodyLink";
 import { BodyPanel } from "./BodyPanel";
 import { MapCanvas } from "./MapCanvas";
 import { connections, type Connection } from "./mapConnections";
@@ -39,9 +40,11 @@ function MapActions({ space }: { space: string }) {
   );
 }
 
-export function KnowledgeMap({ embedded = false, space = "" }: { embedded?: boolean; space?: string }) {
+export function KnowledgeMap({ embedded = false, space = "", entry }: {
+  embedded?: boolean; space?: string; entry?: BodyEntry;
+}) {
   const { revision, spaces, navigate, refresh, catalog } = useWorkspace();
-  const [view, setView] = useState<"graph" | "cloud">(embedded ? "cloud" : "graph");
+  const [view, setView] = useState<"graph" | "cloud">(entry?.view ?? (embedded ? "cloud" : "graph"));
   const [q, search] = useState("");
   const [kind, changeKind] = useState("all");
   const [focus, choose] = useState("");
@@ -56,7 +59,7 @@ export function KnowledgeMap({ embedded = false, space = "" }: { embedded?: bool
   const selected = spaces.find((s) => s.id === space);
   const [choice, prefer] = useState<{ space: string; body: boolean }>();
   const documentsOnly = !!selected?.documents && !selected.facts && !selected.episodes;
-  const body = !trying && (choice?.space === space ? choice.body : documentsOnly);
+  const body = !trying && (choice?.space === space ? choice.body : !!entry || documentsOnly);
   const personal = useResource<Projection>(trying || body ? null : "knowledge-map?" + params, revision, q ? 220 : 0);
   const { data, loading, error } = draft.state ?? personal;
   function clear() {
@@ -225,7 +228,7 @@ export function KnowledgeMap({ embedded = false, space = "" }: { embedded?: bool
         </div>
       )}
       {body ? (
-        <BodyPanel key={space} space={space} view={view} />
+        <BodyPanel key={space} space={space} view={view} entry={entry} />
       ) : (
         <>
           <Status loading={loading} error={error} />

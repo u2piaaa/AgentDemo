@@ -15,6 +15,7 @@ export type BodyNode = {
   kind: "person" | "house" | "place" | "region" | "event" | "culture" | "object" | "group" | "topic";
   mentions: number;
   matched?: boolean;
+  exact?: boolean;
   documents: number;
   score: number;
   evidence: BodyEvidence[];
@@ -54,17 +55,27 @@ export function filterProjection(
   return { nodes: nodes.filter(n => n === center || endpoints.has(n.id)), edges };
 }
 
+// Share the comparator with the inspector. A rare exact match must stay above
+// a frequently mentioned longer name containing it.
+export const rankNames = (a: BodyNode, b: BodyNode) =>
+  Number(!!b.exact) - Number(!!a.exact) || b.score - a.score || b.mentions - a.mentions;
+
 export function bodyCloud(nodes: BodyNode[], focus: string, width: number, height: number) {
-  const ordered = [...nodes].sort((a, b) => b.score - a.score || b.mentions - a.mentions);
+  const ordered = [...nodes].sort(rankNames);
   const selected = ordered.find(n => n.id === focus);
   if (selected) ordered.unshift(...ordered.splice(ordered.indexOf(selected), 1));
   const largest = Math.max(1, ...nodes.map(n => n.score));
   const byId = new Map(nodes.map(n => [n.id, n]));
   const words = ordered.map(n => ({
     id: n.id, label: n.label, kind: "word" as const,
-    score: Math.sqrt(n === selected ? largest : n.score), connections: new Map(),
+    score: Math.sqrt(n === selected || n.exact ? largest : n.score), connections: new Map(),
   }));
-  return cloudLayout(words, width, height).map(({ topic, ...word }) => ({ ...word, node: byId.get(topic.id)! }));
+  const keep = Math.min(16, Math.max(7, Math.floor(width * height / 18000)));
+  const layout = cloudLayout(words, width, height, keep);
+  const maxFont = ordered[0]?.exact && layout[0] ? layout[0].font : Infinity;
+  return layout.map(({ topic, ...word }) => ({
+    ...word, font: Math.min(word.font, maxFont), node: byId.get(topic.id)!,
+  }));
 }
 
 type Dot = Box & { node: BodyNode; radius: number };

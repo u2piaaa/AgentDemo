@@ -45,3 +45,31 @@ async def test_local_model_sees_only_the_selected_version_and_keeps_original_tex
         0
     ]
     assert codes["opening"] and "matching" not in codes and len(calls) == 1
+
+
+@pytest.mark.integration
+async def test_same_document_tail_returns_original_excerpt_and_keeps_new_material(ws, monkeypatch):
+    shared = "iver checked the original dispatch form.".ljust(118) + "\n\n"
+    first = "Routine checks were completed. " * 22 + "The designated dr" + shared
+    last = "The next delivery was cancelled because of snow. " * 4
+    original = first + last.strip()
+    client = ws.client
+    item = (await client.post("items", json={"title": "Dispatch", "content": original})).json()
+    calls = []
+
+    def score(query, texts, deadline):
+        calls.append(texts)
+        return [
+            0.96 if text.startswith("iver ") else 0.9 if "cancelled" in text else 0.69
+            for text in texts
+        ]
+
+    monkeypatch.setattr(multilingual, "available", lambda: True)
+    monkeypatch.setattr(multilingual, "run", score)
+    params = {"query": "第二次配送为什么取消？", "item_ids": [item["id"]]}
+    response = await client.post("passages", json=params)
+    assert response.status_code == 200
+    [hit] = response.json()
+    assert hit["matching"] == "multilingual"
+    assert hit["passage"] == 2 and hit["content"] == shared + last.strip()
+    assert len(calls) == 1 and calls[0][-1] == last.strip()

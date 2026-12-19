@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-19 · Windows 2.2.1
+
+[词云与定位链接的回归记录](../memory-workspace/body-atlas-verification.md)区分安装包检查、浏览器测试和离线排序。安装前留存 2.2.0 安装包、文件摘要及备份。新规则需要按空间重建派生索引，不增加数据库迁移。旧版首次重新读取时也会重建。
+
 ## 2026-12-19 · Windows 2.2.0
 
 [正文词云、来源核对与本地检索的验证记录](../memory-workspace/body-atlas-verification.md)列出了自动化测试、浏览器和恢复演练的条件与结果。安装包及其校验文件只保存在本机。安装前确认已关联项目先迁移到 `0016_body_atlas`。

@@ -51,8 +51,14 @@ uv run --locked --extra dev alembic current
 cd ..
 ```
 
-The required migration is `0016_body_atlas`. From `0010_auth_sessions`
-this adds the library and spaces, schedule settings, preferences and excerpt
+The required migration is `0016_body_atlas`. The 2.2.1 rules increment the
+extraction algorithm version, with no further schema change. Install the
+verified client with the old process closed. As each scope is visited, its
+previous derived rows are hidden and replaced in batches. Returning to 2.2.0
+rebuilds those rows with the old rules. Never point both versions at the same
+database at once. For earlier clients follow the downgrade notes below.
+
+Upgrading from `0010_auth_sessions` adds the library and spaces, schedule settings, preferences and excerpt
 ranges, scoped memory facts, local chunk embeddings, a preference switch and the
 three derived tables for [in-document evidence](../memory-workspace/body-atlas.md).
 Back up the database and the local identity together. For linked workspaces

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../../api";
 import type { LocalIdentity } from "./useLocalAccount";
+import { bodyEntry } from "./bodyLink";
 import { FolderTracker } from "./folderTracker";
 import type { Conversation } from "../../types";
 import {
@@ -32,11 +33,12 @@ export const labels: Record<Page, string> = {
 function readLocation() {
   const [slug, id] = location.hash.slice(1).split("/");
   const page: Page = Object.hasOwn(labels, slug) ? (slug as Page) : "chat";
-  return { page, spaceId: ["spaces", "map", "memories"].includes(page) && /^[a-f0-9-]{36}$/.test(id) ? id : "" };
+  const spaceId = ["spaces", "map", "memories"].includes(page) && /^[a-f0-9-]{36}$/.test(id) ? id : "";
+  return { page, spaceId, mapEntry: page === "map" ? bodyEntry(location.hash, spaceId) : undefined };
 }
 
 export function useWorkspaceState(userId?: string) {
-  const [{ page, spaceId }, setLocation] = useState(readLocation);
+  const [{ page, spaceId, mapEntry }, setLocation] = useState(readLocation);
   const [historyFocus, focusHistory] = useState<{
     query: string;
     id: string;
@@ -72,7 +74,7 @@ export function useWorkspaceState(userId?: string) {
     if (location.hash !== hash) history.pushState(null, "", hash);
     open(null);
     if (next !== "history") focusHistory(null);
-    setLocation({ page: next, spaceId: id });
+    setLocation({ page: next, spaceId: id, mapEntry: undefined });
   }, []);
   useEffect(() => {
     function back() {
@@ -157,6 +159,7 @@ export function useWorkspaceState(userId?: string) {
     page,
     clearOwner,
     spaceId,
+    mapEntry,
     sheet,
     open,
     tracker,

@@ -560,3 +560,448 @@ def test_chinese_birth_dates_and_seasons_are_not_places(date):
 @pytest.mark.parametrize("date", ["March", "April", "Winter", "Late June", "Early Spring"])
 def test_english_birth_dates_and_seasons_are_not_places(date):
     assert extract_relations("", f"Aria Moonshell was born in {date}.", []) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        ("星纹家族（House Crestwind）是个霜杉郡的贵族家族。", [("星纹家族", "来自", "霜杉郡")]),
+        ("晴岚·云枝是云枝家族族长。", [("云枝家族", "族长", "晴岚·云枝")]),
+        ("晴岚·云枝是云枝家族成员。", [("晴岚·云枝", "隶属于", "云枝家族")]),
+        (
+            "晴岚·云枝爵士（Ser Vela Windberry）是云枝家族的一名骑士。",
+            [("晴岚·云枝", "隶属于", "云枝家族")],
+        ),
+        (
+            "晴岚·云枝（Vela Windberry），昵称“晨雀”，是云枝家族族长，雾柏城伯爵。",
+            [("云枝家族", "族长", "晴岚·云枝")],
+        ),
+        (
+            "晴岚·云枝（Vela Windberry）是雾柏城伯爵和云枝家族族长。",
+            [("云枝家族", "族长", "晴岚·云枝")],
+        ),
+        (
+            "晴岚·云枝是云枝家族的成员，雾柏城领主静川·云枝的第三个女儿。",
+            [("晴岚·云枝", "隶属于", "云枝家族"), ("静川·云枝", "女儿", "晴岚·云枝")],
+        ),
+        (
+            "晴岚·云枝是雾柏城公爵静川·云枝和艾悠·蓝杉夫人的次女。",
+            [("静川·云枝", "女儿", "晴岚·云枝"), ("艾悠·蓝杉", "女儿", "晴岚·云枝")],
+        ),
+        ("晴岚·云枝是云枝家族家主静川·云枝的长女。", [("静川·云枝", "女儿", "晴岚·云枝")]),
+        ("晴岚·云枝是静川·云枝爵士的第二个孩子。", [("静川·云枝", "子女", "晴岚·云枝")]),
+        ("晴岚·云枝是静川·云枝的第三个女儿。", [("静川·云枝", "女儿", "晴岚·云枝")]),
+        ("星纹家族的封地位于雾柏郡。", [("星纹家族", "封地所在", "雾柏郡")]),
+        (
+            "星纹家族的居城是蓝柏堡，其封地是雾柏郡。",
+            [("星纹家族", "驻地", "蓝柏堡"), ("星纹家族", "封地", "雾柏郡")],
+        ),
+        ("星纹家族的家族城堡为蓝柏堡。", [("星纹家族", "驻地", "蓝柏堡")]),
+        ("星纹家族是云枝家族的一个旁支。", [("云枝家族", "分支", "星纹家族")]),
+        (
+            "云牙堡的云枝家族是雾柏城的云枝家族的一个旁支。",
+            [("雾柏城的云枝家族", "分支", "云牙堡的云枝家族")],
+        ),
+        ("北雾郡历来由雾柏城的云枝家族统治。", [("云枝家族", "统治", "北雾郡")]),
+        ("晴岚·云枝加入了雪雁卫队。", [("晴岚·云枝", "加入", "雪雁卫队")]),
+        ("晴岚·云枝担任雪雁卫队的总司令。", [("晴岚·云枝", "任职于", "雪雁卫队")]),
+        ("晴岚·云枝被任命为雪雁卫队的指挥官。", [("晴岚·云枝", "任职于", "雪雁卫队")]),
+        ("晴岚·云枝返回雾柏堡。", [("晴岚·云枝", "返回", "雾柏堡")]),
+        ("晴岚·云枝抵达清水湾。", [("晴岚·云枝", "抵达", "清水湾")]),
+        ("晴岚·云枝离开雾柏堡。", [("晴岚·云枝", "离开", "雾柏堡")]),
+        (
+            "Vela Windberry joined the Winter Finch Guard.",
+            [("Vela Windberry", "加入", "Winter Finch Guard")],
+        ),
+        (
+            "Vela Windberry returned to Cobalt Castle.",
+            [("Vela Windberry", "返回", "Cobalt Castle")],
+        ),
+    ],
+)
+def test_intro_and_life_events_keep_names_and_direction(text, facts):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms("编年", text)):
+        rows = extract_relations("编年", text, terms)
+        assert {(r["left"], r["predicate"], r["right"]) for r in rows} == set(facts)
+        for r in rows:
+            evidence = text[r["start"] : r["end"]]
+            assert r["left"] in evidence and r["right"] in evidence
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "In an early draft of the story, Dawen Crosstide was the husband of Lily Lightwind.",
+        "In an earlier version, Lily Lightwind married Dawen Crosstide.",
+        "In an unpublished outline, Vela Windberry was the daughter of Lily Lightwind.",
+        "Lily Lightwind was to marry Dawen Crosstide.",
+        "最初的草稿中，晴岚·云枝嫁给了静川·星纹。",
+        "根据早期设定，晴岚·云枝是星纹家族族长。",
+        "晴岚·云枝（Vela Windberry）被认为是静川·云枝的儿子。",
+        "在故事的另一版本中，晴岚·云枝是静川·云枝的女儿。",
+        "House Crestwind is a vassal of House Windberry, if the wedding occurs.",
+        "Vela is the head of House Windberry.",
+        "Miri is a member of the Grayfin Guard.",
+        "Yuna Windberry was the daughter of Prince Avel.",
+        "According to an unverified story, Vela Windberry joined the Nightfin Guard.",
+        "绯雨与云枝家族结盟。",
+        "落潮城与云枝家族结盟。",
+        "北雾郡与云枝家族结盟。",
+        "雾松转而与云枝家族结盟。",
+        "若晴岚·云枝加入雪雁卫队，大家都会开心。",
+        "晴岚·云枝计划返回雾柏堡。",
+        "晴岚·云枝即将加入雪雁卫队。",
+        "晴岚·云枝想要加入雪雁卫队。",
+        "晴岚·云枝拒绝担任雪雁卫队的总司令。",
+        "晴岚·云枝和静川·云枝返回蓝柏堡。",
+        "他们抵达雾柏堡。",
+        "队伍返回雾柏堡。",
+        "多名旅人离开雾柏堡。",
+        "于是晴岚·云枝返回雾柏堡。",
+        "星纹家族的封地位于雾柏郡以南。",
+        "星纹家族的封地被云枝家族夺取。",
+    ],
+)
+def test_mixed_version_uncertain_or_truncated_statements_do_not_form_edges(text):
+    assert extract_relations("手记", text, []) == []
+
+
+def test_follow_up_cannot_skip_an_intervening_clause():
+    text = "晴岚·云枝是云枝家族的成员，天色渐暗，来自蓝羽家族。"
+    (row,) = extract_relations("手记", text, [])
+    assert (row["left"], row["predicate"], row["right"]) == ("晴岚·云枝", "隶属于", "云枝家族")
+
+
+@pytest.mark.parametrize(
+    ("subject", "other", "kind", "continuation"),
+    [
+        ("晴岚·云枝", "Vela Windberry", "person", "是云枝家族族长"),
+        ("云枝家族", "House Windberry", "house", "是雾柏郡的主要家族之一"),
+        ("雾柏堡", "Silverfern Keep", "place", "是云枝家族的家堡"),
+        ("蓝雀剑", "Sapphire Finch Sword", "object", "是云枝家族的祖传宝剑"),
+        ("白夜之战", "Battle of Pearl Moon", "event", "发生于雾柏郡"),
+    ],
+)
+def test_bilingual_name_is_a_separate_source_backed_link(subject, other, kind, continuation):
+    title = subject + " 〔手记〕"
+    pair = f"{subject}（{other}）"
+    body = "🏔️ 题记\n" + pair + continuation + "。\n" + pair + continuation + "。"
+    rows = extract_relations(title, body, [])
+    assert rows[0]["predicate"] != "文中对译"
+    (row,) = [r for r in rows if r["predicate"] == "文中对译"]
+    assert (row["left"], row["right"]) == (subject, other)
+    assert row["left_kind"] == row["right_kind"] == kind
+    assert body[row["start"] : row["end"]] == pair
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "晴岚·云枝（另译：晨雀）是云枝家族族长。",
+        "晴岚·云枝（Vela）是云枝家族族长。",
+        "晴岚·云枝（House Windberry）是云枝家族族长。",
+        "晴岚·云枝（Vela Windberry 饰）在故事中出现。",
+        "晴岚·云枝（Actor Name）由演员洛安出演。",
+        "晴岚·云枝（See Also）是雾柏郡的一名骑士。",
+        "晴岚·云枝（Chapter Three）是背景人物。",
+        "晴岚·云枝（The Morning Star）是绰号。",
+        "晴岚·云枝（Early Draft）是一段资料。",
+        "晴岚·云枝（Vela Windberry）可能是静川·星纹的孩子。",
+        "有人说：“晴岚·云枝（Vela Windberry）是某个故事里的人物。”",
+        "星纹家族（House Brightmoon）是知名家族。",
+    ],
+)
+def test_parenthetical_material_is_not_a_name_by_default(text):
+    rows = extract_relations("晴岚·云枝", text, [])
+    assert not any(r["predicate"] == "文中对译" for r in rows)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "带着数百人离开落雨堡。",
+        "命令云禾·蓝叶返回旧虹堡。",
+        "晴岚·星纹命令云禾·蓝叶离开旧虹堡。",
+        "雨后便返回落雨堡。",
+        "当天晴岚·星纹返回落雨堡。",
+        "一旦云禾·星纹安全抵达蓝柏堡。",
+        "一行人抵达雾柏城。",
+        "自行返回雾柏城。",
+        "晴岚·星纹离开旧虹堡后前往了新虹堡。",
+        "晴岚·星纹返回雾柏堡并进军落雨堡。",
+        "青云离开溪水镇。",
+        "安全返回灰雀堡。",
+        "镜头返回雾柏郡。",
+        "率主力返回雾柏郡。",
+        "打扮成男人加入雪雁卫队。",
+        "自愿加入雪雁卫队。",
+        "随船抵达雾柏郡。",
+        "让星纹离开雾柏郡。",
+        "众人抵达雾柏堡。",
+        "晴岚之所以加入雪雁卫队。",
+        "乘船加入雪雁卫队。",
+        "次子加入雪雁卫队。",
+        "强迫晴岚加入雪雁卫队。",
+        "Once Vela returned to Cobalt Castle, it was quiet.",
+        "When Lady Vela arrived at Green Tower, it was dark.",
+        "Later Lord Arin married Lily Windberry.",
+        "After Lady Seila married Morgan Sunsea, they left.",
+        "晴岚·云枝返回首府回到雾柏堡。",
+        "春雨返回海岸。",
+        "晨星号返回雾柏湾。",
+        "森林战争时代星澜家族的族长是晴岚·星澜。",
+        "北雾郡的贵族星澜家族的居城是春雨堡。",
+    ],
+)
+def test_journey_or_title_requires_an_actual_subject(text):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms("编年", text)):
+        assert extract_relations("编年", text, terms) == []
+
+
+def test_local_short_name_is_literal_in_its_own_article_only():
+    text = "晴岚加入了雪雁卫队。晴岚返回雾柏城。"
+    rows = extract_relations("晴岚·云枝 〔编年〕", text, [])
+    assert [(r["left"], r["predicate"], r["right"]) for r in rows] == [
+        ("晴岚", "加入", "雪雁卫队"),
+        ("晴岚", "返回", "雾柏城"),
+    ]
+    assert extract_relations("任意条目", text, []) == []
+
+
+def test_true_mononym_matches_the_article_while_given_name_alone_does_not():
+    text = "Trevain is a member of the Sunwave Guard."
+    assert extract_relations("Trevain Astercroft", text, []) == []
+    (row,) = extract_relations("Trevain", text, [])
+    assert (row["left"], row["right"]) == ("Trevain", "Sunwave Guard")
+
+
+def test_qualifiers_of_family_roles_are_not_part_of_parents_names():
+    text = "晴岚·云枝是母亲秋水·冠羽和前国王石风·云枝的次女。"
+    rows = extract_relations("晴岚·云枝", text, [])
+    assert {(r["left"], r["predicate"], r["right"]) for r in rows} == {
+        ("秋水·冠羽", "女儿", "晴岚·云枝"),
+        ("石风·云枝", "女儿", "晴岚·云枝"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "target"),
+    [
+        ("晴岚·云枝选择加入雪雁卫队。", ("晴岚·云枝", "选择加入", "雪雁卫队")),
+        ("晴岚·云枝率军抵达雾柏城。", ("晴岚·云枝", "抵达", "雾柏城")),
+        ("晴岚·云枝安全返回雾柏城。", ("晴岚·云枝", "返回", "雾柏城")),
+        ("晴岚·云枝平安抵达雾柏城。", ("晴岚·云枝", "抵达", "雾柏城")),
+        ("晴岚·云枝回到雾柏城。", ("晴岚·云枝", "返回", "雾柏城")),
+        ("静雁·青澜是云枝家族的一位女性成员。", ("静雁·青澜", "隶属于", "云枝家族")),
+        ("晴岚·云枝是寒风郡的雾柏城伯爵和云枝家族族长。", ("云枝家族", "族长", "晴岚·云枝")),
+        ("晴岚·云枝来自寒风郡的云枝家族。", ("晴岚·云枝", "出身于", "寒风郡的云枝家族")),
+        ("晨羽·云枝是晴岚·云枝与秋叶·白露夫人的第四子。", ("晴岚·云枝", "儿子", "晨羽·云枝")),
+    ],
+)
+def test_action_adverbs_and_ordinal_markers_are_not_part_of_the_name(text, target):
+    rows = extract_relations("人物记录", text, [])
+    assert target in [(r["left"], r["predicate"], r["right"]) for r in rows]
+    assert all(
+        "选择" not in r["left"] and "率军" not in r["left"] and "安全" not in r["left"]
+        for r in rows
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "text"),
+    [
+        ("人物", "甚至嫁给秋叶·白露。"),
+        ("人物", "因为晴岚持有星月剑。"),
+        ("人物", "对手是静川·云枝的儿子。"),
+        ("人物", "蓝羽家族是来自渔民的家族。"),
+        ("人物", "老港的领主青蓝家族是雾枝郡的贵族家族。"),
+        ("晨星号", "晨星号返回云霜港。"),
+        ("白隼", "白隼返回云霜港。"),
+        ("静雁·青澜", "静雁·青澜想加入雪雁卫队。"),
+        ("静雁·青澜", "静雁·青澜考虑加入雪雁卫队。"),
+        ("静雁·青澜", "静雁·青澜试图安全返回雾柏城。"),
+        ("静雁·青澜", "静雁·青澜尚未抵达雾柏城。"),
+        ("静雁·青澜", "静雁·青澜正在返回雾柏城。"),
+        ("静雁·青澜", "静雁·青澜似乎抵达了雾柏城。"),
+        ("静雁·青澜", "静雁·青澜会返回雾柏城吗？"),
+        ("静雁·青澜", "洛茵鼓励静雁·青澜加入雪雁卫队。"),
+    ],
+)
+def test_do_not_assume_a_journey_or_mistake_a_nonperson_for_a_biography(title, text):
+    assert extract_relations(title, text, []) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        (
+            "晴岚·云枝由静川·星纹在云锁堡抚养长大。",
+            [("静川·星纹", "抚养", "晴岚·云枝"), ("晴岚·云枝", "成长于", "云锁堡")],
+        ),
+        ("晴岚·云枝由静川·星纹抚养。", [("静川·星纹", "抚养", "晴岚·云枝")]),
+        ("静川·星纹收养了晴岚·云枝。", [("静川·星纹", "收养", "晴岚·云枝")]),
+        ("晴岚·云枝在蓝柏堡长大。", [("晴岚·云枝", "成长于", "蓝柏堡")]),
+        ("Vela Windberry grew up in Cobalt Keep.", [("Vela Windberry", "成长于", "Cobalt Keep")]),
+        (
+            "Vela Windberry was raised by Lady Fera Stormleaf.",
+            [("Fera Stormleaf", "抚养", "Vela Windberry")],
+        ),
+        ("这使得晴岚·云枝成为了第18任云杉军团总司令。", [("晴岚·云枝", "任职于", "云杉军团")]),
+        ("晴岚·云枝当选为第三任云杉军团指挥官。", [("晴岚·云枝", "任职于", "云杉军团")]),
+        ("晴岚·云枝曾任星澜家族族长。", [("晴岚·云枝", "曾任族长", "星澜家族")]),
+        ("晴岚·云枝是星澜家族的前任族长。", [("晴岚·云枝", "曾任族长", "星澜家族")]),
+        ("星澜家族的现任族长是晴岚·云枝。", [("星澜家族", "现任族长", "晴岚·云枝")]),
+        ("晴岚·云枝是星澜家族现任族长。", [("星澜家族", "现任族长", "晴岚·云枝")]),
+        (
+            "Vela Windberry was the head of House Crestshade.",
+            [("Vela Windberry", "曾任族长", "House Crestshade")],
+        ),
+        (
+            "House Crestshade's head was Vela Windberry.",
+            [("Vela Windberry", "曾任族长", "House Crestshade")],
+        ),
+        (
+            "Vela Windberry is the former head of House Crestshade.",
+            [("Vela Windberry", "曾任族长", "House Crestshade")],
+        ),
+        (
+            "Vela Windberry is the current head of House Crestshade.",
+            [("House Crestshade", "现任族长", "Vela Windberry")],
+        ),
+        ("星泽郡数百年来一直由云锁堡的星澜家族统治。", [("星澜家族", "统治", "星泽郡")]),
+    ],
+)
+def test_raising_office_and_tense_are_explicit_distinct_statements(text, facts):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms("纪事", text)):
+        rows = extract_relations("纪事", text, terms)
+        assert {(r["left"], r["predicate"], r["right"]) for r in rows} == set(facts)
+        assert all(
+            r["left"] in text[r["start"] : r["end"]] and r["right"] in text[r["start"] : r["end"]]
+            for r in rows
+        )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "早期草稿：雨羽世家",
+        "假说：雨羽世家",
+        "【推测】雨羽",
+        "雨羽（计划稿）",
+        "雨羽之家 〔传闻与推测 · 研究〕",
+        "A Family Chronicle (Early Draft)",
+        "[Theory] The Journey",
+        "Draft: The River",
+    ],
+)
+def test_explicit_speculation_in_document_heading_disables_assertions(title):
+    assert extract_relations(title, "晴岚·云枝是春晖·云枝的长女。", []) == []
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "他谈怎样保存草稿",
+        "雨羽 〔未刊〕",
+        "草稿箱的使用方法",
+        "The Draft Horse",
+        "On Writing a Draft",
+        "假说研究史",
+    ],
+)
+def test_neutral_mentions_of_work_in_progress_do_not_disable_assertions(title):
+    (row,) = extract_relations(title, "晴岚·云枝是春晖·云枝的长女。", [])
+    assert row["predicate"] == "女儿"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "据说晴岚·云枝由静川·星纹在云锁堡抚养长大。",
+        "晴岚·云枝可能成为第十八任云杉军团总司令。",
+        "晴岚·云枝想成为云杉军团总司令。",
+        "晴岚·云枝本应出任云杉军团指挥官。",
+        "晴岚·云枝是候选族长。",
+        "晴岚·云枝冒充星澜家族的现任族长。",
+        "晴岚·云枝是星澜家族前任族长的儿子。",
+        "晴岚·云枝在漫长的流亡生活中长大。",
+        "晴岚·云枝由多人在云锁堡抚养长大。",
+        "在某个版本里，晴岚·云枝加入了星澜家族。",
+        "Vela Windberry might be the next head of House Crestshade.",
+    ],
+)
+def test_no_conjectural_roles_or_unidentified_carers(text):
+    assert extract_relations("编年", text, []) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "source", "branch"),
+    [
+        ("晴岚堡的藜光家族是晨风城的藜光家族的皇室分支。", "晨风城的藜光家族", "晴岚堡的藜光家族"),
+        ("暮港的藜光家族是晨风城的藜光家族的一个分支。", "晨风城的藜光家族", "暮港的藜光家族"),
+        (
+            "暮港的藜光家族是雾雨郡的贵族家族，他们是晨风城的藜光家族的一个旁支。",
+            "晨风城的藜光家族",
+            "暮港的藜光家族",
+        ),
+        (
+            "幕城的藜光家族是雾雨郡的贵族家族，也是晨风城的藜光家族的一个分支。",
+            "晨风城的藜光家族",
+            "幕城的藜光家族",
+        ),
+        ("清辉城的藜光家族是藜光家族在清辉城的一支次要分支。", "藜光家族", "清辉城的藜光家族"),
+    ],
+)
+def test_branch_geography_is_part_of_the_full_house_name(text, source, branch):
+    rows = extract_relations(branch + " 〔地方志〕", text, [])
+    (row,) = [r for r in rows if r["predicate"] == "分支"]
+    assert (row["left"], row["right"]) == (source, branch)
+    assert row["left_kind"] == row["right_kind"] == "house"
+    assert source in text[row["start"] : row["end"]]
+    assert branch in text[row["start"] : row["end"]]
+    assert all(r["left"] != "藜光家族" for r in rows if r["predicate"] == "来自")
+
+
+def test_a_familiar_surname_cannot_merge_two_branches_or_imply_subordination():
+    for seat in ("朝阳城", "夜辉城"):
+        subject = seat + "的藜光家族"
+        text = f"{subject}是雾雨郡的一个贵族家族。"
+        rows = extract_relations(subject, text, [])
+        assert {(r["left"], r["predicate"], r["right"]) for r in rows} == {
+            (subject, "来自", "雾雨郡")
+        }
+        assert all(r["left_kind"] == "house" for r in rows)
+
+
+def test_the_only_claim_for_a_disputed_lineage_is_the_printed_name_pair():
+    text = "明竹·苍舷（Mirel Skyboat）被认为是秋霜·松枝的私生女。"
+    (row,) = extract_relations("明竹·苍舷", text, [])
+    assert (row["left"], row["predicate"], row["right"]) == (
+        "明竹·苍舷",
+        "文中对译",
+        "Mirel Skyboat",
+    )
+    assert text[row["start"] : row["end"]] == "明竹·苍舷（Mirel Skyboat）"
+
+
+def test_unmarked_object_names_need_an_explicit_object_predicate():
+    text = "夜痕（Moonglint）是归海家族的祖传宝剑。"
+    rows = extract_relations("夜痕", text, [])
+    assert [(r["left"], r["predicate"], r["right"]) for r in rows] == [
+        ("归海家族", "祖传器物", "夜痕"),
+        ("夜痕", "文中对译", "Moonglint"),
+    ]
+    assert rows[1]["left_kind"] == rows[1]["right_kind"] == "object"
+    assert not extract_relations("夜痕", "夜痕（Moonglint）是个漂亮的名字。", [])
+
+
+def test_descriptive_comparative_is_never_part_of_a_house_region():
+    text = "云枝家族是苍海郡较为年轻的家族之一。苍松堡的云枝家族是苍海郡较为年轻的贵族家族。"
+    (row,) = extract_relations("编年", text, [])
+    assert (row["left"], row["predicate"], row["right"]) == ("云枝家族", "来自", "苍松堡")

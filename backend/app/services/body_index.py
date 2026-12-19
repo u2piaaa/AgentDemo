@@ -16,7 +16,9 @@ from app.services.body_terms import extract_terms
 from app.services.library import require_spaces
 from app.services.memory_extract import sensitive
 
-ALGORITHM = 1
+# Bump this whenever extraction rules change. Old rows are invisible until their
+# documents have been atomically reprocessed, independently of the DB revision.
+ALGORITHM = 2
 KINDS = {"house", "person", "place", "region", "event", "culture", "object", "group", "topic"}
 BATCH_DOCS = 160
 BATCH_CHARS = 640_000

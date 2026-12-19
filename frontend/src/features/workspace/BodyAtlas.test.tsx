@@ -27,6 +27,20 @@ const by = (name: string | RegExp) => screen.getByRole("button", { name });
 const panel = () => within(screen.getByRole("region", { name: "正文依据" }));
 const graph = () => within(screen.getByRole("region", { name: "正文实体关系图" }));
 
+it("opens the citation for a corresponding name without merging or changing focus", () => {
+  const props = params();
+  const name = { ...data.nodes[0], id: "foreign", label: "Lantern Keeper" };
+  const proof = { ...excerpt, excerpt: "逐灯者（Lantern Keeper）" };
+  const bridge = { ...data.edges[0], predicate: "文中对译", left: "keeper", right: name.id, evidence: [proof] };
+  const source = { nodes: [...data.nodes, name], edges: [...data.edges, bridge] };
+  render(<BodyAtlas {...props} data={source} focus="keeper" />);
+  fireEvent.click(by("核对译名 · Lantern Keeper"));
+  expect(screen.getByRole("blockquote").textContent).toBe(proof.excerpt);
+  expect(props.onFocus).not.toHaveBeenCalled();
+  fireEvent.click(by("聚焦 Lantern Keeper"));
+  expect(props.onFocus).toHaveBeenCalledExactlyOnceWith("foreign");
+});
+
 it("keeps statement direction, verbatim evidence, offsets, tags and source revision", () => {
   const props = params();
   render(<BodyAtlas {...props} focus="string" />);

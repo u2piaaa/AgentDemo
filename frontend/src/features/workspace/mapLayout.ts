@@ -26,16 +26,28 @@ const shorten = (label: string, max: number) => {
 
 /** Deterministic centred horizontal spiral packing. Keep a clear target around
  * each label. Never place two click targets in the same rectangle. */
-export function cloudLayout(topics: Topic[], width: number, height: number): CloudWord[] {
+export function cloudLayout(topics: Topic[], width: number, height: number, priority = 0): CloudWord[] {
+  // A large central label can leave no horizontal opening for the next name.
+  // Retry with slightly tighter typography before allowing lower ranks to fill gaps.
+  const keep = Math.min(priority, topics.length);
+  for (const scale of [1, 0.88, 0.76, 0.64, 0.52, 0.4]) {
+    const result = tryCloud(topics, width, height, keep, scale);
+    if (result) return result;
+  }
+  return tryCloud(topics, width, height, 0, 0.4)!;
+}
+
+function tryCloud(topics: Topic[], width: number, height: number, keep: number, scale: number) {
   const result: CloudWord[] = [];
   const small = width < 480;
   const columns = small ? 22 : 50;
-  const large = Math.min(small ? 38 : 57, width * 0.12, height * 0.15);
+  const large = Math.max(14, scale * Math.min(small ? 38 : 57, width * 0.12, height * 0.15));
   const max = topics[0]?.score ?? 1;
   const low = topics[Math.min(topics.length, columns) - 1]?.score ?? 0;
   const gap = small ? 4 : 6;
   for (const [i, topic] of topics.slice(0, columns).entries()) {
-    const label = shorten(topic.label, small ? 11 : 16);
+    const maxUnits = scale < 0.55 ? Math.min(12, width / 34) : (small ? 11 : 16);
+    const label = shorten(topic.label, maxUnits);
     const intensity = max === low ? 0.46 : Math.sqrt((topic.score - low) / (max - low));
     const font = Math.floor(
       Math.max(
@@ -59,6 +71,7 @@ export function cloudLayout(topics: Topic[], width: number, height: number): Clo
       result.push({ x, y, w, h, topic, label, font, color });
       break;
     }
+    if (i < keep && result.length <= i) return null;
   }
   return result;
 }

@@ -138,6 +138,9 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
     if not (query or focus or kind):
         # For the overview, first try to connect the high-scoring head terms.
         order.insert(1, case((left & right, 0), else_=1))
+    # Give substantive statements precedence over corresponding names, then
+    # collect proximity hints. The reader also has a dedicated translation link.
+    order.insert(1, Edge.predicate == "文中对译")
     links = (
         (await db.execute(edges.where(left | right).order_by(*order).limit(EDGE_LIMIT * 2)))
         .mappings()
@@ -167,6 +170,7 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
     roots = {r["id"] for r in found}
     for row in nodes.values():
         row["matched"] = row["id"] in roots
+        row["exact"] = bool(query and not focus and row["id"].partition(":")[2] == query)
         row["score"] = round(float(row["score"]), 3)
     return [nodes[k] for k in chosen if k in nodes], selected, limited
 
@@ -282,10 +286,18 @@ async def body_map(
     result["nodes"] = [
         dict(row, evidence=sources[row["id"]]) for row in nodes if row["id"] in visible
     ]
-    result["edges"] = [
+    # A pair can have several distinct relationships but only needs a proximity
+    # hint when the selected sources have no visible statement for that pair.
+    available = [
         dict(row, evidence=refs[key])
         for row, key in zip(edges, hits, strict=True)
         if refs[key] and row["left"] in visible and row["right"] in visible
+    ]
+    explicit = {frozenset((e["left"], e["right"])) for e in available if not e["inferred"]}
+    result["edges"] = [
+        e
+        for e in available
+        if not e["inferred"] or frozenset((e["left"], e["right"])) not in explicit
     ]
     result["limited"] = limited
     return result

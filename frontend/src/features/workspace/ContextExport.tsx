@@ -99,7 +99,7 @@ function ContextEditor({ ids, close }: { ids: string[]; close: () => void }) {
                 隐藏资料标题
               </label>
             </div>
-            <p className="muted">只生成文本预览，不调用模型。不会额外附加路径、对话、画像或工具记录。</p>
+            <p className="muted">只在本机检索和预览，不调用远程模型。不会额外附加路径、对话、画像或工具记录。</p>
             <Status error={action.error} />
             <div className="dialog-actions">
               <button type="button" className="secondary-action" disabled={action.busy} onClick={close}>
