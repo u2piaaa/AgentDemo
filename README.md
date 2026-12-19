@@ -1,12 +1,12 @@
 # AgentDemo
 
-**个人记忆工作区 · 2.2.4**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
+**个人记忆工作区 · 2.2.5**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
 
 把文件、对话和长期记忆放在一起。可以在 Windows 客户端或本机浏览器里提问，按引用核对原文，从知识图谱回到最初的记录。没有模型密钥也可以导入文字、做本地摘录、查看资料之间的关系。
 
 [![Quality](https://github.com/u2piaaa/AgentDemo/actions/workflows/quality.yml/badge.svg?branch=run)](https://github.com/u2piaaa/AgentDemo/actions/workflows/quality.yml?query=branch%3Arun) · [更新记录](CHANGELOG.md) · [验证与限制](docs/desktop/verification.md) · [安全反馈](SECURITY.md)
 
-[按出处查同名人物](docs/memory-workspace/single-source.md) · [跨搜索对照多份资料](docs/memory-workspace/comparison.md) · [从正文查人物、家族与地点](docs/memory-workspace/body-atlas.md) · [正文图谱实施和验证记录](docs/memory-workspace/body-atlas-verification.md)
+[查人物在某一时期的职务](docs/memory-workspace/tenure.md) · [按出处查同名人物](docs/memory-workspace/single-source.md) · [跨搜索对照多份资料](docs/memory-workspace/comparison.md) · [从正文查人物、家族与地点](docs/memory-workspace/body-atlas.md) · [正文图谱实施和验证记录](docs/memory-workspace/body-atlas-verification.md)
 
 ## 本机使用
 

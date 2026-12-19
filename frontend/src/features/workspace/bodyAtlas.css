@@ -166,6 +166,11 @@
 }
 .atlas-caption h3 { margin: 3px 0; font-size: 18px; line-height: 1.5; }
 .atlas-caption p, .atlas-inspector .muted { color: var(--text-muted); font-size: 13px; }
+.atlas-caption .atlas-office-note {
+  margin: 6px 0 0;
+  color: var(--text-soft);
+  line-height: 1.6;
+}
 .atlas-links h4 {
   font-size: 12px;
   font-weight: 600;
@@ -288,6 +293,7 @@
     padding-inline: 6px;
     font-size: 14px;
   }
+  .work-page .atlas-tools .atlas-office-select { min-width: min(100%, 10.5em); }
   .atlas-tools button:first-child { flex: 1 0 100%; justify-content: start; }
   .atlas-inspector { padding-inline: 12px; }
 }

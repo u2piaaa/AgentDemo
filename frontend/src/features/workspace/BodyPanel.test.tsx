@@ -363,6 +363,48 @@ const explicit = () => screen.getByLabelText("只看明确关系") as HTMLInputE
 const neighborInput = () => screen.getByRole("searchbox", { name: "查找直接邻居" }) as HTMLInputElement;
 const neighborSearch = (value: string) => fireEvent.change(neighborInput(), { target: { value } });
 
+it("keeps the selected office, direction and time qualifier on each hop, without restoring the group on return", async () => {
+  const person = linked("逐灯者", "person");
+  const family = linked("辉弦家族", "house");
+  const past = link(person, "曾任族长", family, "逐灯者曾任辉弦家族族长。");
+  const during = link(person, "时任族长", family, "🌙 暮潮节期间，逐灯者是辉弦家族的族长。");
+  const current = link(family, "现任族长", person, "辉弦家族的现任族长是逐灯者。");
+  const former = link(person, "曾任职于", group, "逐灯者曾在飞星社担任指挥官。");
+  const history = { ...sample(), nodes: [family, person], edges: [current, past, during] };
+  const bio = { ...history, nodes: [person, family, group], edges: [...history.edges, former] };
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, focus: family.id }} />);
+  await (await request("GET", { focus: family.id })).finish(history);
+  const option = screen.getByRole("option", { name: "历史与期间任职" }) as HTMLOptionElement;
+  fireEvent.change(relation(), { target: { value: option.value } });
+  expect(screen.queryByRole("button", { name: /查看关系依据.*现任族长/ })).toBeNull();
+  fireEvent.click(button("查看关系依据 逐灯者 时任族长 辉弦家族"));
+  expect(screen.getByRole("blockquote").textContent).toBe(during.evidence[0].excerpt);
+  fireEvent.click(button("聚焦 逐灯者"));
+  await (await request("GET", { focus: person.id })).finish(bio);
+  expect(relation().value).toBe("");
+  fireEvent.click(button("查看关系依据 逐灯者 曾任职于 飞星社"));
+  fireEvent.click(button("聚焦 飞星社"));
+  await (await request("GET", { focus: group.id })).finish({ ...bio, nodes: [group, person], edges: [former] });
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByText("反向查看")).toBeTruthy();
+  expect(step(1).getByText("时任族长")).toBeTruthy();
+  expect(step(1).getByText("仅说明原文所述时期的职务，任期起止及此后情况需另查。")).toBeTruthy();
+  expect(step(1).getByRole("blockquote").textContent).toBe(during.evidence[0].excerpt);
+  expect(step(2).queryByText("反向查看")).toBeNull();
+  expect(step(2).getByText("原文说明曾任此职，不能据此判断目前是否在任。")).toBeTruthy();
+  expect(step(2).getByRole("blockquote").textContent).toBe(former.evidence[0].excerpt);
+  fireEvent.click(button("查看第 1 步原文 逐灯者札记 第3版"));
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: during.evidence[0].item_id, version: 3, start: 37, end: during.evidence[0].end,
+  });
+  fireEvent.click(button("回到 辉弦家族"));
+  await (await request("GET", { focus: family.id })).finish(history);
+  expect(toggle()).toBeNull();
+  expect(relation().value).toBe("");
+  expect(button("查看关系依据 辉弦家族 现任族长 逐灯者")).toBeTruthy();
+  expect(pending).toHaveLength(0);
+});
+
 it("remembers only the selected article when leaving the body view and revalidates it before returning", async () => {
   render(<KnowledgeMap space="s" entry={first} />);
   const params = { focus: group.id };

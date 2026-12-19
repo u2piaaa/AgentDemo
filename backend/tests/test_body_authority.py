@@ -60,12 +60,13 @@ def test_english_past_office_is_not_a_current_office(verb):
     [
         ("is", "", "任职于"),
         ("was", "", "曾任职于"),
-        ("is", " during the Ember War", "曾任职于"),
+        ("is", " during the Ember War", "当时任职于"),
+        ("was", " during the Ember War", "曾任职于"),
     ],
 )
 def test_head_of_an_english_guild_is_not_a_family_relationship(verb, period, role):
     text = f"Ira Halefield {verb} the head of the Lantern Guild{period}."
-    assert set(facts(text)) == {("Ira Halefield", role, "Lantern Guild")}
+    assert facts(text) == {("Ira Halefield", role, "Lantern Guild"): text[:-1]}
 
 
 def test_explicitly_dated_office_in_a_later_sentence_keeps_only_its_own_period():
@@ -75,10 +76,10 @@ def test_explicitly_dated_office_in_a_later_sentence_keeps_only_its_own_period()
     )
     rows = facts(text)
     assert set(rows) == {
-        ("Ira Halefield", "曾任族长", "House Halefield"),
+        ("Ira Halefield", "时任族长", "House Halefield"),
         ("House Halefield", "现任族长", "Lysa Halefield"),
     }
-    assert rows["Ira Halefield", "曾任族长", "House Halefield"].startswith("During")
+    assert rows["Ira Halefield", "时任族长", "House Halefield"].startswith("During")
     assert "Ember War" not in rows["House Halefield", "现任族长", "Lysa Halefield"]
 
 
@@ -88,6 +89,8 @@ def test_explicitly_dated_office_in_a_later_sentence_keeps_only_its_own_period()
         ("历史上，黎雾·灯杉担任灯杉家族的族长。", "黎雾·灯杉", "曾任族长", "灯杉家族", "历史上"),
         ("黎雾·灯杉曾担任灯杉家族族长。", "黎雾·灯杉", "曾任族长", "灯杉家族", "曾担任"),
         ("历史上的黎雾·灯杉是灯杉家族的家主。", "黎雾·灯杉", "曾任族长", "灯杉家族", "历史上的"),
+        ("此前，黎雾·灯杉是灯杉家族的族长。", "黎雾·灯杉", "曾任族长", "灯杉家族", "此前"),
+        ("黎雾·灯杉此前担任灯杉家族族长。", "黎雾·灯杉", "曾任族长", "灯杉家族", "此前"),
         ("竹镜郡由灯杉家族统治，直到战败。", "灯杉家族", "曾统治", "竹镜郡", "直到战败"),
         ("竹镜郡曾由灯杉家族统治。", "灯杉家族", "曾统治", "竹镜郡", "曾由"),
         ("灯杉家族曾统治竹镜郡。", "灯杉家族", "曾统治", "竹镜郡", "曾统治"),
@@ -108,21 +111,21 @@ def test_explicitly_dated_office_in_a_later_sentence_keeps_only_its_own_period()
         (
             "During the Ember War, Lysa Halefield is the head of House Halefield.",
             "Lysa Halefield",
-            "曾任族长",
+            "时任族长",
             "House Halefield",
             "During the Ember War",
         ),
         (
             "Lysa Halefield is the head of House Halefield during the Ember War.",
             "Lysa Halefield",
-            "曾任族长",
+            "时任族长",
             "House Halefield",
             "during the Ember War",
         ),
         (
             "Lord Ira Halefield is the head of House Halefield, Lord of Mist Hall, and Warden of the East during the Ember War.",
             "Ira Halefield",
-            "曾任族长",
+            "时任族长",
             "House Halefield",
             "during the Ember War",
         ),
@@ -133,6 +136,119 @@ def test_history_has_its_own_direction_and_visible_evidence(body, subject, role,
         [row] = extract_relations("纪事", body, terms)
         assert (row["left"], row["predicate"], row["right"]) == (subject, role, target)
         assert evidence in body[row["start"] : row["end"]]
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "黎雾·灯杉（Ira Halefield）是历史上的一位灯杉城公爵和灯杉家族族长",
+        "黎雾·灯杉（Ira Halefield），是历史上的一位灯杉城公爵、灯杉家族族长",
+        "黎雾·灯杉（又名青蕊）是历史上的一位灯杉城公爵兼灯杉家族家主",
+        "黎雾·灯杉（别名）是历史上的一位灯杉城公爵与灯杉家族族长",
+        "黎雾·灯杉此前曾是灯杉城领主和灯杉家族族长",
+        "黎雾·灯杉是历史上的一位灯杉家族族长",
+    ],
+)
+def test_historical_biography_keeps_the_qualifier_out_of_the_person_and_place(record):
+    text = f"🌱卷首。{record}。"
+    for terms in ([], extract_terms("编年", text)):
+        [row] = extract_relations("编年", text, terms)
+        assert (row["left"], row["predicate"], row["right"]) == (
+            "黎雾·灯杉",
+            "曾任族长",
+            "灯杉家族",
+        )
+        assert (row["left_kind"], row["right_kind"]) == ("person", "house")
+        assert text[row["start"] : row["end"]] == record
+
+
+@pytest.mark.parametrize(
+    ("record", "role", "target", "kind"),
+    [
+        (
+            "During the Ember War, Ira Halefield is the head of the Lantern Guild",
+            "当时任职于",
+            "Lantern Guild",
+            "group",
+        ),
+        (
+            "During the war, Ira Halefield is the head of House Halefield",
+            "时任族长",
+            "House Halefield",
+            "house",
+        ),
+        (
+            "Ira Halefield is the head of House Halefield during the 1780s",
+            "时任族长",
+            "House Halefield",
+            "house",
+        ),
+        (
+            "During the first reign of Queen Lira Mistpine, Ira Halefield is the head of the Lantern Guild",
+            "当时任职于",
+            "Lantern Guild",
+            "group",
+        ),
+        (
+            "During the Ember War, Ira Halefield was the head of House Halefield",
+            "曾任族长",
+            "House Halefield",
+            "house",
+        ),
+        (
+            "Ira Halefield is the former head of House Halefield during the Ember War",
+            "曾任族长",
+            "House Halefield",
+            "house",
+        ),
+        (
+            "During the Ember War, Ira Halefield is the former head of the Lantern Guild",
+            "曾任职于",
+            "Lantern Guild",
+            "group",
+        ),
+        (
+            "Historically, Ira Halefield is the head of House Halefield during the Ember War",
+            "曾任族长",
+            "House Halefield",
+            "house",
+        ),
+    ],
+)
+def test_during_marks_a_period_but_does_not_override_an_explicit_past(record, role, target, kind):
+    text = f"By the quay. {record}."
+    for terms in ([], extract_terms("Ledger", text)):
+        [row] = extract_relations("Ledger", text, terms)
+        assert (row["left"], row["predicate"], row["right"]) == ("Ira Halefield", role, target)
+        assert (row["left_kind"], row["right_kind"]) == ("person", kind)
+        assert text[row["start"] : row["end"]] == record
+
+
+def test_a_different_officeholder_does_not_inherit_the_historical_qualifier():
+    prior = "黎雾·灯杉是历史上的一位灯杉城公爵和灯杉家族族长"
+    other = "安荷·星杉是星杉家族的现任族长"
+    assert facts(f"{prior}，{other}。") == {
+        ("黎雾·灯杉", "曾任族长", "灯杉家族"): prior,
+        ("星杉家族", "现任族长", "安荷·星杉"): other,
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "历史上，黎雾·灯杉不是灯杉家族的族长。",
+        "据传黎雾·灯杉是历史上的一位灯杉城公爵、灯杉家族族长。",
+        "黎雾·灯杉是历史上的一位灯杉城公爵、灯杉家族族长的侄女。",
+        "黎雾·灯杉是历史上的一位灯杉城公爵。灯杉家族族长在港口。",
+        "Ira Halefield might be the head of House Halefield during the Ember War.",
+        "During the Ember War, Ira Halefield is not the head of House Halefield.",
+        "During the Ember War, the head of House Halefield met Ira Halefield.",
+        "During the Ember War, Ira Halefield is the head of House Halefield, but only in a dream.",
+        "During a debate about leadership, Ira Halefield is the head of House Halefield.",
+    ],
+)
+def test_no_headship_from_hearsay_negation_or_simple_proximity(body):
+    assert not facts(body)
 
 
 @pytest.mark.parametrize(
@@ -163,6 +279,14 @@ def test_an_oversized_history_qualifier_never_falls_back_to_an_undated_role():
         f"Protector of {names}, and Warden of {names} during the Ember War."
     )
     assert len(text) > 200 and not facts(text)
+
+
+def test_a_long_unparsed_period_affects_only_the_immediately_following_office():
+    later = "Ira Halefield is the head of House Halefield"
+    text = (
+        f"During {'the long summer ' * 30}, Lysa Mistpine is the head of House Mistpine, {later}."
+    )
+    assert facts(text) == {("House Halefield", "族长", "Ira Halefield"): later}
 
 
 def test_past_voice_retains_the_full_span_and_no_other_translation():

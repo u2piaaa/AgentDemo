@@ -5,7 +5,7 @@ import {
   Waypoints, type LucideIcon,
 } from "lucide-react";
 import {
-  bodyCloud, bodyGraph, filterProjection, rankNames, relation,
+  bodyCloud, bodyGraph, filterProjection, officeNote, rankNames, relation,
   type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
 } from "./bodyLayout";
 import { findMatches } from "./passages";
@@ -51,6 +51,7 @@ const kinds: Record<BodyNode["kind"], [string, string, LucideIcon]> = {
 };
 
 const allKinds = Object.keys(kinds) as BodyNode["kind"][];
+const offices = "历史与期间任职";
 export const bodyKindLabel = (kind: BodyNode["kind"]) => kinds[kind][0];
 
 export function BodyKindSelect({ kind, change, focus, options = allKinds }: Browse & {
@@ -398,6 +399,7 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, onLimit, select, on
     : subject ? kinds[subject.kind][0] : "本图概览";
   const title = edge ? relation(edge) : subject?.label ??
     (showEdges ? "实体关系" : view === "cloud" ? "正文提及" : "独立实体");
+  const note = edge && officeNote(title);
   return (
     <>
       <div aria-live="polite" className="atlas-caption">
@@ -411,6 +413,7 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, onLimit, select, on
         ) : (
           <p>{showEdges ? "选中一条关系核对原文，或点击节点查看出处。" : "选择实体查看原文和出处。"}</p>
         )}
+        {note && <p className="atlas-office-note">{note}</p>}
       </div>
       {!edge && equivalents.length > 0 && (
         <div className="atlas-translations">
@@ -488,12 +491,22 @@ export function BodyAtlas(props: Props) {
   const inspector = useRef<HTMLElement>(null);
   const categories = browse ? allKinds : [...new Set(data.nodes.map(n => n.kind))];
   const only = (graph || !!neighbors) && explicit && data.edges.length > 0;
-  const predicates = [...new Set(data.edges.filter(e => !only || !e.inferred).map(relation))];
   // Corpus queries can include other kinds as connected endpoints.
   const category = browse ? "" : categories.find(k => k === kind) ?? "";
+  const available = useMemo(() => filterProjection(data, focus, category, "", only), [data, focus, category, only]);
+  const predicates = [...new Set(available.edges.map(relation))];
+  // Keep every exact option, including any future predicate named like the group.
+  const showOffices = !predicates.includes(offices) && predicates.filter(officeNote).length > 1;
+  if (showOffices) predicates.unshift(offices);
   const filter = graph && predicates.includes(predicate) ? predicate : "";
-  const projected = useMemo(() => filterProjection(data, focus, category, filter, only),
-    [data, focus, category, filter, only]);
+  const projected = useMemo(() => {
+    if (!filter) return available;
+    if (showOffices && filter === offices) {
+      const edges = available.edges.filter(e => officeNote(relation(e)));
+      return filterProjection({ ...available, edges }, focus, "", "", true);
+    }
+    return filterProjection(available, focus, "", filter, only);
+  }, [available, focus, showOffices, filter, only]);
   // Evidence belongs to a particular response, even when a later revision
   // uses the very same endpoint ids and predicate.
   const edge = (graph || focus) && picked && projected.edges.includes(picked) ? picked : undefined;
@@ -598,6 +611,7 @@ export function BodyAtlas(props: Props) {
         {(neighbors || (graph && data.edges.length > 0)) && (
           <>
             {graph && <select aria-label="关系类型" disabled={pending || !data.edges.length} value={pending ? "" : filter}
+              className={showOffices ? "atlas-office-select" : undefined}
               onChange={e => { setPredicate(e.target.value); setPicked(undefined); }}>
               <option value="">全部关系</option>
               {!pending && predicates.map(name => <option key={name} value={name}>{name}</option>)}

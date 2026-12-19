@@ -225,6 +225,7 @@ _ZH_INITIALS = "".join(sorted({word[0] for word in _ZH_WORDS}))
 _ZH_BREAK = re.compile(
     r"[^·•・\u3400-\u9fff\uf900-\ufaff]+|"
     r"(?:另请)?参[见阅]|"
+    r"(?<![·•・])(?:此前|先后)曾?(?:担任|出任|成为)|"
     r"(?:护|押|遣)?送[回往到至]|"
     r"[迁飞派驶]往|"
     r"(?<![第零〇一两二三四五六七八九十百千])[一两二三四五六七八九十]次|"
@@ -233,6 +234,16 @@ _ZH_BREAK = re.compile(
     r"[的了和与及或由从向在于至到为是有将把被对让也并而曾又再其该这那他她它们用]"
 )
 _ZH_PERSON_CUES = _ZH_ROLES | {"嫁给", "娶了", "会见", "拜访", "遇见"}
+# A rank in running prose can be the subject of a verb or modify an office.
+# Exclude only whole phrases at this weak name cue. A full name, a place
+# suffix or a separate occurrence after a naming cue has its own evidence.
+_ZH_ROLE_PROSE = re.compile(
+    r"(?:一职|职位|职务|职权|职责|任期|身份|称号|爵位|地位|人选|之[职位名称死])(?:时|后)?|"
+    r"(?:单独|共同|相互|彼此|亲自)?(?:会晤|会谈|交谈|谈判|商谈|商议|商讨|讨论|争论|"
+    r"交涉|交战|交锋|聚首|发言|出席|赴宴|随行)(?:会议|军务|此事|时|后|前)?|"
+    r"(?:辞职|上任|就任|离任|卸任|即位|当权|病重|失踪|身亡|战死|驾崩|成年)(?:时|后|前)?|"
+    r"身旁|面前|对面|不久后|先后|早前|前来|应当|可以|说道"
+)
 _ZH_PLACE_CUES = {"抵达", "到达", "前往", "赶往", "逃往", "驶向", "驻守", "定居", "攻占"}
 _ZH_PREFIX = re.compile(
     r"^(?:当|但|着|时期|新任|时任|现任|此时|有些|一些|一群|一只|一滴|一小部分|"
@@ -359,9 +370,24 @@ def _chinese(source, add, heading):
             if len(rest) >= 3 and classify_label(rest) in {"region", "place"}:
                 start += prefix.end()
                 label = rest
-        # Trim a locative or temporal particle only after a recognized name.
+        # Final 在 can mean "is present" even before punctuation. Require
+        # the matching title, or a name cue and no following location.
         if (
+            cut[0] == "在"
+            and (
+                source[start : cut.end()] == heading
+                or (
+                    (before in _ZH_ROLES or before in {"名叫", "名为", "叫做"})
+                    and (cut.end() == len(text) or text[cut.end()] in "，。；！？、：」』”")
+                )
+            )
+            and _FULL_NAME.fullmatch(label + "在")
+        ):
+            label += "在"
+        # Trim a locative or temporal particle only after a recognized name.
+        elif (
             len(label) > 2
+            and not (label[-3] in "·•・" and label.endswith(("此前", "先后")))
             and (
                 label[-1] in "内外中上下里前后时"
                 or (label[-1] in "说则等" and _FULL_NAME.fullmatch(label[:-1]))
@@ -447,6 +473,9 @@ def _chinese(source, add, heading):
         elif kind == "topic" and len(label) <= 4 and before in _ZH_PLACE_CUES:
             kind = "place"
         elif kind == "topic" and len(label) <= 4 and before in _ZH_PERSON_CUES:
+            if before in _ZH_ROLES and _ZH_ROLE_PROSE.fullmatch(label):
+                excluded.add(source[start : start + len(label)])
+                continue
             # A rank also occurs after a name. Do not turn the words following
             # such a suffix into another person (e.g. "...伯爵死后").
             pos = start - len(before)
@@ -772,8 +801,8 @@ def extract_terms(title: str, text: str) -> list[dict]:
                 if term.kind == "place":
                     term.kind = "topic"
                 continue
-            if term.kind == "object" and (
-                term.label in excluded or classify_label(term.label) != "object"
+            if term.label in excluded or (
+                term.kind == "object" and classify_label(term.label) != "object"
             ):
                 # Short names can recur in unrelated titles, actions or places.
                 # Count the segmented occurrences and retain their evidence.

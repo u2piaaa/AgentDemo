@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.2.5
+
+在真实安装版写入虚构年鉴，核对「历史与期间任职」只包含两条适用的任职关系。打开高亮原文，检查时期限定和箭头方向。另用真实浏览器验证反向查找、沿途依据、窄屏和键盘返回。常规检查各通过 2,614 项，3.14 的覆盖率 92.44%。前端 460 项和 Windows 原生 195 项通过。见[任职关系的验证与边界](../memory-workspace/tenure.md#验证记录)。
+
 ## 2026-12-20 · Windows 2.2.4
 
 用两份同名家族、封地不同的资料，分别核查全局、单篇、过期定位和解除后的图谱。自动测试另覆盖同名人物、并发修改、索引过期、跨账号与标签隔离。见[单篇图谱验证记录](../memory-workspace/single-source.md#验证记录)。

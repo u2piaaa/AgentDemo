@@ -91,6 +91,53 @@ it("never labels or draws a co-mention as a directed fact", () => {
   expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
 });
 
+it("groups only distinct explicit historical offices and still lets readers choose each exact relation", () => {
+  const family = { ...data.nodes[1], id: "family", label: "辉弦家族", kind: "house" as const };
+  const guild = { ...data.nodes[2], id: "guild", label: "晨絮社", kind: "group" as const };
+  const nodes = [data.nodes[0], family, guild];
+  const office = (right: string, predicate: string) => ({ ...data.edges[0], right, predicate });
+  const before = office(family.id, "曾任族长");
+  const during = office(family.id, "时任族长");
+  const current = { ...before, left: family.id, right: "keeper", predicate: "现任族长" };
+  const unknown = office(guild.id, "曾任候选人");
+  const near = { ...office(guild.id, "当时任职于"), inferred: true };
+  const edges = [before, { ...before, left: "other" }, current, unknown, near];
+  const partial = { nodes: [...nodes, { ...nodes[0], id: "other", label: "点烛者" }], edges };
+  const { rerender } = render(<BodyAtlas {...params()} data={partial} />);
+  const group = () => screen.queryByRole("option", { name: "历史与期间任职" });
+  expect(group()).toBeNull();
+  const all = { nodes, edges: [before, during, office(guild.id, "曾任职于"), office(guild.id, "当时任职于"),
+    current, unknown, near] };
+  rerender(<BodyAtlas {...params()} data={all} focus="keeper" />);
+  const select = screen.getByRole("combobox", { name: "关系类型" }) as HTMLSelectElement;
+  const choose = (value: string) => fireEvent.change(select, { target: { value } });
+  select.focus();
+  choose((group() as HTMLOptionElement).value);
+  expect(document.activeElement).toBe(select);
+  expect(panel().getAllByRole("button", { name: /查看关系依据/ }).map(b => b.getAttribute("aria-label"))).toEqual([
+    "查看关系依据 逐灯者 曾任族长 辉弦家族", "查看关系依据 逐灯者 时任族长 辉弦家族",
+    "查看关系依据 逐灯者 曾任职于 晨絮社", "查看关系依据 逐灯者 当时任职于 晨絮社",
+  ]);
+  for (const name of ["时任族长", "当时任职于", "曾任族长", "曾任职于"]) {
+    choose(name);
+    const exact = panel().getByRole("button", { name: /查看关系依据/ });
+    expect(exact.getAttribute("aria-label")).toContain(name);
+    fireEvent.click(exact);
+    expect(panel().getByRole("heading", { name })).toBeTruthy();
+    expect(panel().getByText(name.startsWith("曾")
+      ? "原文说明曾任此职，不能据此判断目前是否在任。"
+      : "仅说明原文所述时期的职务，任期起止及此后情况需另查。")).toBeTruthy();
+  }
+  for (const name of ["现任族长", "曾任候选人", "同段出现"]) {
+    choose(name);
+    fireEvent.click(panel().getByRole("button", { name: /查看关系依据/ }));
+    expect(panel().getByRole("heading", { name })).toBeTruthy();
+    expect(panel().queryByText(/目前是否在任|任期起止/)).toBeNull();
+  }
+  choose("");
+  expect(panel().getAllByRole("button", { name: /查看关系依据/ })).toHaveLength(all.edges.length);
+});
+
 it("lets users inspect each predicate between the same endpoints and clear stale evidence", () => {
   const other = { ...excerpt, excerpt: "逐灯者修补了雾弦。", version: 3 };
   const props = params();

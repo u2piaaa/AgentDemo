@@ -263,16 +263,22 @@ _QUALIFIED = r"(?:(?:(?!的)[\u3400-\u9fff]){2,10}的)?(?!贵族)(?:(?!的)[\u34
 _PARENT_HOUSE = rf"({_QUALIFIED})(?:在[\u3400-\u9fff]{{2,10}})?的(?:一个|一支)?(?:皇室|王室|次要)?(?:旁支|支系|分支)"
 _BRANCH = re.compile(rf"({_QUALIFIED})是{_PARENT_HOUSE}")
 _BRANCH_AFTER = re.compile(rf"[,，]\s*(?:也|亦|他们|它们|该家族|其)?是{_PARENT_HOUSE}(?=$|[,，])")
+_CO_TITLE = r"(?:[\u3400-\u9fff]{1,10}(?:城|堡|岛|港|郡)(?:公爵|伯爵|领主)[和与兼、])?"
 _HOUSE_POSITION = re.compile(
-    rf"{_ZH}是(?:[\u3400-\u9fff]{{1,10}}(?:城|堡|岛|港|郡)(?:公爵|伯爵|领主)[和兼、])?"
-    rf"{_HOUSE}的?(?:一[名位])?(?:女性|男性)?(族长|家主|成员|一员|骑士)"
+    rf"{_ZH}是{_CO_TITLE}{_HOUSE}的?(?:一[名位])?(?:女性|男性)?(成员|一员|骑士)"
 )
 _FIEF_IN = re.compile(rf"{_HOUSE}的(?:封地|领地)(?:位于|坐落于|在){_ZH}")
 _OFFICE = re.compile(
     rf"(?:这使得)?{_ZH}(?:出任|担任|成为|被任命为|当选为)了?"
     rf"(?:第[零一二三四五六七八九十百千\d]{{1,8}}任)?{_ZH}的?(?:总司令|首席指挥官|指挥官|队长|军团长)"
 )
-_HEAD = re.compile(rf"{_ZH}(曾[经經]?)?(任|担任|出任|是){_HOUSE}的?(前任|现任)?(?:族长|家主)")
+# Read the time words before the place in a list of titles can absorb them.
+_HEAD = re.compile(
+    rf"{_ZH}(?:[（(](?:别名|又名)(?:[:：]?[\u3400-\u9fff·•・]{{1,12}})?[)）])?"
+    rf"(此前(?:曾[经經]?)?|曾[经經]?)?(?:任|担任|出任|是)"
+    rf"((?:历史上|昔日|过去|此前)的?)?(?:一[名位])?{_CO_TITLE}{_HOUSE}的?"
+    r"(前任|现任)?(?:一[名位])?(?:女性|男性)?(?:族长|家主)"
+)
 _HEAD_REVERSE = re.compile(rf"{_HOUSE}的(现任|前任)(?:族长|家主)是{_ZH}")
 _EN_HEAD = re.compile(
     rf"{_EN} (was|is|served as) (?:the )?(?:(former|current) )?head of (?:the )?{_EN}"
@@ -391,9 +397,7 @@ def _capital_role(verb: str) -> str:
 
 def _leadership(clause: str) -> tuple[str, str, str] | None:
     if m := _HEAD.fullmatch(clause):
-        if not m[2] and m[3] == "是" and not m[5]:
-            return None  # Admit the longer form with an additional title below.
-        member, house, when = m[1], m[4], "曾任" if m[2] else m[5]
+        member, house, when = m[1], m[4], "曾任" if m[2] or m[3] else m[5]
     elif m := _HEAD_REVERSE.fullmatch(clause):
         member, house, when = m[3], m[1], m[2]
     elif m := _EN_HEAD.fullmatch(clause):
@@ -609,7 +613,7 @@ _AREA = ("place", "region")
 _AFFILIATION = ("house", "group")
 _BELIEF = {"居民信奉", "居民曾信奉", "多数居民信奉", "多数居民曾信奉"}
 _EQUIPMENT = {"使用过", "曾手持", "曾持有", "交付", "收到"}
-_SCOPED = _BELIEF | _EQUIPMENT | {"主要信仰", "发生于"}
+_SCOPED = _BELIEF | _EQUIPMENT | {"主要信仰", "发生于", "时任族长", "当时任职于", "曾任族长"}
 _NONFACT = re.compile(
     r"伪称|偽稱|佯称|相信|提议|提議|舞台|画中|画着|描绘|描繪|梦中|(?:拟|会|欲|能|可|將要|应当)(?:使?用|[将把])|"
     r"\b(?:believe[sd]?|purported(?:ly)?|falsely|formerly|dream|story|fiction|portrays?|"
@@ -633,6 +637,7 @@ _TYPES = {
     "加入": (("person",), ("group", "house")),
     "选择加入": (("person",), ("group", "house")),
     "任职于": (("person",), ("group", "house")),
+    "当时任职于": (("person",), ("group",)),
     "曾任职于": (("person",), ("group", "house")),
     "曾隶属于": (("person",), ("group", "house")),
     "抵达": (("person",), _AREA),
@@ -647,6 +652,7 @@ _TYPES = {
     "祖传器物": (("house",), ("object",)),
     "族长": (_AFFILIATION, ("person",)),
     "现任族长": (_AFFILIATION, ("person",)),
+    "时任族长": (("person",), ("house",)),
     "曾任族长": (("person",), _AFFILIATION),
     "成长于": (("person",), _AREA),
     "分支": (_AFFILIATION, _AFFILIATION),
@@ -780,6 +786,8 @@ _PERSONAL_EVENTS = {
     "加入",
     "选择加入",
     "任职于",
+    "当时任职于",
+    "时任族长",
     "曾任职于",
     "曾隶属于",
     "离开",
@@ -865,42 +873,57 @@ def _scene(sentence: str):
 
 
 _AUTHORITY = re.compile(r"族长|家主|[统統]治| head | rule[sd] ")
-_ERA = rf"(?:the )?(?:reign of )?{_EN_NAME}"
-_PAST_INTRO = re.compile(rf"\s*(?:历史上|当时|昔日|过去|Historically|During {_ERA})[,，]\s*")
-_PAST_LEAD = re.compile(r"^(?:历史上(?:的)?|昔日的?|过去的?)")
+_ERA = (
+    rf"(?:the )?(?:(?:(?:(?:first|second|third) )?reign of )?{_EN_NAME}|"
+    r"war|battle|reign|siege|rebellion|campaign|\d{3,4}s?)"
+)
+_DURING = re.compile(r"\s*During\b")
+_TIME_INTRO = re.compile(
+    rf"\s*(?:(?P<past>历史上|当时|昔日|过去|此前|Historically)|During {_ERA})[,，]\s*"
+)
+_PAST_LEAD = re.compile(r"^(?:历史上(?:的)?|昔日的?|过去的?|此前的?)")
 _RULE_END = (
     r"(?:直到|直至)[^，,]{0,42}(?:战败|落败|败北|被击败|覆灭|灭亡)(?:为止)?"
     r"| until (?:their defeat|they were defeated|its fall)"
 )
-_PAST_END = re.compile(rf"(?: during {_ERA}|{_RULE_END})$")
-_PAST_ASIDE = re.compile(
-    rf"(?:[,，]\s*(?:{_RULE_END})|"
+_TIME_END = re.compile(rf"(?: during {_ERA}|(?P<past>{_RULE_END}))$")
+_TIME_ASIDE = re.compile(
+    rf"(?:[,，]\s*(?P<past>{_RULE_END})|"
     rf"(?:, (?:and )?(?:Lord|Lady|Warden|Protector) of (?:the )?{_EN_NAME}){{1,3}} during {_ERA})"
     r"(?=$|[,，])"
 )
 
 
-def _dated_authority(sentence: str, start: int, end: int, clause: str):
+def _dated_authority(sentence: str, start: int, end: int, clause: str, *, after_intro: bool):
     """Keep the qualifier in the quote. Never scan a second person's clause for dates."""
-    offset, tail = start, end
-    if start and start <= _MAX_CLAUSE and _PAST_INTRO.fullmatch(sentence, 0, start):
-        offset = 0
-    if aside := _PAST_ASIDE.match(sentence, end):
-        tail = aside.end()
-    core = _PAST_END.sub("", _PAST_LEAD.sub("", clause))
-    if (offset == start and tail == end and core == clause) or not core:
+    intro = (
+        _TIME_INTRO.fullmatch(sentence, 0, start) if after_intro and start <= _MAX_CLAUSE else None
+    )
+    if after_intro and not intro and " head " in clause and _DURING.match(sentence):
+        return start, end, clause, ()  # A time-qualified role must not become an undated one.
+    aside = _TIME_ASIDE.match(sentence, end)
+    ending = _TIME_END.search(clause)
+    lead = _PAST_LEAD.match(clause)
+    if not (intro or aside or ending or lead):
+        return None
+    offset, tail = 0 if intro else start, aside.end() if aside else end
+    core = clause[lead.end() if lead else 0 : ending.start() if ending else None]
+    if not core:
         return None
     if tail - offset > _MAX_CLAUSE:
         # Do not assert an undated office when its full evidence cannot fit.
         return start, end, clause, ()
+    # A named period locates a present-tense office. It does not say the
+    # period has ended. An explicit past in the core still takes precedence.
+    past = lead is not None or any(m and m["past"] for m in (intro, aside, ending))
     for left, role, right in _statements(core):
         if role in ("族长", "现任族长"):
-            return offset, tail, core, [(right, "曾任族长", left)]
+            return offset, tail, core, [(right, "曾任族长" if past else "时任族长", left)]
         if role == "统治":
             return offset, tail, core, [(left, "曾统治", right)]
-        if " head " in core and role in ("任职于", "曾任职于"):
-            return offset, tail, core, [(left, "曾任职于", right)]
-        if role in ("曾任族长", "曾统治"):
+        if " head " in core and role == "任职于":
+            return offset, tail, core, [(left, "曾任职于" if past else "当时任职于", right)]
+        if role in ("曾任族长", "曾任职于", "曾统治"):
             return offset, tail, core, [(left, role, right)]
     return None
 
@@ -915,7 +938,7 @@ def _readings(sentence: str):
                 yield m.start(1), m.end(), m[0], (fact,)
     if len(sentence) <= _MAX_CLAUSE and (claims := list(_scene(sentence.strip()))):
         yield 0, len(sentence), sentence.strip(), claims
-    for match in _CLAUSE.finditer(sentence):
+    for index, match in enumerate(_CLAUSE.finditer(sentence)):
         original = match[0].strip()
         if not 5 <= len(original) <= _MAX_CLAUSE:
             continue
@@ -927,7 +950,9 @@ def _readings(sentence: str):
         if "是" in clause:
             clause = re.sub(r"\s*[,，]?\s*是", "是", clause)
         if _AUTHORITY.search(clause) and (
-            dated := _dated_authority(sentence, match.start(), match.end(), clause)
+            dated := _dated_authority(
+                sentence, match.start(), match.end(), clause, after_intro=index == 1
+            )
         ):
             yield dated
             continue

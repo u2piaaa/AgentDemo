@@ -95,7 +95,7 @@ export async function singleSource({ page, path, first, other, scan, capture, b,
     console.log("PASS single-source graph, path, cloud, narrow link, stale version and explicit release");
   } finally {
     page.off("request", observed);
-    // This isolated browser context is closed immediately after the test.
+    // Leave the viewport ready for the following map checks.
     await page.setViewportSize({width: 1366, height: 858});
   }
 }

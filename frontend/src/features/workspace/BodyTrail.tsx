@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowRight, BookOpen, ChevronDown, Route } from "lucide-react";
 import { bodyKindLabel, type BodyEdge, type BodyEvidence, type BodyNode } from "./BodyAtlas";
+import { officeNote, relation } from "./bodyLayout";
 import { useWorkspace } from "./Workspace";
 
 type Point = Pick<BodyNode, "id" | "label" | "kind">;
@@ -23,6 +24,7 @@ function Step({ from, to, number, open }: {
   const directed = source && !edge?.inferred;
   const backwards = directed && reverse;
   const translation = directed && edge?.predicate === "文中对译";
+  const note = edge && officeNote(relation(edge));
   const label = "第 " + number + " 步";
   return (
     <article aria-label={label} className="trail-step">
@@ -42,6 +44,7 @@ function Step({ from, to, number, open }: {
         <>
           {edge?.inferred && <p className="trail-notice">虚线仅表示同段提及，不能据此确定具体关系。</p>}
           {translation && <p className="trail-notice">原文并列标注了译名，两个名称分别保留。</p>}
+          {note && <p className="trail-notice">{note}</p>}
           <blockquote>{source.excerpt}</blockquote>
           <div className="trail-source">
             <button type="button" className="text-link"

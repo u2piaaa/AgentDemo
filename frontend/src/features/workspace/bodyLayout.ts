@@ -32,6 +32,16 @@ export type BodyProjection = { nodes: BodyNode[]; edges: BodyEdge[] };
 
 export const relation = (edge: BodyEdge) => edge.inferred ? "同段出现" : edge.predicate;
 
+// Qualify the extracted predicate, not date-like words from adjacent sentences.
+export function officeNote(predicate: string) {
+  if (predicate === "时任族长" || predicate === "当时任职于") {
+    return "仅说明原文所述时期的职务，任期起止及此后情况需另查。";
+  }
+  if (predicate === "曾任族长" || predicate === "曾任职于") {
+    return "原文说明曾任此职，不能据此判断目前是否在任。";
+  }
+}
+
 export function filterProjection(
   data: BodyProjection,
   focus: string,

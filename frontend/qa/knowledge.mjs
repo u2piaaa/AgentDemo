@@ -1,5 +1,6 @@
 // Only invoked by offline.mjs inside verify_release.py's disposable local workspace.
 import assert from "node:assert/strict";
+import { writeAnnals } from "./tenure.mjs";
 
 export async function knowledge(page, { view, scan, picture }) {
   const q = (selector) => page.locator(selector);
@@ -288,6 +289,34 @@ export async function knowledge(page, { view, scan, picture }) {
   await b("清空对照", shelf).click();
   await shelf.waitFor({ state: "hidden" });
   console.log("PASS installed cross-search comparison and original-document highlight");
+
+  await b("知识图谱").click();
+  await writeAnnals({ page, b, q });
+  await b("文章正文").click();
+  await b("关系图").click();
+  await label("按来源标签筛选").selectOption({ label: "年鉴" });
+  await q(".body-count").filter({ hasText: "1 / 1" }).waitFor();
+  await q('[data-entity="house:house halefield"]').click();
+  const dated = b("查看关系依据 Ira Halefield 时任族长 House Halefield");
+  const now = b("查看关系依据 House Halefield 现任族长 Rena Halefield");
+  await now.waitFor();
+  await label("关系类型").selectOption({ label: "历史与期间任职" });
+  await b("查看关系依据 Lysa Halefield 曾任族长 House Halefield").waitFor();
+  assert.equal(await now.count(), 0);
+  await dated.click();
+  const source = q(".atlas-source").filter({ hasText: "古港年鉴" });
+  await source.waitFor();
+  assert.match(await source.locator("blockquote").innerText(), /during the Ember War/);
+  await scan(page, "Installed historical office selection");
+  await q(".body-atlas").evaluate(el => el.scrollIntoView({ block: "center" }));
+  await snapshot("knowledge-tenure");
+  await b("打开原文 古港年鉴 第1版", source).click();
+  await q(".document-reader mark").first().waitFor();
+  assert.match((await q(".document-reader mark").allTextContents()).join(""), /during the Ember War/);
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await b("资料库").click();
+  console.log("PASS installed historical roles, separation from current office and source highlight");
 }
 
 // Exercise the same projection and relationship controls from an empty profile.
