@@ -410,14 +410,16 @@ from pathlib import Path
 assert not os.getenv("SSH_AUTH_SOCK") and os.read(0, 1) == b""
 assert all(Path(os.environ[key]) == Path.cwd() for key in ("HOME", "USERPROFILE", "PROGRAMDATA"))
 assert Path("known_hosts").read_bytes() == {connector._host_key!r}
+# Close the marker before reporting readiness. Windows denies unlink during touch().
+signal = Path("signal")
+signal.touch()
 os.write(2, {event("private.invalid")!r} + b"private.invalid" * 100000)
 os.write(1, {prefix!r} * 10000)
 for c in {first!r}:
     os.write(1, bytes([c]))
 os.write(1, {traffic!r} * 10000)
-while not Path("signal").exists():
+while signal.exists():
     time.sleep(0.01)
-Path("signal").unlink()
 if {end!r} == "rotation":
     os.write(1, {rotated!r})
 else:
@@ -443,10 +445,11 @@ time.sleep(30)
             assert job.alive()
             with pytest.raises(PermissionError):
                 (folder / "known_hosts").write_bytes(b"replaced")
-            (folder / "signal").touch()
+            (folder / "signal").unlink()
             await asyncio.wait_for(tunnel.wait_closed(), 4)
         finally:
             await tunnel.stop()
     assert not tunnel.running and not job._reader.is_alive() and not folder.exists()
+    assert tunnel._registration.invalid is (end == "rotation")
     assert not list(home.rglob("known_hosts"))
     assert capfd.readouterr() == ("", "") and "private.invalid" not in caplog.text

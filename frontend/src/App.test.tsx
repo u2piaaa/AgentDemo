@@ -69,7 +69,11 @@ it("shows a local sharing shortcut across pages and focuses the remote controls 
   expect(api.manageRemoteAccess).not.toHaveBeenCalled();
   expect(document.body.textContent).not.toContain("demo.example.org");
   fireEvent.click(button("打开常用应用"));
+  // The first workspace navigation lazily imports Panels and its dependencies.
+  // Finish that import before measuring the rendered controls on a cold worker.
+  await act(() => vi.dynamicImportSettled());
   await screen.findByRole("button", {name: "返回对话"});
+  expect(screen.getByRole("region", {name: "常用应用"})).toBeTruthy();
   fireEvent.click(button("远程访问中"));
   await screen.findByRole("button", {name: "关闭远程访问"});
   expect(document.activeElement).toBe(screen.getByRole("heading", {name: "远程访问"}));
