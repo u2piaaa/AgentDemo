@@ -347,9 +347,32 @@ _EN_EVENT = re.compile(
     rf"{_EN} (?:is|was) (?:a |an |the |one of the )(?:(?:first|last|final|early|major|minor|decisive|military) )?"
     rf"(?:battle|engagement|conflict)s? (?:of|in|during) (?:the )?{_EN}"
 )
+# Bind the location to the named conflict, not an event used as a date.
+_EN_CONFLICT = re.compile(
+    rf"{_EN} (?:is|was|are|were) (?:a |an |the )?(?:(?:long |short )?series of )?"
+    r"(?:battle|conflict|engagement|campaign|war)s? (?:that |which )?"
+    rf"(?:took place|occurred|fought)(?: near (?:the )?{_EN_NAME})? (?:in|at|across) {_EN_AREA}"
+    r"(?=$| (?:during|before|after|(?:some |many )?years (?:prior to|before|after)) )"
+)
+_ZH_CONFLICT = re.compile(
+    r"([\u3400-\u9fff]{1,14}(?:[-·][\u3400-\u9fff]{1,10})?(?:之战|战争|战役|叛乱|起义|暴动))"
+    rf"(?:[（(](?:battle|war|siege) (?:at|in|of) {_EN_NAME}[)）])?"
+    rf"(?:是(?:一次|一场|一系列)?)?(?:发生在|发生于|爆发于){_ZH}"
+    r"(?:的(?:地方|地区性|大规模|小规模)?(?:战争|战斗|战役|叛乱|起义|冲突|暴动))?"
+)
 _REGION_FAITH = re.compile(rf"{_ZH}的(?:主要|主流)(?:信仰|宗教)是{_ZH}")
 _EN_REGION_FAITH = re.compile(
-    rf"{_EN} is the (?:dominant|main|predominant|primary) religion (?:of|in) {_EN_AREA}"
+    rf"{_EN}(?:,|,? is(?: still)?) the (?:dominant|main|predominant|primary) "
+    rf"(?:religion|faith) (?:of|in) {_EN_AREA}(?=$|,)"
+)
+_RESIDENTS = re.compile(
+    rf"(大多数|大部分|多数|绝大多数)?{_ZH}的?(居民|百姓|民众|人)(仍然|仍|曾)?"
+    rf"(?:信奉|信仰|崇拜){_ZH}"
+)
+_LOCAL_RELIGION = re.compile(
+    rf"(?:^| in |: |(?<=\)) and )(?:the )?{_EN} "
+    r"(?:where (most of the |most )?|(?P<aside>\(whose ))(?:inhabitants|population|people|residents) "
+    rf"(?:still )?(?:worships?|follows?|holds? to|adheres? to) (?:the )?{_EN}(?(aside)\)|$)"
 )
 _BATTLE_AT = re.compile(rf"{_ZH}在{_ZH}(?:爆发|爆發|打响|发生|發生)")
 _LANGUAGE = re.compile(rf"{_ZH}(?:使用|讲|講)([\u3400-\u9fff]{{1,20}}[语語])")
@@ -381,6 +404,51 @@ def _leadership(clause: str) -> tuple[str, str, str] | None:
 
 def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
     """Match explicit encyclopedia introductions as well as short prose."""
+    if (" gives " in clause or " gave " in clause) and (m := _HANDOVER.fullmatch(clause)):
+        yield m[1], "交付", m[2]
+        yield m[3], "收到", m[2]
+        return
+    if " receive" in clause and (m := _RECEIVED.fullmatch(clause)):
+        yield m[1], "收到", m[2]
+        yield m[3], "交付", m[2]
+        return
+    if (" use" in clause and (m := _EN_TOOL.fullmatch(clause))) or (
+        "用" in clause and (m := _ZH_TOOL.fullmatch(clause))
+    ):
+        yield m[1], "使用过", m[2]
+        return
+    if "手持" in clause and (m := _HELD.search(clause)):
+        yield m[2], "曾手持", m[1]
+        return
+    if clause.endswith(("重铸", "熔毁", "熔化")) and (m := _REFORGED.search(clause)):
+        yield m[1], "曾持有", m[2]
+        return
+    if any(v in clause for v in (" took place ", " fought ", " occurred ")):
+        if m := _EN_CONFLICT.match(clause):
+            yield m[1], "发生于", m[2]
+            return
+    if "信奉" in clause or "信仰" in clause or "崇拜" in clause:
+        if (m := _RESIDENTS.fullmatch(clause)) and (kind := classify_label(m[2])) in _AREA:
+            # A demonym alone need not denote a geographical area.
+            if (m[3] != "人" or kind == "region") and not m[2].startswith(
+                (
+                    "部分",
+                    "少部分",
+                    "少数",
+                    "一些",
+                    "许多",
+                    "大批",
+                    "不少",
+                    "有些",
+                    "远古",
+                    "早期",
+                    "过去",
+                    "当时",
+                )
+            ):
+                verb = "居民曾信奉" if m[4] == "曾" else "居民信奉"
+                yield m[2], "多数" + verb if m[1] else verb, m[5]
+            return
     if "首" in clause or "都城" in clause:
         if m := _CAPITAL.fullmatch(clause):
             yield m[1], _capital_role(m[2]), m[3]
@@ -389,7 +457,9 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
         if m := _REGION_FAITH.fullmatch(clause):
             yield m[1], "主要信仰", m[2]
             return
-    if " religion " in clause and (m := _EN_REGION_FAITH.fullmatch(clause)):
+    if (" religion " in clause or " faith " in clause) and (
+        m := _EN_REGION_FAITH.fullmatch(clause)
+    ):
         yield m[2], "主要信仰", m[1]
         return
     if " the " in clause and (m := _EN_BELIEF.fullmatch(clause)):
@@ -445,6 +515,9 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
         return
     if clause.endswith(("役", "斗", "突", "之一")) and (m := _EVENT.fullmatch(clause)):
         yield m[1], "属于", m[2]
+        return
+    if ("发生" in clause or "爆发" in clause) and (m := _ZH_CONFLICT.fullmatch(clause)):
+        yield m[1], "发生于", m[2]
         return
     if clause.endswith(("发", "發", "响", "生")) and (m := _BATTLE_AT.fullmatch(clause)):
         yield m[1], "发生于", m[2]
@@ -511,6 +584,15 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
 _ACTOR = ("person", "house", "group")
 _AREA = ("place", "region")
 _AFFILIATION = ("house", "group")
+_BELIEF = {"居民信奉", "居民曾信奉", "多数居民信奉", "多数居民曾信奉"}
+_EQUIPMENT = {"使用过", "曾手持", "曾持有", "交付", "收到"}
+_SCOPED = _BELIEF | _EQUIPMENT | {"主要信仰", "发生于"}
+_NONFACT = re.compile(
+    r"伪称|偽稱|佯称|相信|提议|提議|舞台|画中|画着|描绘|描繪|梦中|(?:拟|会|欲|能|可|將要|应当)(?:使?用|[将把])|"
+    r"\b(?:believe[sd]?|purported(?:ly)?|falsely|formerly|dream|story|fiction|portrays?|"
+    r"depicts?|inscription|proposed|intended|pretends?|replica|imitation|joke)\b",
+    re.I,
+)
 # Strongly typed endpoints prevent accepting e.g. a place as someone's parent.
 _TYPES = {
     "来自": (("house",), _AREA),
@@ -519,6 +601,8 @@ _TYPES = {
     "被视为首府": (_AREA, _AREA),
     "曾为首府": (_AREA, _AREA),
     "主要信仰": (_AREA, ("culture",)),
+    **dict.fromkeys(_BELIEF, (_AREA, ("culture",))),
+    **dict.fromkeys(_EQUIPMENT, (("person",), ("object",))),
     "获赠": (("person",), ("object",)),
     "赠出": (("person",), ("object",)),
     "统治": (("house",), _AREA),
@@ -619,7 +703,7 @@ _DATE = re.compile(
     re.I,
 )
 _CUE = re.compile(
-    r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養]|成长于|加入|回到|到[達达]| [a-z]"
+    r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養用]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
 )
 
 
@@ -717,6 +801,24 @@ _GIFT = re.compile(
     rf"(?:sword|dagger|axe|spear|shield|bow|crown)(?: named |, ){_EN}"
     r"(?:,? (?:in thanks|as a reward|as a gift) .+)?"
 )
+_HANDOVER = re.compile(rf"{_EN} (?:gives|gave) (?:the )?{_EN} to {_EN}")
+_RECEIVED = re.compile(
+    rf"{_EN} (?:receives|received) (?:a|the) (?:{_WORD} )?(?:(?:silver|iron|steel|golden) )?"
+    rf"(?:sword|longsword|greatsword|dagger|axe|spear|shield|bow|crown) {_EN} from {_EN}"
+)
+_EN_TOOL = re.compile(
+    rf"{_EN} (?:uses|used) (?:the )?{_EN} to (?!represent|symboli[sz]e|mean)[a-z]+ .+"
+)
+_FULL_PERSON = r"([\u3400-\u9fff]{1,6}[·•・][\u3400-\u9fff]{1,6}?)(?:公爵|伯爵|亲王|爵士|夫人)?"
+_NAMED_WEAPON = (
+    rf"(?:[\u3400-\u9fff]{{0,6}}?[钢银铁金])?(?:巨剑|长剑|宝剑|佩剑|剑|匕首|战斧|弓|长枪|长矛){_ZH}"
+)
+_ZH_TOOL = re.compile(rf"{_FULL_PERSON}(?:使用|用){_NAMED_WEAPON}(?:将|把)[\u3400-\u9fff]{{2,24}}")
+_HELD = re.compile(
+    rf"(?:^|遇见|见到|、|与)(?:同样)?手持{_NAMED_WEAPON}的{_FULL_PERSON}"
+    r"(?=$|展开|交战|对峙)"
+)
+_REFORGED = re.compile(rf"(?:将|把){_FULL_PERSON}的{_NAMED_WEAPON}(?:重铸|熔毁|熔化)$")
 _PARENTS = re.compile(rf"{_EN} (?:also )?fathered {_EN} with {_EN}(?:, whom .+)?")
 
 
@@ -729,11 +831,23 @@ def _scene(sentence: str):
     elif (" gives " in sentence or " gave " in sentence) and (m := _GIFT.fullmatch(sentence)):
         yield m[1], "赠出", m[3]
         yield m[2], "获赠", m[3]
+    elif ", " in sentence and (" religion " in sentence or " faith " in sentence):
+        if (m := _EN_REGION_FAITH.search(sentence)) and not re.search(
+            r"\b(?:and|or)(?: the)? $", sentence[: m.start()]
+        ):
+            yield m[2], "主要信仰", m[1]
     elif ", " in sentence and " of " in sentence and (m := _OFFICE_ASIDE.search(sentence)):
         yield m[3], "曾任职于" if m[1] in ("former", "late") else "任职于", m[2]
 
 
 def _readings(sentence: str):
+    # Local parentheses can be complete even in a long list. Keep each
+    # qualifier with its own area and still vet the whole sentence below.
+    if "(whose " in sentence or " where " in sentence:
+        for m in _LOCAL_RELIGION.finditer(sentence):
+            if m.end() - m.start(1) <= _MAX_CLAUSE:
+                fact = m[1], "多数居民信奉" if m[2] else "居民信奉", m[4]
+                yield m.start(1), m.end(), m[0], (fact,)
     if len(sentence) <= _MAX_CLAUSE and (claims := list(_scene(sentence.strip()))):
         yield 0, len(sentence), sentence.strip(), claims
     for match in _CLAUSE.finditer(sentence):
@@ -751,12 +865,28 @@ def _readings(sentence: str):
 
 
 def _facts(sentence: str, known: dict[str, str], subject: str, short: str, preview: str):
+    nonfact = None
     for offset, tail, clause, claims in _readings(sentence):
         raw = sentence[offset:tail]
         original = raw.strip()
         start = offset + len(raw) - len(raw.lstrip())
         end = start + len(original)
         for source, predicate, target in claims:
+            if predicate in _SCOPED:
+                if nonfact is None:
+                    nonfact = bool(_NONFACT.search(sentence))
+                if nonfact:
+                    continue
+            if predicate in ("交付", "收到") and (
+                tail != len(sentence)
+                or (
+                    offset
+                    and not re.fullmatch(
+                        r"\s*In (?:gratitude|return|thanks) for [^,]+,", sentence[:offset]
+                    )
+                )
+            ):
+                continue
             left, right = _label(source), _label(target)
             # If an article explicitly uses a place-qualified family name,
             # keep it intact. Several branches can share the same surname.
@@ -770,8 +900,18 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
             if left not in original or right not in original or left.casefold() == right.casefold():
                 continue
             source_types, target_types = _TYPES.get(predicate, _PEOPLE)
-            left_kind = _kind(left, source_types, known, subject=subject)
+            # "Religion of X" may name a people. Only a locative preposition
+            # can support an unclassified place in a direct statement.
+            left_kind = _kind(
+                left,
+                source_types,
+                known,
+                subject=subject,
+                strict=predicate in _BELIEF
+                or (predicate == "主要信仰" and f" in the {left}" not in clause),
+            )
             named_weapon = predicate == "持有" and ("佩剑" in clause or "佩劍" in clause)
+            deity = predicate in _BELIEF and right.endswith("神") and len(right) <= 7
             # Dates, durations and unmarked descriptions also follow these
             # verbs. Only recognize a known or morphologically marked place.
             right_kind = _kind(
@@ -779,8 +919,11 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
                 target_types,
                 known,
                 explicit=predicate in ("来自", "地域关联", "祖传器物", "赠出", "获赠")
-                or named_weapon,
+                or named_weapon
+                or deity,
                 strict=predicate in _PERSONAL_EVENTS
+                or predicate in _EQUIPMENT
+                or (predicate in _BELIEF and not deity)
                 or predicate in ("发生于", "统治", "位于", "封地所在", "主要信仰")
                 or predicate.endswith("首府"),
                 subject=subject,

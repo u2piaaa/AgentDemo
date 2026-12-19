@@ -43,6 +43,7 @@ SCENARIOS = {
     "query": dict(query="N03-000"),
     "tag": dict(focus="region:r05", tag="分册"),
     "rare": dict(focus="person:n10-02441"),
+    "neighbor": dict(focus="region:r09", kind="person", neighbor="N10-02441"),
     "absent": dict(focus="person:missing"),
 }
 
@@ -207,6 +208,11 @@ async def measure(db):
                 times.append(round(1000 * (time.perf_counter() - started)))
                 if (name == "absent") == bool(result["nodes"]):
                     raise AssertionError(f"{name} unexpected node count")
+                if name == "neighbor":
+                    if [n["id"] for n in result["nodes"]] != ["region:r09", "person:n10-02441"]:
+                        raise AssertionError("Rare neighbor outside the overview did not match")
+                    if len(result["edges"]) != 1:
+                        raise AssertionError("Missing connection")
                 if reference.setdefault(name, result) != result:
                     raise AssertionError(f"{name} projection differs under {mode}")
             if (await db.scalar(text("SHOW plan_cache_mode"))) != mode:

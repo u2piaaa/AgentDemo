@@ -11,7 +11,7 @@ import "./bodyPanel.css";
 
 type Progress = { total: number; ready: number; redacted: number };
 type Projection = BodyProjection & Progress & { tags: string[]; limited: boolean };
-type Snapshot = { selection: string; run: string; focus: string; value: Projection };
+type Snapshot = { selection: string; run: string; focus: string; neighbor: string; value: Projection };
 type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry };
 
 function indexPath(scope: string, tag: string) {
@@ -55,6 +55,8 @@ export function BodyPanel({ space, view, entry }: Props) {
   const [focus, setFocus] = useState(entry?.focus ?? "");
   const [anchorKind, setAnchorKind] = useState(!entry?.focus ? entry?.kind ?? "" : "");
   const [neighborKind, setNeighborKind] = useState(entry?.focus ? entry.kind : "");
+  const [neighborInput, setNeighborInput] = useState<{ scope: string; text: string }>();
+  const [explicit, setExplicit] = useState(false);
   const kind = focus ? neighborKind : anchorKind;
   const [tags, setTags] = useState<string[]>([]);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -66,10 +68,14 @@ export function BodyPanel({ space, view, entry }: Props) {
   const [refresh, bump] = useState(0);
   const query = input.trim();
   const scope = JSON.stringify([space, tag, revision]);
+  // A permission failure on a batch also invalidates any in-flight map read.
+  const access = useMemo(() => new AbortController(), [scope, retry]);
+  const text = focus && neighborInput?.scope === scope ? neighborInput.text : "";
+  const neighbor = text.trim();
   const selection = JSON.stringify([scope, query, kind]);
   // Neighbour filters can change from step to step. Never carry observations
   // across a different query, source scope, revision or index refresh.
-  const run = JSON.stringify([scope, query, refresh, retry]);
+  const run = JSON.stringify([scope, query, refresh]);
   const [trail, setTrail] = useState<{ run: string; entries: Visit[] }>();
   const entries = trail?.run === run ? trail.entries : [];
   const progress = count?.scope === scope ? count : undefined;
@@ -77,21 +83,39 @@ export function BodyPanel({ space, view, entry }: Props) {
   // Retain a visible selection during a refresh, never during a change of corpus.
   const current = snapshot?.selection === selection ? snapshot : undefined;
   const data = current?.value;
-  const loading = current?.focus !== focus || current?.run !== run;
+  const switching = current?.focus !== focus || current?.run !== run;
+  // Keep the input and the verified path mounted while replacing the neighbourhood.
+  const pending = current?.neighbor !== neighbor;
+  const neighborLookup = pending && current?.focus === focus;
+  const loading = switching || pending;
   const target = data?.nodes.find(n => n.id === focus);
 
+  function discardIfDenied(reason: unknown) {
+    if (reason && typeof reason === "object" && "status" in reason && [401, 403, 404].includes(Number(reason.status))) {
+      access.abort();
+      setSnapshot(undefined);
+      setTrail(undefined);
+      setCount(undefined);
+      setTags([]);
+    }
+  }
+
   useEffect(() => {
+    if (access.signal.aborted) return;
     const controller = new AbortController();
+    const signal = AbortSignal.any([access.signal, controller.signal]);
     const params = indexPath(space, tag);
     if (query) params.set("q", query);
     if (focus) params.set("focus", focus);
     if (kind) params.set("kind", kind);
+    if (neighbor) params.set("neighbor", neighbor);
     const id = window.setTimeout(async () => {
       try {
-        const value = await workspaceApi<Projection>("body-map?" + params, "GET", undefined, controller.signal);
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
+        const value = await workspaceApi<Projection>("body-map?" + params, "GET", undefined, signal);
+        if (signal.aborted) return;
         setTags(value.tags);
-        setSnapshot({ selection, run, focus, value });
+        setSnapshot({ selection, run, focus, neighbor, value });
         // A second window can update an item before the workspace revision arrives.
         setTrail(old => {
           if (old?.run !== run) return undefined;
@@ -107,27 +131,31 @@ export function BodyPanel({ space, view, entry }: Props) {
         setCount(old => old?.scope === scope && old.ready > ready && old.total === total
           ? old : { total, ready, redacted, scope });
       } catch (e) {
-        if (!controller.signal.aborted) setReadError(errorText(e));
+        if (signal.aborted) return;
+        discardIfDenied(e);
+        setReadError(errorText(e));
       }
-    }, query && !focus ? 240 : 0);
+    }, neighbor || (query && !focus) ? 240 : 0);
     setReadError("");
     return () => {
       controller.abort();
       window.clearTimeout(id);
     };
-  }, [space, tag, scope, query, kind, selection, focus, run]);
+  }, [space, tag, scope, query, kind, selection, focus, run, neighbor, access]);
 
   useEffect(() => {
-    if (!building || paused) return;
+    if (!building || paused || access.signal.aborted) return;
     const controller = new AbortController();
+    const signal = AbortSignal.any([access.signal, controller.signal]);
     const url = "body-index?" + indexPath(space, tag);
     let lastRefresh = 0;
     let id = 0;
     let idle = 0;
     async function step() {
       try {
-        const result = await workspaceApi<Progress & { processed: number }>(url, "POST", undefined, controller.signal);
-        if (controller.signal.aborted) return;
+        if (signal.aborted) return;
+        const result = await workspaceApi<Progress & { processed: number }>(url, "POST", undefined, signal);
+        if (signal.aborted) return;
         setCount({ scope, ...result });
         const done = result.ready >= result.total;
         // Refresh on the first batch, occasionally as more material arrives, and on completion.
@@ -140,7 +168,9 @@ export function BodyPanel({ space, view, entry }: Props) {
         idle = result.processed ? 0 : Math.min(idle + 1, 5);
         id = window.setTimeout(step, idle ? 200 * 2 ** idle : 40);
       } catch (e) {
-        if (!controller.signal.aborted) setWriteError(errorText(e));
+        if (signal.aborted) return;
+        discardIfDenied(e);
+        setWriteError(errorText(e));
       }
     }
     setWriteError("");
@@ -149,9 +179,10 @@ export function BodyPanel({ space, view, entry }: Props) {
       controller.abort();
       window.clearTimeout(id);
     };
-  }, [building, space, scope, tag, paused, retry]);
+  }, [building, space, scope, tag, paused, access]);
 
   function visit(index: number) {
+    setNeighborInput(undefined);
     setFocus(entries[index].id);
     setNeighborKind(entries[index].neighbors);
     setTrail({ run, entries: entries.slice(0, index) });
@@ -167,6 +198,7 @@ export function BodyPanel({ space, view, entry }: Props) {
       const item = { id: target.id, label: target.label, kind: target.kind, neighbors: neighborKind, via };
       setTrail({ run, entries: [...entries, item].slice(-MAX_STEPS) });
     } else setTrail(undefined);
+    setNeighborInput(undefined);
     setNeighborKind("");
     setFocus(value);
   }
@@ -182,12 +214,14 @@ export function BodyPanel({ space, view, entry }: Props) {
 
   function changeTag(value: string) {
     setTrail(undefined);
+    setNeighborInput(undefined);
     setWriteError("");
     setTag(value);
   }
 
   function reset() {
     search("");
+    setExplicit(false);
     setAnchorKind("");
     changeTag("");
   }
@@ -237,13 +271,13 @@ export function BodyPanel({ space, view, entry }: Props) {
               </button>
             )}
           </>}
-          {data && !loading && !error && !!data.nodes.length && (!query || focus) &&
+          {data && !neighbor && !loading && !error && !!data.nodes.length && (!query || focus) &&
             <LocalLink space={space} entry={{ view, focus, tag, kind }} />}
           {progress.redacted > 0 &&
             <span title="疑似敏感的标题或段落已跳过，包括网址和凭据等。">有 {progress.redacted.toLocaleString()} 份跳过了疑似敏感内容</span>}
         </div>
       )}
-      {!!entries.length && !!focus && !loading && !error && (
+      {!!entries.length && !!focus && !switching && !writeError && (!readError || neighborLookup) && (
         <BodyTrail entries={entries} target={target} visit={visit} onOpen={openEvidence} />
       )}
       {error && (
@@ -251,11 +285,13 @@ export function BodyPanel({ space, view, entry }: Props) {
           <Status error={error} />
           <button className="text-link" type="button" onClick={() => {
             setPaused(false);
+            setWriteError("");
+            if (!neighborLookup || writeError) bump(i => i + 1);
             setRetry(i => i + 1);
           }}><RefreshCw size={15} /> 重试</button>
         </div>
       )}
-      {!error && <Status loading={loading} />}
+      {!error && <Status loading={loading && !(neighborLookup && neighbor)} />}
       {!data && !!kind && <div className="atlas-tools"><BodyKindSelect {...browse} focus={focus} /></div>}
       {data && projection && (data.total === 0 ? (
         <Empty icon={BookOpen} title={tag ? "此标签下没有可分析的文档" : "还没有已入库的文档"}>
@@ -266,6 +302,8 @@ export function BodyPanel({ space, view, entry }: Props) {
       ) : (
         <>
           <BodyAtlas data={projection} view={view} focus={focus} onFocus={choose} onFollow={choose} browse={browse}
+            filters={{ text, change: value => setNeighborInput({ scope, text: value }), pending, failed: !!readError,
+              limited: data.limited, explicit, setExplicit }}
             onAsk={(sources, labels) => {
               const ids = [...new Set(sources.map(e => e.item_id))];
               const subject = labels.map(s => "「" + s + "」").join("和");
@@ -278,12 +316,12 @@ export function BodyPanel({ space, view, entry }: Props) {
               }, question);
             }}
             onOpen={openEvidence} />
-          <p className="muted map-help">
+          {!pending && <p className="muted map-help">
             {data.limited && "这里显示部分结果，可搜索全部已分析的实体。"}
             {view === "cloud"
               ? "按文档数、词频与类型排序，兼顾不同文字的名称。选择词语可查看原文与关联。"
               : "实线来自语句匹配，可能误读同名、时间或立场。可按来源标签分开核对。"}
-          </p>
+          </p>}
         </>
       ))}
     </div>

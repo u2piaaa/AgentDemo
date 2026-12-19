@@ -653,3 +653,71 @@ def test_offices_do_not_replace_named_places_or_invent_hometowns():
     assert rows["Order of Bellhaven"]["kind"] == rows["Lords of Haze"]["kind"] == "group"
     assert rows["Iven Sorel"]["kind"] == rows["Lita Arbor"]["kind"] == "person"
     assert {"Lords", "Haze", "Bellhaven"}.isdisjoint(rows)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        'The episode "A Copper Crown" aired last week.',
+        "“The Copper Crown” is the sixth episode of the season.",
+        "She wrote a novella titled The Copper Crown.",
+        "The episodes “A Violet Bow”, “The Copper Crown”, “An Indigo Sword” won prizes.",
+        "小说《墨雨剑》刚刚出版。",
+        "《墨雨剑》是一部电影。",
+    ],
+)
+def test_media_titles_do_not_create_artefacts(body):
+    assert all(r["kind"] != "object" for r in terms(body).values())
+
+
+@pytest.mark.parametrize(
+    ("label", "mention", "actual"),
+    [
+        (
+            "Copper Crown",
+            'The episode "A Copper Crown" aired. ',
+            "The captain found a Copper Crown.",
+        ),
+        ("墨雨剑", "小说《墨雨剑》刚刚出版。", "她的佩剑名为“墨雨剑”。"),
+        ("练剑", "她在练剑。", "她的佩剑名为“练剑”。"),
+        ("练剑", "她在练剑。", "工匠送出家传宝剑练剑。"),
+        ("此剑", "她用此剑抵御攻击。", "她的佩剑名为“此剑”。"),
+    ],
+)
+def test_same_named_artefact_has_its_own_count_and_evidence(label, mention, actual):
+    for body in (mention + actual, actual + mention):
+        row = terms(body)[label]
+        assert row["kind"] == "object"
+        assert row["start"] == body.index(actual) + actual.index(label)
+        assert row["count"] == 1
+
+
+def test_media_context_alone_does_not_erase_quoted_artefacts():
+    rows = terms(
+        'In the episode the captain carries "The Violet Blade". '
+        "The novel features a Jade Crown. They display “A Scarlet Sword”, "
+        "“The Ivory Blade”, “A Blue Shield”."
+    )
+    for label in ("Violet Blade", "Jade Crown", "Scarlet Sword", "Ivory Blade", "Blue Shield"):
+        assert rows[label]["kind"] == "object"
+
+
+def test_actions_and_pronouns_are_not_names_of_blades():
+    rows = terms(
+        "她在练剑。骑士在挥剑、拔剑。她用此剑抵御攻击。她举起此剑。那柄刀。"
+        "铜盾、金枪和朱剑。神匠铸成的练霞剑。"
+    )
+    assert {k for k, v in rows.items() if v["kind"] == "object"} == {
+        "铜盾",
+        "金枪",
+        "朱剑",
+        "练霞剑",
+    }
+
+
+def test_whisper_and_indefinite_customs_are_not_cultures():
+    rows = terms(
+        "他说了一声近乎耳语。侍者低声耳语。有些习俗很古老。遵守一些习俗。"
+        "村民的冰莲习俗和古语。探险者听到了青羽语。"
+    )
+    assert {k for k, v in rows.items() if v["kind"] == "culture"} == {"冰莲习俗", "古语", "青羽语"}

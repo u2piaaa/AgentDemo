@@ -1337,3 +1337,192 @@ def test_specific_seat_only_supersedes_the_same_generic_place_pair():
         ("来自", "Silver Keep"),
         ("地域关联", "Night Hill"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        (
+            "The Marsh Wars〔S03E02〕 were a long series of conflicts that took place in "
+            "the Cloud Marches some years prior to the Ember Rebellion.",
+            [("Marsh Wars", "发生于", "Cloud Marches")],
+        ),
+        (
+            "The Battle of Bluecrest was a battle fought near Grey Mill in Silver County "
+            "during the Thorn Revolt.",
+            [("Battle of Bluecrest", "发生于", "Silver County")],
+        ),
+        (
+            "河松-苍谷起义（River Revolt），是一次发生在星帆郡的地方起义。",
+            [("河松-苍谷起义", "发生于", "星帆郡")],
+        ),
+        ("柳枝之战（battle at Elmstone）发生在星帆郡。", [("柳枝之战", "发生于", "星帆郡")]),
+        (
+            "Mora attends a service in Silver County where most of the population holds to the Dawn Faith.",
+            [("Silver County", "多数居民信奉", "Dawn Faith")],
+        ),
+        (
+            "Two regions are different: Silver County (whose inhabitants still worship the River Gods) "
+            "and Plum County (whose residents follow the Dawn Faith).",
+            [
+                ("Silver County", "居民信奉", "River Gods"),
+                ("Plum County", "居民信奉", "Dawn Faith"),
+            ],
+        ),
+        (
+            "A new chapel serves the Dawn Faith, the dominant religion of the Silver Marches.",
+            [("Silver Marches", "主要信仰", "Dawn Faith")],
+        ),
+        (
+            "In particular, the worship of the River Gods, is still the dominant faith in Silver County.",
+            [("Silver County", "主要信仰", "River Gods")],
+        ),
+        ("大部分星帆郡居民信奉银溪教。", [("星帆郡", "多数居民信奉", "银溪教")]),
+        ("星帆郡的居民曾信奉银溪教。", [("星帆郡", "居民曾信奉", "银溪教")]),
+        ("大多数星帆郡人仍信奉溪神。", [("星帆郡", "多数居民信奉", "溪神")]),
+    ],
+)
+def test_event_location_and_resident_belief_scope(text, facts):
+    from app.services.body_terms import extract_terms
+
+    body = "🗺️\n" + text
+    for terms in ([], extract_terms("", body)):
+        rows = extract_relations("", body, terms)
+        assert [(r["left"], r["predicate"], r["right"]) for r in rows] == facts
+        for row in rows:
+            assert (row["left_kind"], row["right_kind"]) == (
+                ("event", "region") if row["predicate"] == "发生于" else ("region", "culture")
+            )
+            snippet = body[row["start"] : row["end"]]
+            assert row["left"] in snippet and row["right"] in snippet and len(snippet) <= 200
+
+
+@pytest.mark.parametrize(
+    ("text", "item", "people"),
+    [
+        (
+            "In gratitude for her help, Captain Mora Seedrake gives Glowmire to Taron Springjay.",
+            "Glowmire",
+            [("Mora Seedrake", "交付"), ("Taron Springjay", "收到")],
+        ),
+        (
+            "Taron Springjay receives the silver longsword Glowmire from Captain Mora Seedrake.",
+            "Glowmire",
+            [("Taron Springjay", "收到"), ("Mora Seedrake", "交付")],
+        ),
+        (
+            "Lady Mora Seedrake uses Glowmire to cut the rope.",
+            "Glowmire",
+            [("Mora Seedrake", "使用过")],
+        ),
+        ("栖雪·云枝伯爵用巨剑鸣泉将木门劈开。", "鸣泉", [("栖雪·云枝", "使用过")]),
+        ("持长枪的旅人遇见手持银剑鸣泉的栖雪·云枝爵士。", "鸣泉", [("栖雪·云枝", "曾手持")]),
+        ("铁匠将栖雪·云枝的巨剑鸣泉重铸。", "鸣泉", [("栖雪·云枝", "曾持有")]),
+    ],
+)
+def test_named_equipment_is_not_automatically_current_ownership(text, item, people):
+    rows = extract_relations("", text, terms_for(text, {item: "object"}))
+    assert [(r["left"], r["predicate"], r["right"]) for r in rows] == [
+        (person, role, item) for person, role in people
+    ]
+    for r in rows:
+        assert (r["left_kind"], r["right_kind"]) == ("person", "object")
+        snippet = text[r["start"] : r["end"]]
+        assert item in snippet and r["left"] in snippet and len(snippet) <= 200
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Marsh Wars were a series of conflicts before the Battle of River Tower in Silver County.",
+        "Some believe the Marsh Wars were a series of battles fought in Silver County.",
+        "The Marsh Wars were a series of conflicts that might have taken place in Silver County.",
+        "The Marsh Wars and the Ember Revolt were a series of conflicts fought in Silver County.",
+        "The Marsh Wars were a series of battles fought near Silver County.",
+        "The Marsh Wars were a series of battles fought in Silver County or Plum County.",
+        "柳枝之战和晨曦之战是发生在星帆郡的战役。",
+        "传闻河松-苍谷起义是一次发生在星帆郡的起义。",
+        "河松起义是计划在星帆郡发动的起义。",
+        "书中伪称，柳枝之战是一次发生在星帆郡的战役。",
+        "人们相信，河松-苍谷起义是一次发生在星帆郡的起义。",
+        "河松起义是一次发生在星帆郡附近的地方起义。",
+        "柳枝之战是青松战争期间在星帆郡以北发生的战斗。",
+        "The Dawn Faith was to become the dominant religion of Silver County.",
+        "Mora lives in Silver County, but she alone worships the River Gods.",
+        "They discuss Silver County where most of the population might worship the River Gods.",
+        "There are communities in Silver County where most of the population no longer follows the Dawn Faith.",
+        "Only some inhabitants of Silver County worship the River Gods.",
+        "部分星帆郡居民信奉银溪教。",
+        "少部分星帆郡居民信奉银溪教。",
+        "过去星帆郡居民信奉银溪教。",
+        "早期星帆郡居民信奉银溪教。",
+        "远古星帆郡居民信奉银溪教。",
+        "寒月林人信奉溪神。",
+        "The Dawn Faith, the dominant religion of the Marshfolk.",
+        "The Dawn Faith, the dominant religion of Silver County or Grove Province.",
+        "The Dawn Faith, the dominant religion of Silver County until the fall of the First Empire.",
+        "The Dawn Faith and the Moon Faith, the dominant religion of Silver County.",
+        "Formerly, Silver County where most residents follow the Dawn Faith.",
+        "星帆郡和明月郡的居民信奉银溪教。",
+        "星帆郡的居民不再信奉银溪教。",
+        "栖雪·云枝为了信奉银溪教而迁到星帆郡。",
+        "Lady Mora Seedrake intends to give Glowmire to Taron Springjay.",
+        "Mora Seedrake and Joran Brightcliff give Glowmire to Taron Springjay.",
+        "Mora Seedrake gives Glowmire to Taron Springjay and Elle Frostmere.",
+        "Mora Seedrake gives a drawing of Glowmire to Taron Springjay.",
+        "Mora Seedrake lends Glowmire to Taron Springjay.",
+        "Mora Seedrake reportedly gives Glowmire to Taron Springjay.",
+        "Mora Seedrake uses Glowmire as her nickname.",
+        "Mora Seedrake gives Willow Province to Taron Springjay.",
+        "In a dream, Lady Mora Seedrake uses Glowmire to cut a rope.",
+        "Mora Seedrake uses Glowmire to represent the sun.",
+        "Mora Seedrake gives Glowmire to Taron Springjay, or so his friends believe.",
+        "In his story, Mora Seedrake gives Glowmire to Taron Springjay.",
+        "栖雪·云枝希望用巨剑鸣泉将木门劈开。",
+        "众人传说栖雪·云枝曾用巨剑鸣泉将木门劈开。",
+        "一行人遇见自称手持银剑鸣泉的栖雪·云枝爵士。",
+        "图中画着手持银剑鸣泉的栖雪·云枝爵士。",
+        "画中，手持银剑鸣泉的栖雪·云枝爵士。",
+        "舞台上，手持银剑鸣泉的栖雪·云枝爵士。",
+        "铁匠拟将栖雪·云枝的巨剑鸣泉重铸。",
+        "铁匠会将栖雪·云枝的巨剑鸣泉重铸。",
+        "栖雪·云枝欲用巨剑鸣泉将木门劈开。",
+        "栖雪·云枝会用巨剑鸣泉将木门劈开。",
+        "Lady Mora Seedrake gave Glowmire to Elva Snowvale, Lira Silverthorn, and Thora Vallesea.",
+        "绰号为银剑鸣泉的栖雪·云枝爵士到场。",
+        "铁匠计划将栖雪·云枝的巨剑鸣泉重铸。",
+        "栖雪·云枝公爵用这柄剑将木门劈开。",
+    ],
+)
+def test_event_religion_and_item_statements_require_unambiguous_actors_and_scope(text):
+    from app.services.body_terms import extract_terms
+
+    labels = {item: "object" for item in ("鸣泉", "Glowmire") if item in text}
+    for terms in (terms_for(text, labels), extract_terms("", text)):
+        assert extract_relations("", text, terms) == []
+
+
+def test_religions_attached_to_separate_regions_do_not_cross_over_in_a_long_sentence():
+    title = "Chronicles"
+    text = "An entry on traditional religious practice " * 5 + (
+        "lists two regions: Silver County (whose inhabitants worship the River Gods) "
+        "and Plum County (whose residents follow the Dawn Faith)."
+    )
+    rows = extract_relations(title, text, [])
+    assert [(r["left"], r["right"]) for r in rows] == [
+        ("Silver County", "River Gods"),
+        ("Plum County", "Dawn Faith"),
+    ]
+    for row in rows:
+        evidence = text[row["start"] : row["end"]]
+        assert row["left"] in evidence and row["right"] in evidence and len(evidence) <= 200
+
+
+def test_handover_does_not_guess_that_an_untyped_word_is_an_object():
+    assert not extract_relations("", "Mora Seedrake gives Glowmire to Taron Springjay.", [])
+
+
+def test_locative_preposition_still_supports_an_unmarked_region():
+    text = "The Dawn Faith is the predominant religion in the Ferrowick."
+    (row,) = extract_relations("", text, [])
+    assert (row["left"], row["right"], row["predicate"]) == ("Ferrowick", "Dawn Faith", "主要信仰")

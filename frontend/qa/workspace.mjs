@@ -306,6 +306,68 @@ async function bodyMap() {
     await page.reload();
     await q('[data-entity="house:白鹭家族"][aria-pressed="true"]').waitFor();
     assert.equal(await along.count(), 0);
+    // A relation filter chosen for a family should not obscure where
+    // its seat lies, even if "封地" also exists in the reverse direction.
+    const initial = path + new URLSearchParams({ view: "graph", tag: "初版", focus: "house:银隼家族" });
+    await page.goto(initial);
+    await first.waitFor();
+    const predicate = label("关系类型");
+    await label("只看明确关系").check();
+    await predicate.selectOption("封地");
+    const castle = q('[data-entity="place:雨鸣堡"]');
+    const county = q('[data-entity="region:雾枝郡"]');
+    await castle.click();
+    await b("回到 银隼家族").waitFor();
+    await county.waitFor();
+    assert.equal(await predicate.inputValue(), "");
+    assert.equal(await label("只看明确关系").isChecked(), true);
+    await b("查找邻居").click();
+    const nearby = label("查找直接邻居");
+    const lookup = async value => {
+      const [answer] = await Promise.all([
+        page.waitForResponse(response => {
+          const url = new URL(response.url());
+          return url.pathname === "/api/workspace/body-map" && url.searchParams.get("neighbor") === value;
+        }),
+        nearby.fill(value),
+      ]);
+      const url = new URL(answer.url());
+      assert.equal(url.searchParams.get("focus"), "place:雨鸣堡");
+      assert.equal(url.searchParams.get("space_id"), space);
+      assert.equal(url.searchParams.get("tag"), "初版");
+      assert.equal(answer.headers()["cache-control"], "no-store");
+      return (await answer.json()).nodes.map(n => n.label);
+    };
+    assert.deepEqual(await lookup("松竹堡"), ["雨鸣堡"]);
+    await page.getByText("当前范围内未找到匹配的直接邻居。", { exact: true }).waitFor();
+    assert.equal(await b("复制本机定位链接").count(), 0);
+    assert.equal(await page.getByLabel("查找正文实体").inputValue(), "");
+    await page.setViewportSize({ width: 320, height: 740 });
+    assert.deepEqual(await lookup("雾枝"), ["雨鸣堡", "雾枝郡"]);
+    const pickCounty = b("选择实体 雾枝郡");
+    await pickCounty.waitFor();
+    await q(".atlas-directory").getByRole("heading", { name: "雨鸣堡的直接邻居" }).waitFor();
+    assert(await nearby.evaluate(el => document.activeElement === el), "search must not lose focus on mobile");
+    assert.equal(await b("选择实体 银隼家族").count(), 0);
+    assert(!decodeURIComponent(page.url()).includes("雾枝"));
+    await b("回到 银隼家族").waitFor();
+    await scan("Direct neighbor search on a small screen");
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture(page, "body-neighbor-mobile");
+    await pickCounty.click();
+    await b("回到 雨鸣堡").waitFor();
+    await along.click();
+    await proof.waitFor();
+    assert.equal(await proof.getByRole("article").count(), 2);
+    assert.deepEqual(await proof.locator(".trail-verb").allTextContents(), ["封地", "位于"]);
+    assert.equal(await nearby.count(), 0);
+    await page.setViewportSize({ width: 1366, height: 858 });
+    await b("回到 银隼家族").click();
+    await first.waitFor();
+    assert.equal(await predicate.inputValue(), "");
+    assert.equal(await label("按来源标签筛选").inputValue(), "初版");
+    assert.equal(await label("只看明确关系").isChecked(), true);
+    console.log("PASS explicit-only navigation, per-focus relation type, source-scoped neighbors and two-step evidence");
     assert.equal(calls().length, start, "Indexing and exploration must never call an LLM");
     console.log("PASS two-hop evidence, original passages, keyboard return, narrow view and clearing after tag change");
     console.log("PASS same-space location, typed neighbour, source tag, manual link and browser back");

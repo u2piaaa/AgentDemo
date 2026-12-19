@@ -307,6 +307,9 @@ async def test_body_http_controls_are_bounded_private_and_authenticated(archive)
                 {"space_id": "-"},
                 {"q": "k" * 109},
                 {"focus": "x" * 145},
+                {"neighbor": "未指定焦点"},
+                {"focus": "ok", "neighbor": "x" * 109},
+                {"focus": "ok", "neighbor": "\x00"},
                 {"q": "\x00"},
                 {"kind": "invalid"},
             ):
@@ -319,6 +322,11 @@ async def test_body_http_controls_are_bounded_private_and_authenticated(archive)
             response = await http.get(path, params=dict(params, kind="region"))
             assert response.headers["cache-control"] == "no-store"
             assert response.json()["nodes"][0]["label"] == "雾枝郡"
+            nearby = await http.get(
+                path, params=dict(params, focus="place:雨鸣堡", neighbor="雾枝")
+            )
+            assert nearby.status_code == 200 and nearby.headers["cache-control"] == "no-store"
+            assert [n["label"] for n in nearby.json()["nodes"]] == ["雨鸣堡", "雾枝郡"]
             assert area_for(build) is None
 
 
@@ -407,6 +415,143 @@ async def test_focus_keeps_a_less_frequent_kind_of_claim_before_both_limits(arch
         places = await body_map(db, owner, space, tag="初版", focus=focus, kind="place")
         assert [e["predicate"] for e in places["edges"]] == ["封地", "封地"]
         assert all(n["kind"] == "place" for n in places["nodes"][1:])
+
+
+@pytest.mark.integration
+async def test_neighbor_search_filters_before_both_caps_and_keeps_the_exact_tail(archive):
+    sessions, (owner, _), (space, _) = archive
+    root = "region:白桦郡"
+    # The last, exact label has only a proximity hint and would fall outside
+    # both caps. Its siblings have stronger edges to the same region.
+    labels = [*(f"Heron Bay {i}" for i in range(310)), "Heron Bay", "Port_7%", "PortX70"]
+    body = "\n".join(f"{label} · 白桦郡" for label in labels)
+    async with sessions() as db:
+        _, doc = await add(db, owner, space, "初版", body)
+        row = await db.get(KnowledgeDocument, doc)
+        db.add(
+            BodyIndex(
+                document_id=doc,
+                algorithm=body_index.ALGORITHM,
+                source_time=row.updated_at,
+                redacted=False,
+            )
+        )
+        await db.flush()
+        start = body.index("白桦郡")
+        db.add(
+            BodyTerm(
+                document_id=doc,
+                node=root,
+                label="白桦郡",
+                kind="region",
+                mentions=len(labels),
+                start_char=start,
+                end_char=start + 3,
+            )
+        )
+        offset = 0
+        for label in labels:
+            node = "place:" + body_index.normalize(label)
+            end = offset + len(label)
+            db.add(
+                BodyTerm(
+                    document_id=doc,
+                    node=node,
+                    label=label,
+                    kind="place",
+                    mentions=1,
+                    start_char=offset,
+                    end_char=end,
+                )
+            )
+            weak = label == "Heron Bay"
+            db.add(
+                BodyLink(
+                    document_id=doc,
+                    left_node=node,
+                    right_node=root,
+                    predicate=body_index.CO_MENTION if weak else "位于",
+                    inferred=weak,
+                    start_char=offset,
+                    end_char=end + 6,
+                )
+            )
+            offset = end + 7
+        await db.commit()
+        full = await body_map(db, owner, space, focus=root)
+        assert len(full["nodes"]) == 90 and full["limited"]
+        assert "Heron Bay" not in {n["label"] for n in full["nodes"]}
+        filtered = await body_map(db, owner, space, focus=root, neighbor=" Ｈｅｒｏｎ  BAY ")
+        assert filtered["limited"] and len(filtered["nodes"]) == 90
+        assert [n["id"] for n in filtered["nodes"][:2]] == [root, "place:heron bay"]
+        assert [n["label"] for n in filtered["nodes"] if n["exact"]] == ["Heron Bay"]
+        assert filtered["edges"][0]["inferred"] is True
+        assert filtered["edges"][0]["evidence"][0]["excerpt"] == "Heron Bay · 白桦郡"
+        for needle in ("_", "%", "port_7%"):
+            literal = await body_map(db, owner, space, focus=root, kind="place", neighbor=needle)
+            assert [r["label"] for r in literal["nodes"]] == ["白桦郡", "Port_7%"]
+            assert len(literal["edges"]) == 1 and not literal["limited"]
+        for needle in ("place:", "白桦", "not here"):
+            absent = await body_map(db, owner, space, focus=root, neighbor=needle)
+            assert [n["id"] for n in absent["nodes"]] == [root]
+            assert not absent["edges"]
+
+
+@pytest.mark.integration
+async def test_neighbor_search_is_scoped_in_both_directions(archive):
+    sessions, (owner, other), (space, outside) = archive
+    async with sessions() as db:
+        # A co-mention is a real, weak edge. In another edition the two
+        # sentences sit in separate paragraphs with no direct edge.
+        await add(db, owner, space, "连写", WEST)
+        await add(db, owner, space, "初版", WEST.replace("。雨鸣堡", "。\n雨鸣堡"))
+        await add(db, owner, space, "改编", EAST)
+        await add(db, other, outside, "初版", "银隼家族的封地是翠湖堡。")
+        await db.commit()
+        await build_batch(db, owner, space)
+        await build_batch(db, other, outside)
+        for focus, label, kind, expected in [
+            ("house:银隼家族", "堡", "place", ["雨鸣堡"]),
+            ("place:雨鸣堡", "银隼", "house", ["银隼家族"]),
+            ("place:雨鸣堡", "银隼", "region", []),
+            ("house:银隼家族", "翠湖", "", []),
+            ("house:银隼家族", "松竹", "", []),
+            ("house:银隼家族", "雾枝郡", "", []),
+        ]:
+            data = await body_map(
+                db, owner, space, tag="初版", focus=focus, query="原查询", neighbor=label, kind=kind
+            )
+            assert data["nodes"][0]["id"] == focus
+            assert [n["label"] for n in data["nodes"][1:]] == expected
+            assert all(e["left"] == focus or e["right"] == focus for e in data["edges"])
+            assert all(r["tags"] == ["初版"] for e in data["edges"] for r in e["evidence"])
+            assert "松竹" not in str(data) and "翠湖" not in str(data)
+        weak = await body_map(
+            db, owner, space, tag="连写", focus="house:银隼家族", neighbor="雾枝郡"
+        )
+        assert [e["predicate"] for e in weak["edges"]] == [body_index.CO_MENTION]
+        assert weak["edges"][0]["inferred"] and weak["nodes"][1]["label"] == "雾枝郡"
+        missing = await body_map(db, owner, space, focus="house:无名家族", neighbor="雨鸣堡")
+        assert missing["nodes"] == [] and missing["edges"] == []
+
+
+@pytest.mark.integration
+async def test_neighbor_search_omits_unverifiable_connections(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        _, doc = await add(db, owner, space, "初版", WEST)
+        await db.commit()
+        await build_batch(db, owner, space)
+        baseline = await body_map(db, owner, space, focus="house:银隼家族", neighbor="雨鸣堡")
+        assert len(baseline["edges"]) == 1
+        # A label on its own does not establish a direct connection. Simulate
+        # an unusable evidence offset without changing either valid name.
+        await db.execute(
+            update(BodyLink).where(BodyLink.document_id == doc).values(end_char=10_000)
+        )
+        hidden = await body_map(db, owner, space, focus="house:银隼家族", neighbor="雨鸣堡")
+        assert hidden["edges"] == []
+        assert [n["id"] for n in hidden["nodes"]] == ["house:银隼家族"]
 
 
 @pytest.mark.integration

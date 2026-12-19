@@ -270,10 +270,36 @@ _IDENTITY = re.compile(
     r"卫队|议会|舰队|骑士团|半岛|群岛|地区|行省|王国|平原|信仰|仪式|习俗|节日)(?=[。，；、\n]|$)"
 )
 _NAMED_SWORD = re.compile(r"的[\u3400-\u9fff]{0,9}剑(?=[。，；、\n]|$)")
+_ZH_ACTION = re.compile(
+    r"(?:(?:举起|挥动|拿起|拔出|使用|手持)?此[把柄件枚]?|[练挥拔磨舞举持])[剑刀枪盾弓斧杖矛]"
+)
+_ZH_WORK = r"(?:小说|电影|剧集|电视剧|短篇|诗集|漫画)"
+_ZH_WORK_BEFORE = re.compile(_ZH_WORK + r"《$")
+_ZH_WORK_AFTER = re.compile(r"》(?:是|为)(?:一[部篇本])?" + _ZH_WORK)
+_ZH_GENERIC_CULTURE = re.compile(
+    r"(?:^|[一几])些(?:习俗|风俗|传统|仪式|节日)$|(?:^|近乎|低声|轻声|附耳|悄声)(?:耳语|低语)$"
+)
+
+
+def _generic_object(text: str, start: int, end: int, label: str, before: str) -> bool:
+    if before.endswith("《") and (
+        _ZH_WORK_BEFORE.search(text[max(0, start - 5) : start]) or _ZH_WORK_AFTER.match(text, end)
+    ):
+        return True
+    if (
+        before in {"名叫", "名为", "叫做"}
+        or before.endswith(("‘", "“", "「", "『", "《", "'"))
+        or _OBJECT_BEFORE.search(text[max(0, start - 10) : start])
+    ):
+        return False
+    return bool(_ZH_ACTION.fullmatch(label)) or (
+        before in {"该", "这", "那"} and len(label) == 2 and label[0] in "柄件枚"
+    )
 
 
 def _chinese(source, add, heading):
     text = source.translate(_FOLD) if _HAS_VARIANT.search(source) else source
+    excluded = set()
     cursor, previous = 0, ""
     for cut in _ZH_BREAK.finditer(text + "\n"):
         start, before = cursor, previous
@@ -399,8 +425,14 @@ def _chinese(source, add, heading):
                 or text[pos - 1] in "名位见的由与和"
             ):
                 kind = "person"
+        if kind == "culture" and _ZH_GENERIC_CULTURE.search(label):
+            continue
+        if kind == "object" and _generic_object(text, start, cut.start(), label, before):
+            excluded.add(source[start : start + len(label)])
+            continue
         if kind != "topic" or len(label) <= 5:
             add(start, source[start : start + len(label)], kind)
+    return excluded
 
 
 _WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+(?:[-’'][A-Za-zÀ-ÖØ-öø-ÿ0-9_]+)*")
@@ -481,6 +513,21 @@ _EN_LOCATION = re.compile(
 )
 _EN_WORK = re.compile(
     r"\b(?:edition|publication|chapter|adaptation|excerpt|translation) of (?:the )?$", re.I
+)
+_EN_MEDIA = r"(?:episode|novella|novel|film|short story|screenplay|book)"
+# Only walk back through an explicit list of quoted titles. A weapon
+# appearing somewhere in a scene description is still a valid artefact.
+_EN_TITLE = re.compile(
+    r"\b" + _EN_MEDIA + r"s? (?:include |included )?"
+    r'(?:["“][^"“”\n\r\0]{1,68}["”](?:, (?:and )?| and )){0,6}'
+    r'(?:(?:titled|entitled|called|named) ["“]?|["“])(?:the |an? )?$',
+    re.I,
+)
+_EN_TITLE_DEFINITION = re.compile(
+    r'["”]? (?:is|was) (?:the |an? )?(?:(?:\w{1,18}th|first|second|third|final) )?'
+    + _EN_MEDIA
+    + r"\b",
+    re.I,
 )
 
 
@@ -580,9 +627,14 @@ def _english(text, add):
         kind = classify_label(label)
         if kind == "object":
             context = text[max(0, start - 24) : start]
-            if _EN_WORK.search(context) or (
-                context.endswith(("from The ", "in The ", "In The "))
-                and text.startswith((", the ", " ("), offset)
+            if (
+                _EN_TITLE.search(text[max(0, start - 180) : start])
+                or _EN_TITLE_DEFINITION.match(text, offset)
+                or _EN_WORK.search(context)
+                or (
+                    context.endswith(("from The ", "in The ", "In The "))
+                    and text.startswith((", the ", " ("), offset)
+                )
             ):
                 continue
             if context.casefold().endswith(("shores of the ", "banks of the ")):
@@ -655,8 +707,7 @@ def extract_terms(title: str, text: str) -> list[dict]:
     # Metadata such as "[archive · source]" is not a topical title match.
     hint = _STRUCTURAL.sub(" ", title[:260]).casefold().strip()
     chinese = _HAN.search(clean)
-    if chinese:
-        _chinese(clean, add, hint)
+    excluded = _chinese(clean, add, hint) if chinese else set()
     if _WORD.search(clean):
         _english(clean, add)
 
@@ -689,8 +740,10 @@ def extract_terms(title: str, text: str) -> list[dict]:
                 if term.kind == "place":
                     term.kind = "topic"
                 continue
-            if term.kind == "object" and classify_label(term.label) != "object":
-                # Short names are also parts of unrelated places and battles.
+            if term.kind == "object" and (
+                term.label in excluded or classify_label(term.label) != "object"
+            ):
+                # Short names can recur in unrelated titles, actions or places.
                 # Count the segmented occurrences and retain their evidence.
                 continue
             if _HAN.search(term.label):

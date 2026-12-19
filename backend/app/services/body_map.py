@@ -106,7 +106,12 @@ def balance_scripts(rows):
     return rows
 
 
-async def choose(db, corpus, query: str, focus: str, kind: str):
+def _node_name(node):
+    """Search the normalized name only, excluding the category before the first colon."""
+    return func.substr(node, func.strpos(node, ":") + 1)
+
+
+async def choose(db, corpus, query: str, focus: str, kind: str, target: str):
     ranking = term_ranks(corpus)
     statement = ranking
     if focus:
@@ -114,7 +119,7 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
     elif kind:
         statement = ranking.where(Term.kind == kind)
     if query and not focus:
-        stem = func.substr(Term.node, func.strpos(Term.node, ":") + 1)
+        stem = _node_name(Term.node)
         # Apply exactness before truncation. Popular longer names must never hide a direct match.
         statement = (
             statement.where(stem.contains(query, autoescape=True))
@@ -157,6 +162,13 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
             order_by=coverage,
         )
         order.insert(2, occurrence)
+        if target:
+            # Match the *opposite* endpoint in either direction while the
+            # owner, version and source restrictions still apply, before both
+            # caps. An exact hit survives even if it is only a proximity hint.
+            stem = _node_name(neighbor)
+            edges = edges.where(stem.contains(target, autoescape=True))
+            order.insert(0, case((stem == target, 0), else_=1))
     links = (
         (await db.execute(edges.where(left | right).order_by(*order).limit(EDGE_LIMIT * 2)))
         .mappings()
@@ -184,9 +196,10 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
             continue
         selected.append(dict(row))
     roots = {r["id"] for r in found}
+    needle = target if focus else query
     for row in nodes.values():
         row["matched"] = row["id"] in roots
-        row["exact"] = bool(query and not focus and row["id"].partition(":")[2] == query)
+        row["exact"] = bool(needle and row["id"] != focus and row["id"].partition(":")[2] == needle)
         row["score"] = round(float(row["score"]), 3)
     return [nodes[k] for k in chosen if k in nodes], selected, limited
 
@@ -295,20 +308,22 @@ async def body_map(
     query: str = "",
     focus: str = "",
     kind: str = "",
+    *,
+    neighbor: str = "",
 ):
     await require_spaces(db, owner, [space] if space else [])
     async with projection_plan(db):
-        return await _project(db, owner, space, tag, query, focus, kind)
+        return await _project(db, owner, space, tag, query, focus, kind, normalize(neighbor))
 
 
-async def _project(db: AsyncSession, owner, space, tag, query, focus, kind):
+async def _project(db: AsyncSession, owner, space, tag, query, focus, kind, target):
     status = await progress(db, owner, space, tag)
     labels = await tags(db, owner, space)
     result = {**status, "tags": labels, "nodes": [], "edges": [], "limited": False}
     if not status["ready"]:
         return result
     corpus = scoped(owner, space, tag).subquery()
-    nodes, edges, limited = await choose(db, corpus, normalize(query), focus, kind)
+    nodes, edges, limited = await choose(db, corpus, normalize(query), focus, kind, target)
     sources = await evidence(db, corpus, [n["id"] for n in nodes])
     typed = {normalize(n["label"]) for n in nodes if n["kind"] != "topic" and sources[n["id"]]}
     visible = {
@@ -335,5 +350,10 @@ async def _project(db: AsyncSession, owner, space, tag, query, focus, kind):
         for e in available
         if not e["inferred"] or frozenset((e["left"], e["right"])) not in explicit
     ]
+    if focus and target:
+        # If redaction hides the only edge, a matching label by itself is
+        # not evidence of a direct connection.
+        connected = {node for e in result["edges"] for node in (e["left"], e["right"])}
+        result["nodes"] = [n for n in result["nodes"] if n["id"] == focus or n["id"] in connected]
     result["limited"] = limited
     return result

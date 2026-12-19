@@ -15,11 +15,21 @@ import "./bodyAtlas.css";
 export type { BodyEdge, BodyEvidence, BodyNode, BodyProjection } from "./bodyLayout";
 
 type Browse = { kind: string; change: (kind: string) => void };
+type Filters = {
+  text: string;
+  change: (value: string) => void;
+  pending: boolean;
+  failed: boolean;
+  limited: boolean;
+  explicit: boolean;
+  setExplicit: (checked: boolean) => void;
+};
 type Props = {
   data: BodyProjection;
   view: "graph" | "cloud";
   focus: string;
   browse?: Browse;
+  filters?: Filters;
   onAsk?: (sources: BodyEvidence[], labels: string[]) => void;
   onFocus: (id: string) => void;
   onFollow?: (id: string, via?: BodyEdge) => void;
@@ -53,26 +63,63 @@ export function BodyKindSelect({ kind, change, focus, options = allKinds }: Brow
   );
 }
 
-function Catalogue({ nodes, onFocus }: { nodes: BodyNode[]; onFocus: Props["onFocus"] }) {
+function neighborHint(search: Filters, count: number, hiddenBy?: string) {
+  if (search.failed) return "查找未完成，请重试或修改名称。";
+  if (search.pending) return "正在查找直接邻居…";
+  if (hiddenBy) return hiddenBy;
+  if (!search.text.trim() && !count && search.explicit) return "本图暂无明确关系，可更换类别或输入名称查找。";
+  if (!search.text.trim()) return "输入名称，在当前来源和类别的全部直接邻居中查找。";
+  if (!count) return "当前范围内未找到匹配的直接邻居。";
+  if (search.limited) return "仅展示部分匹配，请输入更完整的名称。";
+  return "匹配的直接邻居 · " + count;
+}
+
+function Catalogue({ nodes, onFocus, neighbors, center, hiddenBy }: {
+  nodes: BodyNode[];
+  onFocus: Props["onFocus"];
+  neighbors?: Filters;
+  center?: string;
+  hiddenBy?: string;
+}) {
   const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const heading = useId();
+  const status = useId();
   const needle = query.trim().normalize("NFKC").toLowerCase();
-  const matches = nodes.filter(n => n.label.normalize("NFKC").toLowerCase().includes(needle));
+  // For a focused search the server ranks direct neighbours before truncation.
+  // Don't apply a second, subtly different case and whitespace comparison here.
+  const matches = neighbors ? nodes : nodes.filter(n => n.label.normalize("NFKC").toLowerCase().includes(needle));
+  const field = neighbors ? "查找直接邻居" : "在本图中查找实体";
   return (
     <div className="atlas-directory">
-      <label className="work-search">
-        <Search size={16} aria-hidden="true" />
-        <input type="search" aria-label="在本图中查找实体" placeholder="在本图中查找实体"
-          value={query} onChange={e => setQuery(e.target.value)} />
-      </label>
-      <div className="map-topic-list">
+      {neighbors && <h3 id={heading}>{center}的直接邻居</h3>}
+      <div className="atlas-directory-search">
+        <label className="work-search">
+          <Search size={16} aria-hidden="true" />
+          <input ref={input} type="search" aria-label={field} placeholder={field} maxLength={neighbors ? 108 : undefined}
+            autoComplete="off" spellCheck={false}
+            aria-describedby={neighbors ? heading + " " + status : undefined} value={neighbors?.text ?? query}
+            onChange={e => (neighbors?.change ?? setQuery)(e.target.value)} />
+        </label>
+        {neighbors?.text && (
+          <button type="button" className="text-link" onClick={() => {
+            neighbors.change("");
+            input.current?.focus();
+          }}>清除邻居搜索</button>
+        )}
+      </div>
+      {neighbors && <p id={status} className="muted" role="status">
+        {neighborHint(neighbors, matches.length, hiddenBy)}
+      </p>}
+      {!neighbors?.pending && <div className="map-topic-list">
         {matches.map(n => (
           <button type="button" key={n.id} className="filter-chip" data-hue={kinds[n.kind][1]}
             aria-label={"选择实体 " + n.label} onClick={() => onFocus(n.id)}>
             <small>{kinds[n.kind][0]}</small> {n.label}
           </button>
         ))}
-        {!matches.length && <p className="muted" role="status">本图中没有匹配的实体。</p>}
-      </div>
+        {!neighbors && !matches.length && <p className="muted" role="status">本图中没有匹配的实体。</p>}
+      </div>}
     </div>
   );
 }
@@ -412,17 +459,21 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, select, onFocus }: 
 }
 
 export function BodyAtlas(props: Props) {
-  const { data, view, focus, onFocus, browse } = props;
+  const { data, view, focus, onFocus, browse, filters } = props;
   const graph = view === "graph";
   const [directory, setDirectory] = useState(false);
+  const neighbors = focus ? filters : undefined;
+  const expanded = directory || !!neighbors?.text;
+  const pending = filters?.pending;
   const [kind, setKind] = useState("");
   const [predicate, setPredicate] = useState("");
-  const [explicit, setExplicit] = useState(false);
+  const [localExplicit, setLocalExplicit] = useState(false);
+  const { explicit, setExplicit } = filters ?? { explicit: localExplicit, setExplicit: setLocalExplicit };
   const [picked, setPicked] = useState<BodyEdge>();
   const board = useRef<HTMLDivElement>(null);
   const inspector = useRef<HTMLElement>(null);
   const categories = browse ? allKinds : [...new Set(data.nodes.map(n => n.kind))];
-  const only = graph && explicit && data.edges.length > 0;
+  const only = (graph || !!neighbors) && explicit && data.edges.length > 0;
   const predicates = [...new Set(data.edges.filter(e => !only || !e.inferred).map(relation))];
   // Corpus queries can include other kinds as connected endpoints.
   const category = browse ? "" : categories.find(k => k === kind) ?? "";
@@ -434,7 +485,7 @@ export function BodyAtlas(props: Props) {
   const edge = (graph || focus) && picked && projected.edges.includes(picked) ? picked : undefined;
   const current = projected.nodes.find(n => n.id === focus);
   // A background refresh can replace every node without changing the reader's selection.
-  const subject = current?.id;
+  const subject = pending ? undefined : current?.id;
   const showDetails = () => {
     const panel = inspector.current;
     if (!panel) return;
@@ -442,6 +493,13 @@ export function BodyAtlas(props: Props) {
     panel.focus({ preventScroll: true });
     panel.scrollIntoView?.({ block: "nearest" });
   };
+  // A predicate describes just this step. Keep the explicit-only preference
+  // across visits, but don't hide the next step behind the previous predicate.
+  useLayoutEffect(() => {
+    setPredicate("");
+    setDirectory(false);
+    setPicked(undefined);
+  }, [focus]);
   useLayoutEffect(() => {
     if (inspector.current) inspector.current.scrollTop = 0;
     const root = board.current;
@@ -507,6 +565,12 @@ export function BodyAtlas(props: Props) {
     ) : empty;
   }
   const filterKey = JSON.stringify([view, focus, browse?.kind ?? category, filter, explicit]);
+  const peers = neighbors && (filter || explicit || neighbors.text.trim()) ? projected.nodes : data.nodes;
+  const matches = neighbors ? peers.filter(n => n.id !== focus) : peers;
+  const hiddenBy = !matches.length && data.edges.length > 0
+    ? filter ? "该关系类型下没有匹配的邻居，请选择「全部关系」。"
+      : only ? "仅找到同段出现的邻居，取消「只看明确关系」即可查看。" : undefined
+    : undefined;
 
   return (
     <div className="body-atlas">
@@ -517,15 +581,15 @@ export function BodyAtlas(props: Props) {
           </button>
         )}
         {kindSelect}
-        {graph && !!data.edges.length && (
+        {(neighbors || (graph && data.edges.length > 0)) && (
           <>
-            <select aria-label="关系类型" value={filter}
+            {graph && <select aria-label="关系类型" disabled={pending || !data.edges.length} value={pending ? "" : filter}
               onChange={e => { setPredicate(e.target.value); setPicked(undefined); }}>
               <option value="">全部关系</option>
-              {predicates.map(name => <option key={name} value={name}>{name}</option>)}
-            </select>
+              {!pending && predicates.map(name => <option key={name} value={name}>{name}</option>)}
+            </select>}
             <label className="check-option">
-              <input type="checkbox" checked={only} onChange={e => {
+              <input type="checkbox" checked={explicit} onChange={e => {
                 setExplicit(e.target.checked);
                 setPredicate("");
                 setPicked(undefined);
@@ -533,12 +597,16 @@ export function BodyAtlas(props: Props) {
             </label>
           </>
         )}
-        <button className="text-link" type="button" aria-expanded={directory} onClick={() => setDirectory(!directory)}>
-          <ListFilter size={15} /> 本图实体 · {data.nodes.length}
+        <button className="text-link" type="button" disabled={pending && !neighbors} aria-expanded={expanded} onClick={() => {
+          if (expanded && neighbors?.text) neighbors.change("");
+          setDirectory(!expanded);
+        }}>
+          <ListFilter size={15} /> {neighbors ? "查找邻居" : "本图实体 · " + data.nodes.length}
         </button>
       </div>
-      {directory && <Catalogue nodes={data.nodes} onFocus={id => { clearLocal(); choose(id); }} />}
-      <div className="map-board atlas-board" ref={board}>
+      {expanded && (!pending || neighbors) && <Catalogue nodes={matches} neighbors={neighbors} center={current?.label} hiddenBy={hiddenBy}
+        onFocus={id => { if (!neighbors) setKind(""); choose(id); }} />}
+      {!pending && <div className="map-board atlas-board" ref={board}>
         <Canvas key={filterKey} data={projected} focus={focus} view={view} onFocus={choose}
           edge={edge} select={select} clear={clear} />
         <section ref={inspector} tabIndex={-1} className="atlas-inspector" aria-label="正文依据">
@@ -549,8 +617,8 @@ export function BodyAtlas(props: Props) {
             ? <Inspector key={filterKey} {...props} data={projected} onFocus={choose} edge={edge} select={select} />
             : <p className="muted">试试其他类别或关系。</p>}
         </section>
-      </div>
-      {graph && !!projected.edges.length && (
+      </div>}
+      {!pending && graph && !!projected.edges.length && (
         <p className="muted map-help">
           图中展示部分关联，选择实体查看邻居和原文。
           {projected.edges.some(e => e.inferred) && "虚线只表示同段出现，具体联系需核对原文。"}

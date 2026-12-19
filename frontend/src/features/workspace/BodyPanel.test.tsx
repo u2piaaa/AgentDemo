@@ -18,7 +18,7 @@ type Pending = {
   method: string;
   signal: AbortSignal;
   finish: (value: unknown) => Promise<void>;
-  fail: (reason: string) => Promise<void>;
+  fail: (reason: string, status?: number) => Promise<void>;
 };
 const pending: Pending[] = [];
 beforeEach(() => {
@@ -29,7 +29,7 @@ beforeEach(() => {
     pending.push({
       path, method: method!, signal: signal!,
       finish: async value => { await act(async () => resolve(value)); },
-      fail: async reason => { await act(async () => reject(new Error(reason))); },
+      fail: async (reason, status) => { await act(async () => reject(Object.assign(new Error(reason), { status }))); },
     });
   }));
 });
@@ -321,7 +321,10 @@ it("distinguishes same-name nodes, translation, co-mention and jumps with no vis
     ...sample(), nodes: [namesake, translated], edges: [text],
   });
   await centered(translated, [translated, island], []);
-  fireEvent.click(button("本图实体 · 2"));
+  fireEvent.click(button("查找邻居"));
+  fireEvent.click(screen.getByLabelText("只看明确关系"));
+  expect(screen.queryByRole("button", { name: "选择实体 流光岛" })).toBeNull();
+  fireEvent.click(screen.getByLabelText("只看明确关系"));
   fireEvent.click(button("选择实体 流光岛"));
   await (await request("GET", { focus: island.id })).finish({ ...sample(), nodes: [island] });
   fireEvent.click(button("沿途依据"));
@@ -342,6 +345,178 @@ const departure = { ...sample(), nodes: [group, port], edges: [anchor] };
 const arrival = { ...sample(), nodes: [port, island], edges: [landing] };
 const first = { view: "graph" as const, focus: group.id, tag: "", kind: "" };
 const toggle = () => screen.queryByRole("button", { name: "沿途依据" });
+const relation = () => screen.getByLabelText("关系类型") as HTMLSelectElement;
+const explicit = () => screen.getByLabelText("只看明确关系") as HTMLInputElement;
+const neighborInput = () => screen.getByRole("searchbox", { name: "查找直接邻居" }) as HTMLInputElement;
+const neighborSearch = (value: string) => fireEvent.change(neighborInput(), { target: { value } });
+
+it("keeps explicit statements but never carries a predicate to the next focus or back", async () => {
+  render(<BodyPanel space="s" view="graph" entry={first} />);
+  await (await request("GET", { focus: group.id })).finish(departure);
+  fireEvent.click(explicit());
+  fireEvent.change(relation(), { target: { value: "驻地" } });
+  await centered(port, [port, group, island], [anchor, landing]);
+  expect(relation().value).toBe("");
+  expect(explicit().checked).toBe(true);
+  expect(button("查看关系依据 浮筏港 位于 流光岛")).toBeTruthy();
+  fireEvent.change(relation(), { target: { value: "位于" } });
+  fireEvent.click(button("回到 飞星社"));
+  await (await request("GET", { focus: group.id })).finish({
+    ...departure, nodes: [group, port, island], edges: [anchor, link(group, "位于", island, "飞星社位于流光岛。")],
+  });
+  expect(relation().value).toBe("");
+  expect(explicit().checked).toBe(true);
+  expect(button("查看关系依据 飞星社 驻地 浮筏港")).toBeTruthy();
+});
+
+it("requests direct neighbours outside the current projection without losing the focus, scope or trail", async () => {
+  const rite = linked("Woven Glow", "culture");
+  const festival = link(port, "起源地", rite, "浮筏港是 Woven Glow 的起源地。");
+  const params = { tag: "晨卷", q: group.label };
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, focus: "", tag: params.tag }} />);
+  await (await request("GET", { tag: params.tag })).finish(departure);
+  fireEvent.change(screen.getByLabelText("查找正文实体"), { target: { value: group.label } });
+  await advance(250);
+  await (await request("GET", params)).finish(departure);
+  point(group);
+  await (await request("GET", { ...params, focus: group.id })).finish(departure);
+  point(port);
+  await (await request("GET", { ...params, focus: port.id })).finish(arrival);
+  fireEvent.click(explicit());
+  fireEvent.change(screen.getByLabelText("实体类别"), { target: { value: "culture" } });
+  const selected = { ...params, focus: port.id, kind: "culture" };
+  await (await request("GET", selected)).finish({ ...arrival, nodes: [port], edges: [] });
+  fireEvent.click(button("沿途依据"));
+  fireEvent.click(button("查找邻居"));
+  expect(screen.getByText("浮筏港的直接邻居")).toBeTruthy();
+  expect(neighborInput().maxLength).toBe(108);
+  neighborInput().focus();
+  neighborSearch("w");
+  await advance(100);
+  neighborSearch("  woven   GLOW ");
+  await advance(215);
+  expect(pending).toHaveLength(0);
+  await advance(40);
+  await (await request("GET", { ...selected, neighbor: "woven   GLOW" })).finish({
+    ...arrival, nodes: [port, rite], edges: [festival],
+  });
+  expect(document.activeElement).toBe(neighborInput());
+  expect(explicit().checked).toBe(true);
+  expect(step(1).getByRole("blockquote").textContent).toBe(anchor.evidence[0].excerpt);
+  fireEvent.click(button("选择实体 Woven Glow"));
+  await (await request("GET", { ...params, focus: rite.id })).finish({
+    ...arrival, nodes: [rite, port], edges: [festival],
+  });
+  expect(explicit().checked).toBe(true);
+  expect(button("查找邻居").getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(button("沿途依据"));
+  expect(step(2).getByRole("blockquote").textContent).toBe(festival.evidence[0].excerpt);
+  fireEvent.click(button("查找邻居"));
+  expect(neighborInput().value).toBe("");
+  fireEvent.click(button("回到 浮筏港"));
+  await (await request("GET", selected)).finish({ ...arrival, nodes: [port], edges: [] });
+  expect(button("查找邻居").getAttribute("aria-expanded")).toBe("false");
+});
+
+it("discards pending and displayed matches after a new neighbour query or a source change", async () => {
+  const focus = { focus: port.id };
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, ...focus }} />);
+  await (await request("GET", focus)).finish(arrival);
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("飞星");
+  expect(screen.queryByRole("button", { name: /流光岛/ })).toBeNull();
+  await advance(250);
+  const late = await request("GET", { ...focus, neighbor: "飞星" });
+  neighborSearch("未有");
+  expect(late.signal.aborted).toBe(true);
+  await advance(250);
+  await (await request("GET", { ...focus, neighbor: "未有" })).finish({ ...arrival, nodes: [port], edges: [] });
+  await late.finish(departure);
+  expect(screen.getByText("当前范围内未找到匹配的直接邻居。")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /飞星社/ })).toBeNull();
+  neighborSearch("流光");
+  await advance(250);
+  const oldSource = await request("GET", { ...focus, neighbor: "流光" });
+  tag("晨卷");
+  await (await request("GET", { ...focus, tag: "晨卷" })).finish(departure);
+  await oldSource.finish(arrival);
+  expect(oldSource.signal.aborted).toBe(true);
+  expect(screen.queryByRole("button", { name: /流光岛/ })).toBeNull();
+  fireEvent.click(button("查找邻居"));
+  expect(neighborInput().value).toBe("");
+});
+
+it("filters the focused directory by evidence and restores the original neighbours after clearing", async () => {
+  const params = { focus: port.id };
+  const inferred = link(port, "同段出现", island, "浮筏港已开放。流光岛本周多雾。", true);
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, ...params }} />);
+  await (await request("GET", params)).finish(departure);
+  fireEvent.click(explicit());
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("流光");
+  await advance(250);
+  await (await request("GET", { ...params, neighbor: "流光" })).finish({ ...arrival, edges: [inferred] });
+  expect(screen.queryByRole("button", { name: "选择实体 流光岛" })).toBeNull();
+  expect(screen.getByText(/取消「只看明确关系」/)).toBeTruthy();
+  fireEvent.click(explicit());
+  expect(button("选择实体 流光岛")).toBeTruthy();
+  fireEvent.click(button("清除邻居搜索"));
+  expect(document.activeElement).toBe(neighborInput());
+  expect(screen.queryByRole("button", { name: /流光岛/ })).toBeNull();
+  await (await request("GET", params)).finish(departure);
+  expect(neighborInput().value).toBe("");
+  expect(button("选择实体 飞星社")).toBeTruthy();
+});
+
+it("keeps a verified trail on a failed neighbour lookup but drops every result when access is revoked", async () => {
+  render(<BodyPanel space="s" view="graph" entry={first} />);
+  await (await request("GET", { focus: group.id })).finish(departure);
+  await centered(port, arrival.nodes, arrival.edges);
+  fireEvent.click(button("沿途依据"));
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("流光");
+  const params = { focus: port.id, neighbor: "流光" };
+  await advance(250);
+  await (await request("GET", params)).fail("连接中断");
+  expect(screen.getByRole("alert").textContent).toBe("连接中断");
+  expect(screen.queryByText(/正在查找直接邻居/)).toBeNull();
+  expect(step(1).getByRole("blockquote")).toBeTruthy();
+  fireEvent.click(button("重试"));
+  await advance(250);
+  await (await request("GET", params)).finish(arrival);
+  expect(step(1).getByRole("blockquote")).toBeTruthy();
+  expect(button("选择实体 流光岛")).toBeTruthy();
+  neighborSearch("另一个");
+  await advance(250);
+  await (await request("GET", { ...params, neighbor: "另一个" })).fail("此空间不可访问", 403);
+  expect(screen.getByRole("alert").textContent).toBe("此空间不可访问");
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(/浮筏港|流光岛|飞星社/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "查找邻居" })).toBeNull();
+  await advance(500);
+  expect(pending).toHaveLength(0);
+});
+
+it("revokes a concurrent directory lookup when the background index loses access", async () => {
+  const params = { focus: port.id };
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, ...params }} />);
+  await (await request("GET", params)).finish({ ...arrival, ready: 2 });
+  const batch = await request("POST");
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("流光");
+  await advance(250);
+  const late = await request("GET", { ...params, neighbor: "流光" });
+  await batch.fail("已无权限", 403);
+  expect(late.signal.aborted).toBe(true);
+  await late.finish(arrival);
+  expect(screen.queryByText(/流光岛/)).toBeNull();
+  expect(screen.getByRole("alert").textContent).toBe("已无权限");
+  fireEvent.click(button("重试"));
+  await advance(250);
+  await (await request("GET", { ...params, neighbor: "流光" })).finish(arrival);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(button("选择实体 流光岛")).toBeTruthy();
+});
 
 it("does not persist, compose, fetch or copy evidence when reviewing a trail", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
@@ -357,6 +532,17 @@ it("does not persist, compose, fetch or copy evidence when reviewing a trail", a
   await advance();
   expect(pending).toHaveLength(0);
   expect(workspace.compose).not.toHaveBeenCalled();
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("只供本次查询");
+  expect(screen.queryByRole("button", { name: "复制本机定位链接" })).toBeNull();
+  await advance(250);
+  await (await request("GET", { ...params, neighbor: "只供本次查询" })).finish({
+    ...arrival, nodes: [port], edges: [],
+  });
+  expect(screen.queryByRole("button", { name: "复制本机定位链接" })).toBeNull();
+  fireEvent.click(button("查找邻居"));
+  await (await request("GET", params)).finish(arrival);
   expect(writeText).not.toHaveBeenCalled();
   fireEvent.click(button("复制本机定位链接"));
   await advance();

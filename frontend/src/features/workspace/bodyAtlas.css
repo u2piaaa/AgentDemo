@@ -30,6 +30,21 @@
   color: var(--text-soft);
 }
 .atlas-tools button:last-child { margin-left: auto; }
+.atlas-directory-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.atlas-directory-search .text-link { margin-left: auto; }
+.atlas-directory > h3 {
+  margin: 0 0 6px;
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.atlas-directory > p { margin-top: 6px; }
 .atlas-directory .map-topic-list {
   padding-top: 12px;
   max-height: 196px;
@@ -251,6 +266,9 @@
   .atlas-more summary { padding-block: 12px; }
 }
 @container (max-width: 535px) {
+  .atlas-directory-search .work-search { flex-basis: 140px; }
+  .atlas-directory-search .text-link,
+  .atlas-directory .filter-chip { min-height: 44px; }
   .atlas-frame { height: 380px; }
   .atlas-tools { gap: 4px 8px; }
   .work-page .atlas-tools select {

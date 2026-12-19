@@ -96,11 +96,14 @@ async def body_projection(
     q: str = Query("", max_length=108, pattern=r"^[^\x00]*$"),
     focus: str = Query("", max_length=144, pattern=r"^[^\x00]*$"),
     kind: str = Query("", max_length=12),
+    neighbor: str = Query("", max_length=108, pattern=r"^[^\x00]*$"),
 ):
+    if neighbor.strip() and not focus.strip():
+        raise HTTPException(422, "请先选择要查找邻居的实体")
     if kind and kind not in KINDS:
         raise HTTPException(422, "未知的正文实体类别")
     response.headers["Cache-Control"] = "no-store"
-    return await body_map(db, user.id, space_id, tag, q, focus, kind)
+    return await body_map(db, user.id, space_id, tag, q, focus, kind, neighbor=neighbor)
 
 
 @router.get("/knowledge-map")
