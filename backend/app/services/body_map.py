@@ -1,10 +1,11 @@
 """Aggregate the active owner's current documents first, then resolve exact evidence."""
 
 from collections import defaultdict
+from contextlib import asynccontextmanager
 import re
 from uuid import UUID
 
-from sqlalchemy import case, func, select, tuple_
+from sqlalchemy import Numeric, case, func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
@@ -51,7 +52,10 @@ async def tags(db, owner, space):
 def term_ranks(corpus):
     weight = case(WEIGHTS, value=func.min(Term.kind), else_=1.0)
     # Saturate within-file mentions and give broad, repeated coverage priority.
-    points = (func.count() * 2.0 + func.sum(func.ln(1 + func.least(Term.mentions, 24)))) * weight
+    # Parallel float sums can differ in the low bits. Quantize before LIMIT so
+    # identical evidence ties are broken by the same node ID across requests.
+    raw = (func.count() * 2.0 + func.sum(func.ln(1 + func.least(Term.mentions, 24)))) * weight
+    points = raw.cast(Numeric(26, 6))
     return (
         select(
             Term.node.label("id"),
@@ -129,7 +133,8 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
     initial = found[: 1 if focus else (40 if query else 68)]
     chosen = {row["id"]: None for row in initial}
     edges = edge_ranks(corpus)
-    order = [Edge.inferred, func.count().desc(), Edge.left_node, Edge.right_node, Edge.predicate]
+    coverage = [func.count().desc(), Edge.left_node, Edge.right_node, Edge.predicate]
+    order = [Edge.inferred, *coverage]
     left, right = Edge.left_node.in_(list(chosen)), Edge.right_node.in_(list(chosen))
     if focus and kind:
         # Keep the focal node. Only the opposite endpoint must have the chosen type.
@@ -141,6 +146,17 @@ async def choose(db, corpus, query: str, focus: str, kind: str):
     # Give substantive statements precedence over corresponding names, then
     # collect proximity hints. The reader also has a dedicated translation link.
     order.insert(1, Edge.predicate == "文中对译")
+    if focus:
+        # A common relation can fill the entire SQL window and leave no way to
+        # discover a rarer one. Take the best of each predicate/neighbor kind
+        # before second examples, within the same evidence tier. Rank before
+        # truncating, with document coverage and stable keys breaking ties.
+        neighbor = case((Edge.left_node == focus, Edge.right_node), else_=Edge.left_node)
+        occurrence = func.row_number().over(
+            partition_by=[Edge.inferred, Edge.predicate, func.split_part(neighbor, ":", 1)],
+            order_by=coverage,
+        )
+        order.insert(2, occurrence)
     links = (
         (await db.execute(edges.where(left | right).order_by(*order).limit(EDGE_LIMIT * 2)))
         .mappings()
@@ -256,6 +272,21 @@ async def evidence(db, corpus, targets, *, edge=False):
     return result
 
 
+@asynccontextmanager
+async def projection_plan(db: AsyncSession):
+    """Keep account-, tag- and name-specific row estimates on repeated map reads."""
+    # A generic plan cannot see which endpoints dominate a large collection.
+    # Respect an explicit DBA choice. On failure the savepoint also rolls back
+    # the local setting before control returns to the caller.
+    if await db.scalar(text("SHOW plan_cache_mode")) != "auto":
+        yield
+        return
+    async with db.begin_nested():
+        await db.execute(text("SET LOCAL plan_cache_mode = force_custom_plan"))
+        yield
+        await db.execute(text("SET LOCAL plan_cache_mode = auto"))
+
+
 async def body_map(
     db: AsyncSession,
     owner: UUID,
@@ -266,6 +297,11 @@ async def body_map(
     kind: str = "",
 ):
     await require_spaces(db, owner, [space] if space else [])
+    async with projection_plan(db):
+        return await _project(db, owner, space, tag, query, focus, kind)
+
+
+async def _project(db: AsyncSession, owner, space, tag, query, focus, kind):
     status = await progress(db, owner, space, tag)
     labels = await tags(db, owner, space)
     result = {**status, "tags": labels, "nodes": [], "edges": [], "limited": False}

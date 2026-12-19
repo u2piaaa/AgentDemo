@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { workspaceApi } from "../../api";
 import { BodyPanel } from "./BodyPanel";
+import type { BodyEdge, BodyNode } from "./bodyLayout";
 
-const workspace = vi.hoisted(() => ({ open: vi.fn(), compose: vi.fn(), options: { model_ids: ["remote"], remember: true }, revision: 0 }));
+const workspace = vi.hoisted(() => ({
+  open: vi.fn(), notify: vi.fn(), compose: vi.fn(), options: { model_ids: ["remote"], remember: true },
+  revision: 0, sheet: null as { type: string } | null,
+}));
 vi.mock("./Workspace", () => ({ useWorkspace: () => workspace }));
 vi.mock("../../api", () => ({ workspaceApi: vi.fn() }));
 
@@ -20,6 +24,7 @@ const pending: Pending[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   workspace.revision = 0;
+  workspace.sheet = null;
   vi.mocked(workspaceApi).mockImplementation((path, method, _, signal) => new Promise((resolve, reject) => {
     pending.push({
       path, method: method!, signal: signal!,
@@ -31,6 +36,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
   pending.length = 0;
 });
@@ -236,4 +242,210 @@ it("distinguishes local graph filters from corpus filters and preserves the sele
   expect((screen.getByRole("combobox", { name: "按来源标签筛选" }) as HTMLSelectElement).value).toBe("暮卷");
   await advance();
   expect(pending).toHaveLength(0);
+});
+
+function linked(label: string, kind: BodyNode["kind"]): BodyNode {
+  return { ...sample(label).nodes[0], id: kind + ":" + label, kind };
+}
+
+const group = linked("飞星社", "group");
+const port = linked("浮筏港", "place");
+const island = linked("流光岛", "region");
+function link(left: BodyNode, predicate: string, right: BodyNode, quote: string, inferred = false): BodyEdge {
+  const evidence = { item_id: left.id + "/" + predicate, title: left.label + "札记", version: 3, excerpt: quote,
+    start: 37, end: 37 + Array.from(quote).length, tags: ["晨卷"] };
+  return { left: left.id, right: right.id, predicate, inferred, documents: 1, evidence: [evidence] };
+}
+const anchor = link(group, "驻地", port, "飞星社以浮筏港为驻地。");
+const landing = link(port, "位于", island, "🌙 浮筏港位于流光岛。");
+const point = (node: BodyNode) => fireEvent.click(button(new RegExp(node.label + "，3 次提及")));
+const trail = () => within(screen.getByRole("region", { name: "沿途依据" }));
+const step = (i: number) => within(trail().getByRole("article", { name: "第 " + i + " 步" }));
+async function centered(node: BodyNode, nodes: BodyNode[], edges: BodyEdge[]) {
+  point(node);
+  await (await request("GET", { focus: node.id })).finish({ ...sample(), nodes, edges });
+}
+
+it("records the selected edge, preserves its direction and opens exact evidence without sharing", async () => {
+  const other = link(port, "接待", group, "浮筏港接待了飞星社。");
+  const { rerender } = render(<BodyPanel space="s" view="graph" />);
+  const projection = { ...sample(), nodes: [group, port], edges: [anchor, other] };
+  await (await request("GET")).finish(projection);
+  await centered(group, projection.nodes, projection.edges);
+  fireEvent.click(button("查看关系依据 浮筏港 接待 飞星社"));
+  fireEvent.click(button("聚焦 浮筏港"));
+  await (await request("GET", { focus: port.id })).finish({ ...sample(), nodes: [port, island], edges: [landing] });
+  await centered(island, [island, port], [landing]);
+  expect(button("沿途依据").getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("region", { name: "沿途依据" })).toBeNull();
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByText("反向查看")).toBeTruthy();
+  expect(step(1).getByRole("blockquote").textContent).toBe(other.evidence[0].excerpt);
+  expect(step(1).queryByText("驻地")).toBeNull();
+  expect(step(2).getByRole("blockquote").textContent).toBe(landing.evidence[0].excerpt);
+  expect(step(2).getByText("晨卷")).toBeTruthy();
+  const source = button("查看第 2 步原文 浮筏港札记 第3版");
+  source.focus();
+  fireEvent.click(source);
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: landing.evidence[0].item_id, version: 3, start: 37, end: landing.evidence[0].end,
+  });
+  workspace.sheet = { type: "detail" };
+  rerender(<BodyPanel space="s" view="graph" />);
+  source.blur();
+  workspace.sheet = null;
+  rerender(<BodyPanel space="s" view="graph" />);
+  expect(document.activeElement).toBe(source);
+  expect(workspace.compose).not.toHaveBeenCalled();
+  expect(pending).toHaveLength(0);
+  fireEvent.click(button("回到 浮筏港"));
+  await (await request("GET", { focus: port.id })).finish(projection);
+  fireEvent.click(button("沿途依据"));
+  expect(trail().getAllByRole("article")).toHaveLength(1);
+  expect(step(1).getByRole("blockquote").textContent).toBe(other.evidence[0].excerpt);
+  fireEvent.click(button("回到 飞星社"));
+  await (await request("GET", { focus: group.id })).finish(projection);
+  expect(screen.queryByRole("button", { name: "沿途依据" })).toBeNull();
+});
+
+it("distinguishes same-name nodes, translation, co-mention and jumps with no visible edge", async () => {
+  const namesake = linked(group.label, "event");
+  const translated = linked("Starweave", "group");
+  const near = link(group, "不可沿用", namesake, "飞星社的成员看过名为飞星社的演出。", true);
+  const text = link(namesake, "文中对译", translated, "飞星社（Starweave）");
+  render(<BodyPanel space="s" view="graph" />);
+  await (await request("GET")).finish({ ...sample(), nodes: [group] });
+  await centered(group, [group, namesake], [near]);
+  fireEvent.click(button(/事件 飞星社，3 次提及/));
+  await (await request("GET", { focus: namesake.id })).finish({
+    ...sample(), nodes: [namesake, translated], edges: [text],
+  });
+  await centered(translated, [translated, island], []);
+  fireEvent.click(button("本图实体 · 2"));
+  fireEvent.click(button("选择实体 流光岛"));
+  await (await request("GET", { focus: island.id })).finish({ ...sample(), nodes: [island] });
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByText("同段出现")).toBeTruthy();
+  expect(step(1).queryByText("不可沿用")).toBeNull();
+  expect(step(1).getByText("组织")).toBeTruthy();
+  expect(step(1).getByText("事件")).toBeTruthy();
+  expect(button("回到 飞星社 · 组织")).toBeTruthy();
+  expect(button("回到 飞星社 · 事件")).toBeTruthy();
+  expect(step(2).getByText("文中对译")).toBeTruthy();
+  expect(step(3).getByText("此步没有可核对的直接关系")).toBeTruthy();
+  expect(step(3).queryByRole("blockquote")).toBeNull();
+  expect(step(3).queryByRole("button")).toBeNull();
+  expect(trail().getAllByRole("article")).toHaveLength(3);
+});
+
+const departure = { ...sample(), nodes: [group, port], edges: [anchor] };
+const arrival = { ...sample(), nodes: [port, island], edges: [landing] };
+const first = { view: "graph" as const, focus: group.id, tag: "", kind: "" };
+const toggle = () => screen.queryByRole("button", { name: "沿途依据" });
+
+it("does not persist, compose, fetch or copy evidence when reviewing a trail", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+  const space = "11111111-1111-1111-1111-111111111111";
+  const params = { space_id: space, focus: port.id };
+  const { unmount } = render(<BodyPanel space={space} view="graph" entry={first} />);
+  await (await request("GET", { ...params, focus: group.id })).finish(departure);
+  point(port);
+  await (await request("GET", params)).finish(arrival);
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByRole("blockquote").textContent).toBe(anchor.evidence[0].excerpt);
+  await advance();
+  expect(pending).toHaveLength(0);
+  expect(workspace.compose).not.toHaveBeenCalled();
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.click(button("复制本机定位链接"));
+  await advance();
+  const fragment = "#map/" + space + "/body?view=graph&focus=" + encodeURIComponent(port.id);
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(location.origin + "/" + fragment);
+  unmount();
+  render(<BodyPanel space={space} view="graph" entry={{ ...first, focus: port.id }} />);
+  await (await request("GET", params)).finish(arrival);
+  expect(toggle()).toBeNull();
+});
+
+it("returns to the previous neighbour filter and drops old evidence as soon as a source revision changes", async () => {
+  const entry = { ...first, kind: "place" };
+  const { rerender } = render(<BodyPanel space="s" view="graph" entry={entry} />);
+  const original = { focus: group.id, kind: "place" };
+  await (await request("GET", original)).finish(departure);
+  await centered(port, arrival.nodes, arrival.edges);
+  fireEvent.click(button("回到 飞星社"));
+  await (await request("GET", original)).finish(departure);
+  expect((screen.getByLabelText("实体类别") as HTMLSelectElement).value).toBe("place");
+  await centered(port, arrival.nodes, arrival.edges);
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByRole("blockquote").textContent).toBe(anchor.evidence[0].excerpt);
+  workspace.revision++;
+  rerender(<BodyPanel space="s" view="graph" entry={entry} />);
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(anchor.evidence[0].excerpt)).toBeNull();
+  await (await request("GET", { focus: port.id })).finish(arrival);
+  expect(toggle()).toBeNull();
+});
+
+it("drops evidence if a new document version arrives ahead of the workspace notification", async () => {
+  render(<BodyPanel space="s" view="graph" entry={first} />);
+  await (await request("GET", { focus: group.id })).finish(departure);
+  const changed = { ...anchor.evidence[0], version: 4, excerpt: "新卷仅记载了浮筏港。" };
+  await centered(port, [{ ...port, evidence: [changed] }, island], arrival.edges);
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(anchor.evidence[0].excerpt)).toBeNull();
+  expect(button("打开原文 飞星社札记 第4版")).toBeTruthy();
+});
+
+it("never attaches a late neighbour response to a new source or a retry", async () => {
+  render(<BodyPanel space="s" view="graph" entry={first} />);
+  await (await request("GET", { focus: group.id })).finish(departure);
+  await centered(port, arrival.nodes, arrival.edges);
+  point(island);
+  const late = await request("GET", { focus: island.id });
+  tag("暮卷");
+  expect(late.signal.aborted).toBe(true);
+  const params = { focus: island.id, tag: "暮卷" };
+  await (await request("GET", params)).fail("暂时不可读");
+  fireEvent.click(button("重试"));
+  await (await request("GET", params)).finish({ ...sample(), nodes: [island] });
+  await late.finish(arrival);
+  expect(toggle()).toBeNull();
+  expect(screen.queryByRole("button", { name: /回到 / })).toBeNull();
+  expect(screen.queryByRole("button", { name: /浮筏港/ })).toBeNull();
+});
+
+it("does not join two quick clicks through a focus whose neighbourhood never loaded", async () => {
+  render(<BodyPanel space="s" view="graph" entry={first} />);
+  await (await request("GET", { focus: group.id })).finish({
+    ...sample(), nodes: [group, port, island], edges: [anchor, landing],
+  });
+  point(port);
+  const late = await request("GET", { focus: port.id });
+  // The canvas may still show a clickable preview from the previous projection.
+  await centered(island, [island], []);
+  expect(late.signal.aborted).toBe(true);
+  await late.finish(arrival);
+  expect(toggle()).toBeNull();
+  expect(button(/流光岛，3 次提及/).getAttribute("aria-pressed")).toBe("true");
+});
+
+it("bounds the trail to six actual hops and removes it when the reader searches again", async () => {
+  const chain = Array.from({ length: 8 }, (_, i) => linked("辉晶" + i, "place"));
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, focus: chain[0].id }} />);
+  for (const [i, node] of chain.entries()) {
+    const next = chain[i + 1];
+    const nodes = next ? [node, next] : [node];
+    const edges = next ? [link(node, "通向", next, node.label + "通向" + next.label)] : [];
+    if (i) point(node);
+    await (await request("GET", { focus: node.id })).finish({ ...sample(), nodes, edges });
+  }
+  fireEvent.click(button("沿途依据"));
+  expect(trail().getAllByRole("article")).toHaveLength(6);
+  expect(step(1).getByRole("blockquote").textContent).toBe("辉晶1通向辉晶2");
+  expect(step(6).getByRole("blockquote").textContent).toBe("辉晶6通向辉晶7");
+  expect(screen.queryByRole("button", { name: "回到 辉晶0" })).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "辉晶" } });
+  expect(toggle()).toBeNull();
 });

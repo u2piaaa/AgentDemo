@@ -205,9 +205,12 @@ def test_late_evidence_is_bounded_unique_and_local_to_its_assertion():
         ),
         (
             "云锁堡的星澜家族（House Tidecrest），是霜眠郡的一个贵族家族。",
-            [("星澜家族", "来自", "云锁堡"), ("星澜家族", "来自", "霜眠郡")],
+            [("星澜家族", "地域关联", "云锁堡"), ("星澜家族", "地域关联", "霜眠郡")],
         ),
-        ("星澜家族（House Tidecrest）是霜眠郡的主要家族之一。", [("星澜家族", "来自", "霜眠郡")]),
+        (
+            "星澜家族（House Tidecrest）是霜眠郡的主要家族之一。",
+            [("星澜家族", "地域关联", "霜眠郡")],
+        ),
         ("暮岚（Mistfall）是星澜家族的祖传宝剑。", [("星澜家族", "祖传器物", "暮岚")]),
         ("暮岚（Mistfall）是星澜家族祖传的霜钢长剑。", [("星澜家族", "祖传器物", "暮岚")]),
         ("暮岚是星澜家族祖传的霜钢打造的长剑。", [("星澜家族", "祖传器物", "暮岚")]),
@@ -232,16 +235,16 @@ def test_late_evidence_is_bounded_unique_and_local_to_its_assertion():
         ("春晖·星澜是康砚·星澜爵士的私生子。", [("康砚·星澜", "儿子", "春晖·星澜")]),
         (
             "House Tidecrest of Cloudrest is one of the Great Houses of Morningvale.",
-            [("House Tidecrest", "来自", "Cloudrest")],
+            [("House Tidecrest", "地域关联", "Cloudrest")],
         ),
         (
             "House Tidecrest of Cobalt Stones is one of the Great Houses of Morningvale.",
-            [("House Tidecrest", "来自", "Cobalt Stones")],
+            [("House Tidecrest", "地域关联", "Cobalt Stones")],
         ),
         ("〔S02E01〕，春晖·星澜是星澜家族的族长。", [("星澜家族", "族长", "春晖·星澜")]),
         (
             "House Tidecrest〔S02E01〕 of Dew's Keep is a Great House of Morningvale.",
-            [("House Tidecrest", "来自", "Dew's Keep")],
+            [("House Tidecrest", "地域关联", "Dew's Keep")],
         ),
         (
             "Cloudrest is the ancestral castle and seat of power of House Tidecrest.",
@@ -249,7 +252,10 @@ def test_late_evidence_is_bounded_unique_and_local_to_its_assertion():
         ),
         (
             "Cloudrest is the capital of the Kingdom of Whitestars and the seat and the ancestral home of the royal House Tidecrest.",
-            [("House Tidecrest", "驻地", "Cloudrest")],
+            [
+                ("House Tidecrest", "驻地", "Cloudrest"),
+                ("Cloudrest", "作为首府", "Kingdom of Whitestars"),
+            ],
         ),
     ],
 )
@@ -359,11 +365,11 @@ def test_narration_grammar_is_never_part_of_an_entity(bad):
     [
         (
             "云锁堡的星澜家族（House Tidecrest），是雾枝郡的“领主家族”之一。",
-            [("星澜家族", "来自", "云锁堡")],
+            [("星澜家族", "地域关联", "云锁堡")],
         ),
         (
             "云锁堡是星澜家族祖传的城堡和霜眠郡的中心，被认为是霜眠郡的首府。",
-            [("星澜家族", "驻地", "云锁堡")],
+            [("星澜家族", "驻地", "云锁堡"), ("云锁堡", "被视为首府", "霜眠郡")],
         ),
         ("春晖是康砚和洛茵的长女。", [("康砚", "女儿", "春晖"), ("洛茵", "女儿", "春晖")]),
         (
@@ -451,7 +457,7 @@ def test_places_history_culture_and_objects(sentence, triple, kinds):
 def test_only_the_explicit_geographic_predicate_survives_a_descriptive_prefix():
     text = "旧堡最高贵最有权力的晨海家族是碧湖郡的贵族家族。"
     (row,) = extract_relations("", text, [])
-    assert (row["left"], row["predicate"], row["right"]) == ("晨海家族", "来自", "碧湖郡")
+    assert (row["left"], row["predicate"], row["right"]) == ("晨海家族", "地域关联", "碧湖郡")
 
 
 @pytest.mark.parametrize(
@@ -565,7 +571,7 @@ def test_english_birth_dates_and_seasons_are_not_places(date):
 @pytest.mark.parametrize(
     ("text", "facts"),
     [
-        ("星纹家族（House Crestwind）是个霜杉郡的贵族家族。", [("星纹家族", "来自", "霜杉郡")]),
+        ("星纹家族（House Crestwind）是个霜杉郡的贵族家族。", [("星纹家族", "地域关联", "霜杉郡")]),
         ("晴岚·云枝是云枝家族族长。", [("云枝家族", "族长", "晴岚·云枝")]),
         ("晴岚·云枝是云枝家族成员。", [("晴岚·云枝", "隶属于", "云枝家族")]),
         (
@@ -965,7 +971,7 @@ def test_branch_geography_is_part_of_the_full_house_name(text, source, branch):
     assert row["left_kind"] == row["right_kind"] == "house"
     assert source in text[row["start"] : row["end"]]
     assert branch in text[row["start"] : row["end"]]
-    assert all(r["left"] != "藜光家族" for r in rows if r["predicate"] == "来自")
+    assert all(r["left"] != "藜光家族" for r in rows if r["predicate"] in ("来自", "地域关联"))
 
 
 def test_a_familiar_surname_cannot_merge_two_branches_or_imply_subordination():
@@ -974,7 +980,7 @@ def test_a_familiar_surname_cannot_merge_two_branches_or_imply_subordination():
         text = f"{subject}是雾雨郡的一个贵族家族。"
         rows = extract_relations(subject, text, [])
         assert {(r["left"], r["predicate"], r["right"]) for r in rows} == {
-            (subject, "来自", "雾雨郡")
+            (subject, "地域关联", "雾雨郡")
         }
         assert all(r["left_kind"] == "house" for r in rows)
 
@@ -1004,4 +1010,330 @@ def test_unmarked_object_names_need_an_explicit_object_predicate():
 def test_descriptive_comparative_is_never_part_of_a_house_region():
     text = "云枝家族是苍海郡较为年轻的家族之一。苍松堡的云枝家族是苍海郡较为年轻的贵族家族。"
     (row,) = extract_relations("编年", text, [])
-    assert (row["left"], row["predicate"], row["right"]) == ("云枝家族", "来自", "苍松堡")
+    assert (row["left"], row["predicate"], row["right"]) == ("云枝家族", "地域关联", "苍松堡")
+
+
+@pytest.mark.parametrize(
+    ("sentence", "expected"),
+    [
+        (
+            "星澜家族是来自霜眠郡的一支贵族家族。",
+            [("星澜家族", "来自", "霜眠郡")],
+        ),
+        (
+            "云眠城（Mistrill Keep）是星澜家族祖传的城堡和领地的中心，被认为是霜眠郡的首府。",
+            [("星澜家族", "驻地", "云眠城"), ("云眠城", "被视为首府", "霜眠郡")],
+        ),
+        (
+            "Mistrill Keep is the ancestral castle and seat of power of House Tidecrest "
+            "and is considered to be the capital of the east.",
+            [("House Tidecrest", "驻地", "Mistrill Keep"), ("Mistrill Keep", "被视为首府", "east")],
+        ),
+        (
+            "Mistwood Keep was the seat of House Ripplemist and is the regional capital of Rain Isle.",
+            [
+                ("House Ripplemist", "昔日驻地", "Mistwood Keep"),
+                ("Mistwood Keep", "作为首府", "Rain Isle"),
+            ],
+        ),
+        ("南星堡被认为是双月郡的首府。", [("南星堡", "被视为首府", "双月郡")]),
+        ("南星堡曾是双月郡的首府。", [("南星堡", "曾为首府", "双月郡")]),
+        (
+            "Mistrill Keep is a castle in Brightmist Province.",
+            [("Mistrill Keep", "位于", "Brightmist Province")],
+        ),
+        (
+            "Vela Windberry,〔S02E01〕 born Laris Quillrain,〔S07E09〕 is the daughter of "
+            "Aria Moonshell and Lord Ilan Quillrain, a sailor.",
+            [
+                ("Aria Moonshell", "女儿", "Vela Windberry"),
+                ("Ilan Quillrain", "女儿", "Vela Windberry"),
+            ],
+        ),
+        (
+            "Vela Windberry was the firstborn daughter of Lord Ilan Windberry and his wife Lady Sila Cloudpine.",
+            [
+                ("Ilan Windberry", "女儿", "Vela Windberry"),
+                ("Sila Cloudpine", "女儿", "Vela Windberry"),
+            ],
+        ),
+        ("Vela Windberry returns to Mistwood Keep.", [("Vela Windberry", "返回", "Mistwood Keep")]),
+        (
+            "Larys Windberry arrives at Mistwood Keep with his family.",
+            [("Larys Windberry", "抵达", "Mistwood Keep")],
+        ),
+        (
+            "Ser Larys Windberry joins the Silverfin Watch.",
+            [("Larys Windberry", "加入", "Silverfin Watch")],
+        ),
+        (
+            "Vela Windberry was a sworn member of the Silverfin Watch.",
+            [("Vela Windberry", "曾隶属于", "Silverfin Watch")],
+        ),
+        (
+            "Vela Windberry is the commander of the Silverfin Watch.",
+            [("Vela Windberry", "任职于", "Silverfin Watch")],
+        ),
+        (
+            "Vela Windberry fights in the Battle of Mistwood.",
+            [("Vela Windberry", "参与", "Battle of Mistwood")],
+        ),
+        (
+            "The Battle of Mistwood was a major engagement during the War of Broken Bells.",
+            [("Battle of Mistwood", "属于", "War of Broken Bells")],
+        ),
+        ("白松之战是苍羽叛乱中规模最大的一场战役。", [("白松之战", "属于", "苍羽叛乱")]),
+        ("苍野郡的主要信仰是白鹭教。", [("苍野郡", "主要信仰", "白鹭教")]),
+        (
+            "The Faith of the Starsea is the dominant religion in Brightmist Province.",
+            [("Brightmist Province", "主要信仰", "Faith of the Starsea")],
+        ),
+        (
+            "House Tidecrest follows the Faith of the Starsea.",
+            [("House Tidecrest", "信奉", "Faith of the Starsea")],
+        ),
+    ],
+)
+def test_explicit_encyclopedia_events_are_typed_and_traceable(sentence, expected):
+    from app.services.body_terms import extract_terms
+
+    text = "🍂\n" + sentence
+    for terms in ([], extract_terms("", text)):
+        rows = extract_relations("", text, terms)
+        assert {(r["left"], r["predicate"], r["right"]) for r in rows} == set(expected)
+        for row in rows:
+            evidence = text[row["start"] : row["end"]]
+            assert row["left"] in evidence and row["right"] in evidence
+            assert len(evidence) <= 200 and "🍂" not in evidence
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "霜云堡据说是苍梧郡的首府。",
+        "霜云堡被认为是苍梧郡的首府，但此说法有争议。",
+        "霜云堡是星澜家族的驻地，海雾堡在旁边，被认为是苍梧郡的首府。",
+        "苍梧郡的主要信仰可能是云雾教。",
+        "House Tidecrest plans to follow the Faith of the Starsea.",
+        "Mistrill Keep is near the capital of Brightmist Province.",
+        "Mistrill Keep might be the seat of House Windberry.",
+        "Vela Windberry is presented as the daughter of Ilan Quillrain.",
+        "Vela Windberry, nicknamed April Sun, is the daughter of Ilan Quillrain.",
+        "Vela Windberry tries to return to Mistwood Keep.",
+        "Larys Windberry leaves Mistwood Keep to his heir.",
+        "Larys Windberry joins the Silverfin Watch in a training exercise.",
+        "Larys Windberry joins Ser Arin Windberry for dinner.",
+        "If Vela Windberry returns to Mistwood Keep, the gates will open.",
+        "After Vela Windberry returns to Mistwood Keep, she rests.",
+        "Larys Windberry fights in the yard.",
+        "The Battle of Mistwood was a legend from the War of Broken Bells.",
+    ],
+)
+def test_titles_intentions_and_indirect_reports_are_not_evidence(sentence):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms("", sentence)):
+        rows = extract_relations("", sentence, terms)
+        assert all(r["predicate"] == "驻地" for r in rows)
+        assert len(rows) == int(sentence.startswith("霜云堡是星澜家族"))
+
+
+@pytest.mark.parametrize(
+    ("title", "text", "expected"),
+    [
+        (
+            "星澜家族",
+            "云眠城的星澜家族（House Tidecrest），是苍雪郡的主要家族，家徽为银松，封地广阔，家族族堡为云眠城。",
+            ("星澜家族", "驻地", "云眠城"),
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest〔S01E01〕 of Morning Isle is a noble house of the Eastern Marches. "
+            "Their seat is Morning Isle, a castle on the coast.",
+            ("House Tidecrest", "驻地", "Morning Isle"),
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Seagrass Keep was a noble house. Their castle was Seagrass Keep.",
+            ("House Tidecrest", "昔日驻地", "Seagrass Keep"),
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Seagrass Keep is a noble house that holds fealty to House Rainthorn.",
+            ("House Tidecrest", "效忠", "House Rainthorn"),
+        ),
+        (
+            "Vela Windberry",
+            "Vela Windberry is a captain. Vela joins the Silverfin Guard and is later elected commander.",
+            ("Vela", "加入", "Silverfin Guard"),
+        ),
+        (
+            "Vela Windberry",
+            "Vela Windberry,〔S02E01〕 born Lyra Brightwind, is the daughter of Halan Brightwind. "
+            "Vela arrives at Mistwood Keep and reunites with her family.",
+            ("Vela", "抵达", "Mistwood Keep"),
+        ),
+        (
+            "晴岚·云枝",
+            "在即将成年之际，晴岚加入了雪雁卫队。",
+            ("晴岚", "加入", "雪雁卫队"),
+        ),
+    ],
+)
+def test_only_explicit_local_references_use_the_article_subject(title, text, expected):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms(title, text)):
+        rows = extract_relations(title, text, terms)
+        actual = {(r["left"], r["predicate"], r["right"]): r for r in rows}
+        assert expected in actual
+        row = actual[expected]
+        evidence = text[row["start"] : row["end"]]
+        assert row["left"] in evidence and row["right"] in evidence and len(evidence) <= 200
+        if row["predicate"] in ("驻地", "昔日驻地"):
+            assert evidence.count(row["right"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("title", "text"),
+    [
+        ("House Tidecrest", "Their seat is Bluebell Keep."),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house.\nTheir seat is Bluebell Keep.",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house. Their seat is another place.",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house. Their seat is Bluebell Keep, supposedly.",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house. Their seat is Bluebell Keep?",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house. The king returns. Their seat is Bluebell Keep.",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house. “Their seat is Bluebell Keep.”",
+        ),
+        (
+            "House Tidecrest",
+            "House Tidecrest of Bluebell Keep is a noble house, unlike House Dew. Their seat is Bluebell Keep.",
+        ),
+        ("星澜家族", "云眠城的星澜家族是苍雪郡的主要家族，霜木家族迁居此地，其居城是云眠城。"),
+        ("星澜家族", "云眠城的星澜家族是苍雪郡的主要家族，秋叶·霜木得到了封地，其居城是云眠城。"),
+        ("Vela Windberry", "Vela joins the Silverfin Watch."),
+        ("Vela Windberry", "Vela Windberry is a captain. Vela seems to join the Silverfin Watch."),
+        (
+            "Vela Windberry",
+            "Vela Windberry is a captain. Vela Silvershade is a knight. Vela joins the Silverfin Watch.",
+        ),
+        ("Blue Spark", "The Blue Spark is a ship. The Blue Spark arrives in Greenleaf Port."),
+        ("Mistrill", "Mistrill is a small boat. Mistrill returns to Morning Isle."),
+        ("Ships", "Sira Windberry's Bluebell arrives at Mistwood Keep."),
+        ("旅记", "船长·霜禾起初来自青云郡。"),
+        ("晴岚·云枝", "晴岚即将加入雪雁卫队。"),
+    ],
+)
+def test_topic_context_never_licenses_a_new_endpoint_or_a_change_of_subject(title, text):
+    from app.services.body_terms import extract_terms
+
+    for terms in ([], extract_terms(title, text)):
+        rows = extract_relations(title, text, terms)
+        assert all(r["predicate"] == "地域关联" for r in rows)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "At Solstice Hall, Captain Ilan Windberry gives Elva Starcrest a silver sword, "
+            "Dawnpetal, in thanks for her help.",
+            [("Ilan Windberry", "赠出", "Dawnpetal"), ("Elva Starcrest", "获赠", "Dawnpetal")],
+        ),
+        (
+            "Ilan Windberry gave Elva Starcrest a dagger named Starpoint.",
+            [("Ilan Windberry", "赠出", "Starpoint"), ("Elva Starcrest", "获赠", "Starpoint")],
+        ),
+        (
+            "Ilan Windberry tries unsuccessfully to convince the new Commander of the Ivory Guard, "
+            "Elva Starcrest, to accept his offer.",
+            [("Elva Starcrest", "任职于", "Ivory Guard")],
+        ),
+        (
+            "The former leader of the Dawn Watch, Ilan Windberry, left.",
+            [("Ilan Windberry", "曾任职于", "Dawn Watch")],
+        ),
+        (
+            "He also fathered Ilan Windberry with Elva Starcrest, whom he married later.",
+            [("Elva Starcrest", "子女", "Ilan Windberry")],
+        ),
+        (
+            "Miro Windberry fathered Ilan Windberry with Elva Starcrest.",
+            [
+                ("Elva Starcrest", "子女", "Ilan Windberry"),
+                ("Ilan Windberry", "父亲", "Miro Windberry"),
+            ],
+        ),
+        (
+            "Ilan Windberry meets with Elva Starcrest.",
+            [("Ilan Windberry", "会面", "Elva Starcrest")],
+        ),
+    ],
+)
+def test_actions_and_appositions_do_not_assert_a_motive_or_later_ownership(text, expected):
+    from app.services.body_terms import extract_terms
+
+    body = "# Trail\n\n" + text
+    for terms in ([], extract_terms("", body)):
+        rows = extract_relations("", body, terms)
+        assert {(r["left"], r["predicate"], r["right"]) for r in rows} == set(expected)
+        for row in rows:
+            clause = body[row["start"] : row["end"]]
+            assert row["left"] in clause and row["right"] in clause and len(clause) <= 200
+            if row["predicate"] in ("获赠", "赠出"):
+                assert row["right_kind"] == "object"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ilan Windberry hopes to give Elva Starcrest a dagger named Starpoint.",
+        "Ilan Windberry gives Elva Starcrest a drawing of a dagger named Starpoint.",
+        "Ilan Windberry gives Elva Starcrest a dagger named Starpoint, or so the rumor went.",
+        "He claimed he fathered Ilan Windberry with Elva Starcrest.",
+        "He fathered Ilan Windberry with Elva Starcrest's help.",
+        "He fathered Ilan Windberry with Elva.",
+        "During the choosing of the new Commander of the Ivory Guard, Elva Starcrest, a healer, stood up.",
+        "He hopes to become the new Commander of the Ivory Guard, Elva Starcrest, his sister, agrees.",
+        "He claims to know the new Commander of the Ivory Guard, Elva Starcrest.",
+        "The new Commander of the Ivory Guard, Elva, arrived.",
+        "Ilan Windberry meets with Prince Arden.",
+        "Ilan Windberry meets with Elva Starcrest's mother.",
+        "Ilan Windberry reportedly meets with Elva Starcrest.",
+        "There Ilan meets with Elva Starcrest.",
+    ],
+)
+def test_motives_role_assignments_and_missing_participants_do_not_become_facts(text):
+    assert not extract_relations("Notes", text, [])
+
+
+def test_specific_seat_only_supersedes_the_same_generic_place_pair():
+    text = (
+        "House Skylark of Silver Keep is a noble house. Their seat is Silver Keep. "
+        "Silver Keep was the seat of House Skylark.\n"
+        "House Skylark comes from Silver Keep. House Skylark of Night Hill is a noble house."
+    )
+    rows = extract_relations("House Skylark", text, [])
+    assert [(r["predicate"], r["right"]) for r in rows] == [
+        ("驻地", "Silver Keep"),
+        ("昔日驻地", "Silver Keep"),
+        ("来自", "Silver Keep"),
+        ("地域关联", "Night Hill"),
+    ]

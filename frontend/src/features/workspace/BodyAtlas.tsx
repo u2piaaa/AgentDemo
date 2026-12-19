@@ -22,6 +22,7 @@ type Props = {
   browse?: Browse;
   onAsk?: (sources: BodyEvidence[], labels: string[]) => void;
   onFocus: (id: string) => void;
+  onFollow?: (id: string, via?: BodyEdge) => void;
   onOpen: (evidence: BodyEvidence) => void;
 };
 
@@ -38,6 +39,7 @@ const kinds: Record<BodyNode["kind"], [string, string, LucideIcon]> = {
 };
 
 const allKinds = Object.keys(kinds) as BodyNode["kind"][];
+export const bodyKindLabel = (kind: BodyNode["kind"]) => kinds[kind][0];
 
 export function BodyKindSelect({ kind, change, focus, options = allKinds }: Browse & {
   focus?: string;
@@ -463,7 +465,13 @@ export function BodyAtlas(props: Props) {
     setPicked(undefined);
     setDirectory(false);
     if (id === focus && id) showDetails();
-    else onFocus(id);
+    else if (focus && id && props.onFollow) {
+      // Never replace the inspected predicate with a different one between
+      // the same nodes. Directory jumps may have no visible connecting edge.
+      const connects = (e: BodyEdge) =>
+        (e.left === focus && e.right === id) || (e.right === focus && e.left === id);
+      props.onFollow(id, edge && connects(edge) ? edge : projected.edges.find(connects));
+    } else onFocus(id);
   }
   function select(next?: BodyEdge) {
     setPicked(next);

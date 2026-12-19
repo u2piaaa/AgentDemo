@@ -51,11 +51,12 @@ uv run --locked --extra dev alembic current
 cd ..
 ```
 
-The required migration is `0016_body_atlas`. The 2.2.1 rules increment the
-extraction algorithm version, with no further schema change. Install the
-verified client with the old process closed. As each scope is visited, its
-previous derived rows are hidden and replaced in batches. Returning to 2.2.0
-rebuilds those rows with the old rules. Never point both versions at the same
+The required migration is `0016_body_atlas`. The 2.2.0, 2.2.1 and 2.2.2
+clients use extraction versions 1, 2 and 3 respectively. Close the previous
+process and install the verified client. On first visit to each scope, old
+derived rows stay hidden while the app rebuilds them in batches. Rolling
+back to 2.2.1 or 2.2.0 also triggers this rebuild without changing the
+database schema. Never point two versions at the same
 database at once. For earlier clients follow the downgrade notes below.
 
 Upgrading from `0010_auth_sessions` adds the library and spaces, schedule settings, preferences and excerpt

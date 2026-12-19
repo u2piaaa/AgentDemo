@@ -88,6 +88,24 @@ it("lets users inspect each predicate between the same endpoints and clear stale
   expect(by("查看关系依据 逐灯者 保管 雾弦")).toBeTruthy();
 });
 
+it("follows the inspected predicate or a visible edge, never one hidden by a filter", () => {
+  const props = params();
+  const onFollow = vi.fn();
+  const selected = { ...data.edges[0], predicate: "修补" };
+  const related = { nodes: data.nodes, edges: [...data.edges, selected] };
+  render(<BodyAtlas {...props} data={related} focus="keeper" onFollow={onFollow} />);
+  fireEvent.click(by("查看关系依据 逐灯者 修补 雾弦"));
+  fireEvent.click(by("聚焦 雾弦"));
+  expect(onFollow).toHaveBeenLastCalledWith("string", selected);
+  fireEvent.change(screen.getByRole("combobox", { name: "关系类型" }), { target: { value: "保管" } });
+  fireEvent.click(by(/器物 雾弦/));
+  expect(onFollow).toHaveBeenLastCalledWith("string", data.edges[0]);
+  fireEvent.click(by("本图实体 · 3"));
+  fireEvent.click(by("选择实体 霜织台"));
+  expect(onFollow).toHaveBeenLastCalledWith("hall", undefined);
+  expect(props.onFocus).not.toHaveBeenCalled();
+});
+
 it("focuses an entity outside the canvas from the searchable catalogue, even without edges", () => {
   const props = params();
   const nodes = Array.from({ length: 90 }, (_, i) => ({ ...data.nodes[1], id: "n" + i, label: "雾弦" + i }));

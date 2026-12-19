@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, CirclePause, CirclePlay, Link2, RefreshCw, Search } from "lucide-react";
 import { workspaceApi } from "../../api";
-import { BodyAtlas, BodyKindSelect, type BodyProjection } from "./BodyAtlas";
+import { BodyAtlas, BodyKindSelect, type BodyEdge, type BodyEvidence, type BodyProjection } from "./BodyAtlas";
+import { BodyTrail, MAX_STEPS, type Visit } from "./BodyTrail";
 import { bodyLink, type BodyEntry } from "./bodyLink";
 import { Empty, Status } from "./Shared";
 import { useWorkspace } from "./Workspace";
@@ -10,8 +11,7 @@ import "./bodyPanel.css";
 
 type Progress = { total: number; ready: number; redacted: number };
 type Projection = BodyProjection & Progress & { tags: string[]; limited: boolean };
-type Snapshot = { selection: string; focus: string; value: Projection };
-type Visit = { id: string; label: string; neighbors: string };
+type Snapshot = { selection: string; run: string; focus: string; value: Projection };
 type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry };
 
 function indexPath(scope: string, tag: string) {
@@ -67,16 +67,18 @@ export function BodyPanel({ space, view, entry }: Props) {
   const query = input.trim();
   const scope = JSON.stringify([space, tag, revision]);
   const selection = JSON.stringify([scope, query, kind]);
-  const [trail, setTrail] = useState<{ scope: string; entries: Visit[] }>();
-  // A route is only a history of clicks. Drop it when the visible documents
-  // change, so that a previous account, revision or tag cannot leave names on screen.
-  const entries = trail?.scope === scope ? trail.entries : [];
+  // Neighbour filters can change from step to step. Never carry observations
+  // across a different query, source scope, revision or index refresh.
+  const run = JSON.stringify([scope, query, refresh, retry]);
+  const [trail, setTrail] = useState<{ run: string; entries: Visit[] }>();
+  const entries = trail?.run === run ? trail.entries : [];
   const progress = count?.scope === scope ? count : undefined;
   const building = !!progress && progress.ready < progress.total;
   // Retain a visible selection during a refresh, never during a change of corpus.
   const current = snapshot?.selection === selection ? snapshot : undefined;
   const data = current?.value;
-  const loading = current?.focus !== focus;
+  const loading = current?.focus !== focus || current?.run !== run;
+  const target = data?.nodes.find(n => n.id === focus);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,7 +91,17 @@ export function BodyPanel({ space, view, entry }: Props) {
         const value = await workspaceApi<Projection>("body-map?" + params, "GET", undefined, controller.signal);
         if (controller.signal.aborted) return;
         setTags(value.tags);
-        setSnapshot({ selection, focus, value });
+        setSnapshot({ selection, run, focus, value });
+        // A second window can update an item before the workspace revision arrives.
+        setTrail(old => {
+          if (old?.run !== run) return undefined;
+          const versions = new Map([...value.nodes, ...value.edges].flatMap(row =>
+            row.evidence.map(e => [e.item_id, e.version] as const)));
+          return old.entries.some(step => {
+            const evidence = step.via?.evidence[0];
+            return evidence && versions.has(evidence.item_id) && versions.get(evidence.item_id) !== evidence.version;
+          }) ? undefined : old;
+        });
         const { total, ready, redacted } = value;
         // A projection can finish after the next indexing transaction.
         setCount(old => old?.scope === scope && old.ready > ready && old.total === total
@@ -103,7 +115,7 @@ export function BodyPanel({ space, view, entry }: Props) {
       controller.abort();
       window.clearTimeout(id);
     };
-  }, [space, tag, scope, query, kind, selection, focus, refresh, retry]);
+  }, [space, tag, scope, query, kind, selection, focus, run]);
 
   useEffect(() => {
     if (!building || paused) return;
@@ -142,22 +154,25 @@ export function BodyPanel({ space, view, entry }: Props) {
   function visit(index: number) {
     setFocus(entries[index].id);
     setNeighborKind(entries[index].neighbors);
-    setTrail({ scope, entries: entries.slice(0, index) });
+    setTrail({ run, entries: entries.slice(0, index) });
   }
 
-  function choose(value: string) {
-    const previous = data?.nodes.find(n => n.id === focus);
+  function choose(value: string, via?: BodyEdge) {
     const seen = entries.findIndex(step => step.id === value);
     if (value && seen !== -1) {
       visit(seen);
       return;
     }
-    if (value && previous) {
-      const item = { id: previous.id, label: previous.label, neighbors: neighborKind };
-      setTrail({ scope, entries: [...entries.slice(-5), item] });
+    if (value && target && !loading && !readError && !writeError) {
+      const item = { id: target.id, label: target.label, kind: target.kind, neighbors: neighborKind, via };
+      setTrail({ run, entries: [...entries, item].slice(-MAX_STEPS) });
     } else setTrail(undefined);
     setNeighborKind("");
     setFocus(value);
+  }
+
+  function openEvidence({ item_id, version, start, end }: BodyEvidence) {
+    open({ type: "detail", id: item_id, version, start, end });
   }
 
   function search(value: string) {
@@ -228,16 +243,8 @@ export function BodyPanel({ space, view, entry }: Props) {
             <span title="疑似敏感的标题或段落已跳过，包括网址和凭据等。">有 {progress.redacted.toLocaleString()} 份跳过了疑似敏感内容</span>}
         </div>
       )}
-      {!!entries.length && !!focus && !loading && (
-        <nav className="atlas-recent" aria-label="在本次浏览中返回之前查看的对象">
-          <span>最近查看</span>
-          {entries.map((item, i) => (
-            <button type="button" className="filter-chip" key={item.id}
-              aria-label={"回到 " + item.label} title={item.label} onClick={() => visit(i)}>
-              {item.label}
-            </button>
-          ))}
-        </nav>
+      {!!entries.length && !!focus && !loading && !error && (
+        <BodyTrail entries={entries} target={target} visit={visit} onOpen={openEvidence} />
       )}
       {error && (
         <div className="body-failure">
@@ -258,7 +265,7 @@ export function BodyPanel({ space, view, entry }: Props) {
         <p className="muted map-help">首次打开会分批分析正文。离开后保留进度，重新打开即可继续。</p>
       ) : (
         <>
-          <BodyAtlas data={projection} view={view} focus={focus} onFocus={choose} browse={browse}
+          <BodyAtlas data={projection} view={view} focus={focus} onFocus={choose} onFollow={choose} browse={browse}
             onAsk={(sources, labels) => {
               const ids = [...new Set(sources.map(e => e.item_id))];
               const subject = labels.map(s => "「" + s + "」").join("和");
@@ -270,7 +277,7 @@ export function BodyPanel({ space, view, entry }: Props) {
                 persona_id: null, include_global: false, agent_mode: false, tools_enabled: false, effort: null,
               }, question);
             }}
-            onOpen={({ item_id, version, start, end }) => open({ type: "detail", id: item_id, version, start, end })} />
+            onOpen={openEvidence} />
           <p className="muted map-help">
             {data.limited && "这里显示部分结果，可搜索全部已分析的实体。"}
             {view === "cloud"

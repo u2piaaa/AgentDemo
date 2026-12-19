@@ -1,6 +1,6 @@
 # AgentDemo
 
-**个人记忆工作区 · 2.2.1**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
+**个人记忆工作区 · 2.2.2**　[使用指南](docs/desktop/guide.md) · [远程访问](docs/desktop/remote-access.md) · [从源码启动](docs/development/getting-started.md#local-setup) · [文档总览](docs/README.md) · [参与贡献](CONTRIBUTING.md)
 
 把文件、对话和长期记忆放在一起。可以在 Windows 客户端或本机浏览器里提问，按引用核对原文，从知识图谱回到最初的记录。没有模型密钥也可以导入文字、做本地摘录、查看资料之间的关系。
 

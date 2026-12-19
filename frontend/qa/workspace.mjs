@@ -121,7 +121,7 @@ async function bodyMap() {
       await b("写笔记").click();
       await dialog.getByLabel("标题", { exact: true }).fill(edition + "·航海志");
       await dialog.getByLabel("正文", { exact: true }).fill(
-        "🌊 记事\n银隼家族的封地是" + town + "。" + town + "位于雾枝郡。\n白鹭家族与砂鲸家族联姻。",
+        "🌊 记事\n银隼家族的封地是" + town + "。\n" + town + "位于雾枝郡。\n白鹭家族与砂鲸家族联姻。另见绿枝家族。",
       );
       await dialog.getByLabel("标签", { exact: true }).fill(edition);
       await b("保存", dialog).click();
@@ -205,15 +205,59 @@ async function bodyMap() {
     await b("回到 银隼家族").waitFor();
     await q('[data-entity="region:雾枝郡"]').click();
     await b("回到 雨鸣堡").waitFor();
+    const along = b("沿途依据");
+    const proof = page.getByRole("region", { name: "沿途依据", exact: true });
+    assert.equal(await along.getAttribute("aria-expanded"), "false");
+    await along.focus();
+    await page.keyboard.press("Enter");
+    await proof.waitFor();
+    assert.equal(await along.getAttribute("aria-expanded"), "true");
+    assert.equal(await proof.getByRole("article").count(), 2);
+    const markers = [
+      ["银隼家族", "封地", "雨鸣堡"],
+      ["雨鸣堡", "位于", "雾枝郡"],
+    ];
+    for (const [i, words] of markers.entries()) {
+      const step = proof.getByRole("article", { name: "第 " + (i + 1) + " 步", exact: true });
+      for (const word of words) assert((await step.innerText()).includes(word));
+      assert.doesNotMatch(await step.innerText(), /松竹堡|改编/);
+      const quote = await step.locator("blockquote").first().textContent();
+      assert(quote.includes(words[0]) && quote.includes(words[2]));
+      assert(!quote.includes(i === 0 ? "雾枝郡" : "银隼家族"));
+      const link = b("查看第 " + (i + 1) + " 步原文 初版·航海志 第1版", step);
+      await link.focus();
+      await page.keyboard.press("Enter");
+      await q(".document-reader mark").first().waitFor();
+      assert.equal((await q(".document-reader mark").allTextContents()).join(""), quote);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      await proof.waitFor();
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label")?.startsWith("查看第 "));
+      assert(await link.evaluate(el => document.activeElement === el));
+    }
+    await scan("Two evidence steps with different subjects");
+    await capture(page, "body-trail");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await proof.scrollIntoViewIfNeeded();
+    await scan("Two narrow evidence steps");
+    assert(await proof.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await capture(page, "body-trail-mobile");
+    await page.setViewportSize({ width: 1366, height: 858 });
     await b("回到 银隼家族").click();
     await first.waitFor();
+    assert.equal(await along.count(), 0);
     assert.equal(await label("实体类别").inputValue(), "place");
     assert.equal(await q(".atlas-recent").count(), 0);
     await q('[data-entity="place:雨鸣堡"]').click();
     await b("回到 银隼家族").waitFor();
+    await along.click();
+    await proof.waitFor();
     await label("按来源标签筛选").selectOption({ label: "改编" });
     await q(".body-count").filter({ hasText: "1 / 1" }).waitFor();
     assert.equal(await q(".atlas-recent").count(), 0);
+    assert.equal(await along.count(), 0);
+    assert.equal(await proof.count(), 0);
+    assert.doesNotMatch(await q(".body-panel").innerText(), /初版·航海志/);
     await page.reload();
     await first.waitFor();
     await page.evaluate(() => {
@@ -237,7 +281,33 @@ async function bodyMap() {
     await page.goBack();
     await first.waitFor();
     assert.equal(await label("按来源标签筛选").inputValue(), "初版");
+    // Reading an edge in reverse must not reverse its meaning. The traversal
+    // is ephemeral and cannot turn a textual proximity hint into an assertion.
+    await page.goto(path + new URLSearchParams({
+      view: "graph", tag: "初版", kind: "house", focus: "place:雨鸣堡",
+    }));
+    await q('[data-entity="place:雨鸣堡"][aria-pressed="true"]').waitFor();
+    await house.click();
+    await along.click();
+    await proof.waitFor();
+    assert.match(await proof.innerText(), /反向查看/);
+    const reversed = await proof.getByRole("article").innerText();
+    assert(reversed.indexOf("银隼家族") < reversed.indexOf("雨鸣堡"));
+    await page.goto(path + new URLSearchParams({
+      view: "graph", tag: "初版", kind: "house", focus: "house:白鹭家族",
+    }));
+    await q('[data-entity="house:白鹭家族"][aria-pressed="true"]').waitFor();
+    assert.equal(await along.count(), 0);
+    await q('[data-entity="house:绿枝家族"]').click();
+    await along.click();
+    await proof.waitFor();
+    assert.match(await proof.innerText(), /虚线仅表示同段提及/);
+    assert.doesNotMatch(await proof.innerText(), /反向查看|雨鸣堡/);
+    await page.reload();
+    await q('[data-entity="house:白鹭家族"][aria-pressed="true"]').waitFor();
+    assert.equal(await along.count(), 0);
     assert.equal(calls().length, start, "Indexing and exploration must never call an LLM");
+    console.log("PASS two-hop evidence, original passages, keyboard return, narrow view and clearing after tag change");
     console.log("PASS same-space location, typed neighbour, source tag, manual link and browser back");
     console.log("PASS document body cloud, typed relations, edition filters, original Unicode citation, mobile");
   } catch (error) {

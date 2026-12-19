@@ -457,3 +457,199 @@ def test_english_location_context_does_not_override_explicit_artifacts():
     assert rows["Cedar Throne"]["kind"] == rows["Oak Staff"]["kind"] == "object"
     assert rows["Gods Ring"]["kind"] == "place"
     assert "Brass Sword" not in rows
+
+
+def test_word_boundaries_span_an_entire_verb_next_to_a_rare_name():
+    text = (
+        "指挥官朔苓·青萤作为使者收到密信。朔苓·青萤收留了一位吟游者。"
+        "朔苓·青萤允许自由通行，朔苓·青萤终于当选。"
+        "陪同朔苓·青萤去见夏采·露荷，夏采·露荷提到了北方。"
+    )
+    rows = terms(text)
+    for label in ("朔苓·青萤", "夏采·露荷"):
+        assert rows[label]["kind"] == "person"
+        assert rows[label]["count"] == text.count(label)
+        assert not any(label in word for word in rows if word != label)
+
+
+@pytest.mark.parametrize("ending", ["作", "收", "提", "终", "成", "因", "眼"])
+def test_a_name_ending_like_part_of_a_verb_is_not_shortened(ending):
+    name = "莹鹿·竹" + ending
+    rows = terms(name + "来自莹鹿家族。")
+    assert rows[name]["kind"] == "person"
+    assert "莹鹿·竹" not in rows
+
+
+def test_named_sword_and_events_keep_separate_evidence():
+    text = (
+        "她用宝剑墨鸢亲自斩断绳索。友军发动叛乱，后人称作一次柳舟营叛乱。"
+        "工会镇压了这次叛乱。第三次柳舟营叛乱之后，各地开始反思。"
+        "时值第十二次云鸥战争，河畔已皈依清泉信仰。"
+    )
+    rows = terms(text)
+    assert rows["墨鸢"]["kind"] == "object"
+    assert rows["清泉信仰"]["kind"] == "culture"
+    for event in ("柳舟营叛乱", "第三次柳舟营叛乱", "第十二次云鸥战争"):
+        assert rows[event]["kind"] == "event"
+    assert {"墨鸢亲自", "发动叛乱", "一次柳舟营叛乱", "这次叛乱", "已皈依清泉信仰"}.isdisjoint(rows)
+
+
+def test_travel_cues_do_not_form_larger_places():
+    text = (
+        "绮罗·清雀护送回星榆城。车队送往星榆城，众人随后去星榆城。"
+        "桅灯湾的船驶往檀枝岛。战后云陶家族入主星榆城。"
+        "日落时船队逃离檀枝岛。"
+    )
+    rows = terms(text)
+    for label in ("星榆城", "桅灯湾", "檀枝岛"):
+        assert rows[label]["kind"] == "place"
+        assert not any(label in word for word in rows if word != label)
+    assert rows["星榆城"]["count"] == 4
+    assert rows["绮罗·清雀"]["kind"] == "person"
+    assert rows["云陶家族"]["kind"] == "house"
+
+
+def test_english_discourse_roles_and_possessives_stay_outside_names():
+    text = (
+        "Although Steward Veila Dusk arrived, the gate was closed. "
+        "If Veila Dusk's Meadow Guard retreats, so will House Sunsilk's Amber Guards. "
+        "Outside Thornhaven, Lords Tarin Mew and Alyth Fen fought. "
+        "A ship entered Mariner's Landing and sailed north of Thornhaven."
+    )
+    rows = terms(text)
+    for label in ("Veila Dusk", "Tarin Mew", "Alyth Fen"):
+        assert rows[label]["kind"] == "person"
+        assert not any(label in word for word in rows if word != label)
+    assert rows["Veila Dusk"]["count"] == 2
+    assert rows["House Sunsilk"]["kind"] == "house"
+    assert rows["Amber Guards"]["kind"] == rows["Meadow Guard"]["kind"] == "group"
+    assert rows["Mariner's Landing"]["kind"] == rows["Thornhaven"]["kind"] == "place"
+    assert "north" not in rows
+
+
+def test_history_ordinals_materials_and_regional_context():
+    rows = terms(
+        "The Second Battle of Copper Ford followed the First Siege of Swanrock. "
+        "The Battles of Dawn were a prelude to the War of Lanterns. "
+        "Onyxford was the capital of the north. They reserved Avrel steel and Isely Bronze."
+    )
+    for label in (
+        "Second Battle of Copper Ford",
+        "First Siege of Swanrock",
+        "Battles of Dawn",
+        "War of Lanterns",
+    ):
+        assert rows[label]["kind"] == classify_label(label) == "event"
+    assert rows["north"]["kind"] == "region"
+    assert rows["Avrel steel"]["kind"] == rows["Isely Bronze"]["kind"] == "object"
+
+
+def test_motion_particles_require_a_destination_and_a_subject():
+    text = (
+        "同葵·明涧去绛灯塔。因黎·云影回绛灯塔。"
+        "回声琉璃岛位于南方。入云赤砂峰，名霞玉泉城和北上城是旧地名。"
+    )
+    rows = terms(text)
+    for label in ("同葵·明涧", "因黎·云影"):
+        assert rows[label]["kind"] == "person"
+    for label in ("绛灯塔", "回声琉璃岛", "入云赤砂峰", "名霞玉泉城", "北上城"):
+        assert rows[label]["kind"] == "place"
+    assert rows["绛灯塔"]["count"] == 2
+    assert all("·" not in label or row["kind"] == "person" for label, row in rows.items())
+
+
+def test_short_object_requires_both_an_instrument_and_cutting_context():
+    text = "她用苔铃亲自斩断缆绳。"
+    rows = terms(text)
+    assert rows["苔铃"]["kind"] == "object"
+    assert "苔铃亲自" not in rows
+    assert not terms("她用苔铃亲自拜访。")
+
+
+def test_named_events_and_titles_are_preserved_when_the_body_defines_them():
+    name = "围攻斑羽港"
+    rows = terms(name + "（Siege of Dapple Harbour）是一次海上战斗。", name)
+    assert rows[name]["kind"] == "event"
+    assert name not in terms("军队围攻别的港口。", name)
+    assert name not in terms("军队围攻斑羽港，封锁航线。", name)
+    assert terms("灰银觊觎者出现在湖畔。", "灰银觊觎者")["灰银觊觎者"]["start"] == 0
+
+
+def test_english_titles_and_nested_possessives_survive_when_used_as_names():
+    for label in (
+        "Sapphire Steward",
+        "Lords of Mists",
+        "Lords Ascendant",
+        "Starlit Lords",
+        "Old Weaver's Son",
+    ):
+        assert label in terms(label + " is used as a title.", label)
+    rows = terms(
+        "The Siege of Swallow's End began. Meeting Ara Flint, the envoy left. "
+        "At the Meeting Hall, Arva's friends discussed the First Battle of Dyer’s Rest."
+    )
+    assert rows["Siege of Swallow's End"]["kind"] == "event"
+    assert rows["First Battle of Dyer’s Rest"]["kind"] == "event"
+    assert rows["Meeting Hall"]["kind"] == "place"
+    assert rows["Ara Flint"]["kind"] == "person"
+    assert "Meeting Ara Flint" not in rows
+
+
+def test_directions_are_contextual_even_next_to_rare_place_names():
+    rows = terms(
+        "回青釉城的途中，她写信给友人。再去青釉城参加庆典。"
+        "他们在去青釉城参加会盟时获救。她到了回声琉璃岛，后来前往名霞玉泉城。"
+        "一位工匠因桐木之战而错过这项传统。"
+        "她登上去清虹湾的船。有人送她们回茶音港。伙伴们等不及去月霞镇。"
+    )
+    assert rows["青釉城"]["count"] == 3
+    assert rows["回声琉璃岛"]["kind"] == rows["名霞玉泉城"]["kind"] == "place"
+    assert rows["桐木之战"]["kind"] == "event"
+    for label in ("清虹湾", "茶音港", "月霞镇"):
+        assert rows[label]["kind"] == "place"
+        assert not any(label in other for other in rows if other != label)
+    assert {"回青釉城", "去青釉城", "声琉璃岛", "因桐木之战", "项传统"}.isdisjoint(rows)
+
+
+def test_months_and_surnames_are_not_automatically_materials_or_places():
+    rows = terms(
+        "Lady June Velrin led House Bronze in June. "
+        "Before the Battle of Brass, Lord Veldrin left for June Haven in March."
+    )
+    assert rows["June Velrin"]["kind"] == "person"
+    assert rows["June Haven"]["kind"] == "place"
+    assert rows["House Bronze"]["kind"] == "house"
+    assert rows["Battle of Brass"]["kind"] == "event"
+    assert {"June", "March"}.isdisjoint(rows)
+
+
+@pytest.mark.parametrize("lead", ["另见", "另有", "参见", "详见", "另请参阅", "另見", "參見"])
+def test_inline_cross_references_keep_the_exact_family(lead):
+    body = f"暮鸽家族与银铃家族联姻。{lead}梧桐家族。"
+    rows = terms(body, "初卷·航行小记")
+    assert rows["梧桐家族"]["kind"] == "house"
+    assert rows["梧桐家族"]["start"] == body.index("梧桐家族")
+    assert rows["梧桐家族"]["count"] == 1
+    assert lead + "梧桐家族" not in rows
+    assert "梧桐家族" not in terms("另见：梧桐家族\n参见：梧桐家族")
+
+
+def test_offices_do_not_replace_named_places_or_invent_hometowns():
+    text = (
+        "Lords of Flaxenfort and the Amberlands arrived. "
+        "The Lords of Thistle Bay met the Order of Bellhaven. "
+        "Lords Iven Sorel and Lita Arbor signed, as did the Lords of Haze."
+    )
+    rows = terms(text)
+    for label, kind in (
+        ("Flaxenfort", "place"),
+        ("Amberlands", "region"),
+        ("Thistle Bay", "place"),
+    ):
+        assert rows[label]["kind"] == kind
+        assert rows[label]["count"] == 1
+        assert rows[label]["start"] == text.index(label)
+    assert rows["Lords of Thistle Bay"]["kind"] == "group"
+    assert rows["Order of Bellhaven"]["kind"] == rows["Lords of Haze"]["kind"] == "group"
+    assert rows["Iven Sorel"]["kind"] == rows["Lita Arbor"]["kind"] == "person"
+    assert {"Lords", "Haze", "Bellhaven"}.isdisjoint(rows)

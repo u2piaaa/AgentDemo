@@ -17,7 +17,7 @@ _STRUCTURAL = re.compile(
     r"[^\n。]{0,12}(?:资料|对照段?|推测|摘要|导读|提示)。(?:请|仅供|不能|勿|不代表)|"
     r"(?:资料|页面|文档|原文|条目)?(?:来源|链接|网址|编号|标题|路径|标签|分类|站点|署名)[ \t]*[:：·=]|"
     r"(?:条目|网站|文档|文件名|文件|版本|修订|作者|译者|版权|授权|许可|页面|声明|更新时间|元数据|"
-    r"另见|参见|相关条目|索引|文献|参考资料|脚注|标签组|文档名|来源站点|"
+    r"(?:另|参|參|详|詳)[见見]|[参參][阅閱]|相关条目|索引|文献|参考资料|脚注|标签组|文档名|来源站点|"
     r"labels?|stage|layer|group|see also|references|external links|"
     r"source|site|title|filename|file|path|tags?|category|categories|url|id|revision|"
     r"author|license|copyright|updated|language|metadata|season|first|last)"
@@ -65,13 +65,14 @@ _VARIANTS = (
     " 聯联 隸隶 屬属 擊击 敗败 進进 駐驻 統统 舉举 傳传 獲获 創创 據据"
     " 寶宝 鋼钢 種种 鐵铁 親亲 錄录 見见 結结 記记 聖圣 參参 術术 峽峡"
     " 紀纪 時时 組组 織织 議议 圍围 襲袭 當当 贈赠 揮挥 斬斩 斷断 鑄铸 盜盗"
+    " 發发 動动 許许 選选 終终 壓压 訪访 遷迁 飛飞 駛驶 詳详 閱阅 請请"
 ).split()
 _FOLD = str.maketrans(dict(_VARIANTS))
 _HAS_VARIANT = re.compile("[" + "".join(pair[0] for pair in _VARIANTS) + "]")
 
 _EN_WORDS = {
     "house": "house family dynasty clan lineage",
-    "event": "battle siege war uprising revolt assault rebellion conquest expedition invasion massacre treaty wedding coronation",
+    "event": "battle battles siege sieges war wars uprising revolt assault rebellion conquest expedition invasion massacre treaty wedding coronation",
     "region": "north south east west realm region marches lands highlands lowlands empire kingdom "
     "province county territory coast islands isles plains peninsula duchy frontier dominion "
     "kingdoms provinces cities territories realms freehold",
@@ -81,10 +82,12 @@ _EN_WORDS = {
     "landing rock spring springs ridge crossing point cape inlet quay road cliffs grove channel",
     "culture": "festival feast rite rites custom tradition celebration ceremony faith language worship god gods",
     "object": "sword greatsword longsword broadsword blade crown ring staff axe spear shield helm horn relic dagger jewel bow scepter shard throne",
-    "group": "order company brotherhood council guard guild knights league fleet regiment legion "
-    "alliance army watch tribe band battalion companions militia militant militants defenders",
+    "group": "order company brotherhood council guard guards guild knights league fleet regiment legion "
+    "alliance army watch tribe band battalion companions militia militant militants defenders lords",
 }
 _EN_KINDS = {word: kind for kind, words in _EN_WORDS.items() for word in words.split()}
+_EN_MATERIALS = {"steel", "bronze", "brass"}
+_EN_ORDINALS = set("first second third fourth fifth sixth seventh eighth ninth tenth".split())
 _EN_CAPITALS = re.compile(r"[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+")
 _CONNECT = {"of", "the", "de", "del", "la", "van", "von", "di", "du", "da"}
 _COMPOUND_PLACE = tuple(
@@ -114,7 +117,12 @@ def classify_label(label: str) -> str:
     words = label.split()
     first, last = words[0].casefold(), words[-1].casefold()
     if first == "the" and len(words) > 1:
-        first = words[1].casefold()
+        words = words[1:]
+        first = words[0].casefold()
+    if first in _EN_ORDINALS and len(words) > 1 and _EN_KINDS.get(words[1].casefold()) == "event":
+        return "event"
+    if len(words) > 1 and last in _EN_MATERIALS and first not in _EN_KINDS:
+        return "object"
     # A geographical head takes precedence in "Dagger Lake", but not in
     # "Siege of Dagger Lake". An explicit family prefix also stays intact.
     if (
@@ -150,7 +158,7 @@ def classify_label(label: str) -> str:
 # Use lexical boundaries rather than every substring: a single occurrence of a
 # name should not put each of its overlapping bigrams in the cloud.
 _ZH_ROLES = set(
-    "领主 公爵 侯爵 伯爵 子爵 骑士 亲王 将军 夫人 女王 国王 大王 王子 公主 大臣 爵士 总司令 统帅 总督".split()
+    "领主 公爵 侯爵 伯爵 子爵 骑士 亲王 将军 夫人 女王 国王 大王 王子 公主 大臣 爵士 总司令 统帅 总督 指挥官 总指挥官".split()
 )
 _ZH_STOP = (
     set(
@@ -172,39 +180,69 @@ _ZH_STOP = (
 )
 _ZH_GENERIC = re.compile(
     r"(?:.{0,8}(?:细节|情节|环节|关节|使节|章节|音节|季节|时节|礼节|之手|主教)|"
-    r".{1,5}贵族家族|.{0,8}(?:变节|种习俗)|"
+    r".{1,5}贵族家族|.{0,8}(?:变节|种习俗)|[项种次](?:传统|习俗|仪式|节日|信仰)|"
     r"(?:主要|重要|当地|古老|强大|其他|庞大|显赫|著名|一个|另一|小|大|贵族|骑士)+"
     r"(?:家族|贵族|氏族|城堡|封地|庄园|领地|部落|城镇|骑士团))"
 )
+# Match a complete word before its final preposition (e.g. 作+为, 收+到).
+# Only expressions beginning with a literal Han character belong here. The
+# initial-character check skips hundreds of comparisons at most text positions.
+_ZH_WORDS = r"""
+作为 称作 收(?:到|留|养) 提到 提及 成了 因为 因此 终于 当选 已经 允许 建议
+另见 另有 详见
+因(?=[\u3400-\u9fff]{1,10}(?:之战|战争|叛乱|起义|战役)而)
+亲自 亲手 陪同 去见 重聚 等人 等不及 眼中 报告 指出 表示 宣布 邀请 吸引 阻止
+要求 确定 决定 出现 取得 宣称 觊觎(?!者) 尽管 不过 探访 访问 梦见 处罚 参观 攻击 夺下 攻下 攻克
+押送 护送 入主 入侵 并入 逃离 混入
+潜进 进驻 带去 居留 留居 停留 指名 继位 下令 争取
+发动 发起 镇压 平定 平息 挑起 突然 卷入 促成 导致 重现 时值 改信 皈依 崇尚
+带来 背弃 弃绝 放弃 捍卫 坚持 重返 推测 描绘 记述 讲述 说起
+总指挥官 指挥官
+出生 出身 位于 坐落 隶属 效忠于 来自 出自 属于 加入 率领 带领 跟随 率军
+居住 世居 居于 定居 掌管 保管 保留 占据 统辖 发源 建于 建造 历经 身处 进军
+抵达 到达 来到 回到 返回 前往 赶往 逃往 驶向 穿过 经过 渡过 穿越 进入 离开 驻守 驻扎
+守卫(?!队) 守护 控制 统治 统领 夺取 占领 攻占 袭击 保卫(?!战) 攻打 击败 攻陷
+对抗 背叛 效忠 服务 支持 反对 建立 创建 结盟 联姻 结婚 娶了 嫁给 遇见 会见 会面
+偷袭 围攻 进攻 包围 围困 奇袭 突袭 夜袭 退守 救援 拿下 夺回 收复 通过
+对付 交付 托付 归顺 归还给? 协助 冒犯 授予 赠予 赐予 交给 嫁入 封君 主家
+代表 包括 如同 例如 比如 历史上 一旦 老朋友 朋友 好友 同伴 私生子 陪伴
+写给 派出 寻找 负责 同期 回忆 注意 一起 已有 重建 取出 拿出 递上 送给 赠给 给了
+砍下 挥起 手举 抄起 斩首 斩断 战胜 抵御 刺杀 行刑 处决 熔化 重铸 打造
+保护 登上 坐上 推上 围绕 争夺(?!战) 召开 取代 投靠 侍奉 效力于? 指责 反抗 说服
+拜访 会合 见到 带回 签订 守住 命令 杀死 击杀 打败 死于 去世 曾用
+担任 成为 继承 获得 发现 拥有 使用 名为 名叫 称为 叫做 又名 庆祝 举行 参加 爆发
+献上 带着 携带 手持 佩戴 铸造 拔出 射落 拿起 守着 留下 传说 记载 用于 认为 以及
+之前 之后 期间 当时 这里 他们 我们 他的 她的 后来 随后 常年 主要 古老 祖传
+还要 还高 还大 更高 更大 更为 起来比 比起 许多 无数 据说 另外 尊称 参与
+拒绝 指挥 任命 同意 提出 告诉 组成 信奉 按照 死后 可能 在场
+父亲 母亲 哥哥 弟弟 姐姐 妹妹 儿子 女儿 妻子 丈夫 长子 次子 长女 次女
+领主 公爵 侯爵 伯爵 子爵 骑士(?!团) 亲王 将军 夫人 女王 国王 王子 公主 大臣 爵士
+总司令 统帅 总督 大人 之王 之手
+""".split()
+_ZH_INITIALS = "".join(sorted({word[0] for word in _ZH_WORDS}))
 _ZH_BREAK = re.compile(
     r"[^·•・\u3400-\u9fff\uf900-\ufaff]+|"
-    r"出生|出身|位于|坐落|隶属|效忠于|来自|出自|属于|加入|率领|带领|跟随|率军|"
-    r"居住|世居|居于|定居|掌管|保管|保留|占据|统辖|发源|建于|建造|历经|身处|进军|"
-    r"抵达|到达|来到|回到|返回|前往|赶往|逃往|驶向|穿过|经过|渡过|穿越|进入|离开|驻守|驻扎|"
-    r"守卫(?!队)|守护|控制|统治|统领|夺取|占领|攻占|袭击|保卫(?!战)|攻打|击败|攻陷|"
-    r"对抗|背叛|效忠|服务|支持|反对|建立|创建|结盟|联姻|结婚|娶了|嫁给|遇见|会见|会面|"
-    r"偷袭|围攻|进攻|包围|围困|奇袭|突袭|夜袭|退守|救援|拿下|夺回|收复|通过|"
-    r"对付|交付|托付|归顺|归还给?|协助|冒犯|授予|赠予|赐予|交给|嫁入|封君|主家|"
-    r"代表|包括|如同|例如|比如|历史上|一旦|老朋友|朋友|好友|同伴|私生子|陪伴|"
-    r"写给|派出|寻找|负责|同期|回忆|注意|一起|已有|重建|取出|拿出|递上|送给|赠给|给了|"
-    r"砍下|挥起|手举|抄起|斩首|斩断|战胜|抵御|刺杀|行刑|处决|熔化|重铸|打造|"
-    r"保护|登上|坐上|推上|围绕|争夺(?!战)|召开|取代|投靠|侍奉|效力于?|指责|反抗|说服|"
-    r"拜访|会合|见到|带回|签订|守住|命令|杀死|击杀|打败|死于|去世|曾用|"
-    r"担任|成为|继承|获得|发现|拥有|使用|名为|名叫|称为|叫做|又名|庆祝|举行|参加|爆发|"
-    r"献上|带着|携带|手持|佩戴|铸造|拔出|射落|拿起|守着|留下|传说|记载|用于|认为|以及|"
-    r"之前|之后|期间|当时|这里|他们|我们|他的|她的|后来|随后|常年|主要|古老|祖传|"
-    r"还要|还高|还大|更高|更大|更为|起来比|比起|许多|无数|据说|另外|尊称|参与|"
-    r"拒绝|指挥|任命|同意|提出|告诉|组成|信奉|按照|死后|可能|在场|"
-    r"父亲|母亲|哥哥|弟弟|姐姐|妹妹|儿子|女儿|妻子|丈夫|长子|次子|长女|次女|"
+    r"(?:另请)?参[见阅]|"
+    r"(?:护|押|遣)?送[回往到至]|"
+    r"[迁飞派驶]往|"
+    r"(?<![第零〇一两二三四五六七八九十百千])[一两二三四五六七八九十]次|"
     r"[一两二三四五六七八九十][座把柄种支位名场个处条间幅件枚艘幢面]|"
-    r"领主|公爵|侯爵|伯爵|子爵|骑士(?!团)|亲王|将军|夫人|女王|国王|王子|公主|大臣|爵士|"
-    r"总司令|统帅|总督|大人|之王|之手|"
+    r"(?=[" + _ZH_INITIALS + r"])(?:" + "|".join(_ZH_WORDS) + r")|"
     r"[的了和与及或由从向在于至到为是有将把被对让也并而曾又再其该这那他她它们用]"
 )
 _ZH_PERSON_CUES = _ZH_ROLES | {"嫁给", "娶了", "会见", "拜访", "遇见"}
 _ZH_PLACE_CUES = {"抵达", "到达", "前往", "赶往", "逃往", "驶向", "驻守", "定居", "攻占"}
 _ZH_PREFIX = re.compile(
-    r"^(?:(?:当|但|以|着|时期|新任|时任|此时|有些|一些|一群|一只|几个|诸多|所有))+"
+    r"^(?:当|但|着|时期|新任|时任|现任|此时|有些|一些|一群|一只|一滴|一小部分|"
+    r"一部分|整个|几个|诸多|所有|战后|北上|南下|以)+"
+)
+_ZH_DESTINATION = re.compile(r"^(?:回去|去|回|入|位|名|[一二三四五六七八九十百千]+名)")
+_ZH_TRAVEL = set(
+    "他 她 他们 我们 们 又 也 曾 再 被 亲自 允许 随后 后来 决定 要求 建议 命令 等不及 这 那 该".split()
+)
+_ZH_JOURNEY = re.compile(r"(.+?[·•・].+?)[去回赴](.+)")
+_ZH_EVENT_GLOSS = re.compile(
+    r"[（(](?:siege|battle|invasion|assault|capture) of [^）)\n\0]{1,72}[）)]", re.I
 )
 _ZH_GROUP_CUES = {"加入", "率领", "指挥", "统领", "带领", "隶属", "效忠", "背叛", "效力于", "投靠"}
 _ZH_MEMBERS = re.compile(r"的(?:成员|首领|士兵|领袖|军官|指挥官|战士|一员)")
@@ -221,7 +259,7 @@ _ATTACHED_OBJECT = re.compile(
     r"[\u3400-\u9fff]{0,7}?(?:[佩族钢宝巨神]剑|宝刀|家传[兵武]器)"
     r"((?!已经|非常|经常|原本|几乎|完全|击|刺|架|要|送|来|呈|上|下|之|所|给)[\u3400-\u9fff]{2,4})"
 )
-_OBJECT_ACTIONS = {"砍下", "斩首", "斩断", "抵御", "刺杀", "行刑", "处决"}
+_OBJECT_ACTIONS = ("砍下", "斩首", "斩断", "抵御", "刺杀", "行刑", "处决")
 _OBJECT_CUES = {"用", "使用", "挥起", "手举", "抄起", "拔出", "拿起", "手持"}
 _OBJECT_AFTER = re.compile(
     r"[’”」』》']?(?:(?:是|为|乃)(?:一[把柄件])?|，一[把柄件])(?:\w{0,6}的)?" + _OBJECT_NOUN
@@ -234,7 +272,7 @@ _IDENTITY = re.compile(
 _NAMED_SWORD = re.compile(r"的[\u3400-\u9fff]{0,9}剑(?=[。，；、\n]|$)")
 
 
-def _chinese(source, add):
+def _chinese(source, add, heading):
     text = source.translate(_FOLD) if _HAS_VARIANT.search(source) else source
     cursor, previous = 0, ""
     for cut in _ZH_BREAK.finditer(text + "\n"):
@@ -245,6 +283,17 @@ def _chinese(source, add):
         label = text[start : cut.start()]
         if label in _ZH_STOP or label != label.strip("·•・"):
             continue
+        # Split only with independent evidence for both halves. A single
+        # motion character can be the beginning of the actual place name.
+        if (
+            (journey := _ZH_JOURNEY.fullmatch(label))
+            and _FULL_NAME.fullmatch(journey[1])
+            and classify_label(journey[2]) in {"place", "region"}
+        ):
+            add(start, source[start : start + len(journey[1])], "person")
+            start += journey.start(2)
+            label = journey[2]
+            before = ""
         # Only peel short particles in front of a recognisable name. Treating
         # every 以 or 着 as a word boundary breaks transliterated names.
         if label.startswith("年") and before[-1:].isdigit():
@@ -255,12 +304,26 @@ def _chinese(source, add):
             if len(rest) >= 3 and classify_label(rest) != "topic":
                 start += prefix.end()
                 label = rest
+        elif (
+            len(label) > 3
+            and (prefix := _ZH_DESTINATION.match(label))
+            and (
+                len(prefix[0]) > 1
+                or before in _ZH_TRAVEL
+                or (before == "登上" and text.startswith(("的船", "的车"), cut.start()))
+                or text.startswith(("的路上", "的途中", "参加"), cut.start())
+            )
+        ):
+            rest = label[prefix.end() :]
+            if len(rest) >= 3 and classify_label(rest) in {"region", "place"}:
+                start += prefix.end()
+                label = rest
         # Trim a locative or temporal particle only after a recognized name.
         if (
             len(label) > 2
             and (
                 label[-1] in "内外中上下里前后时"
-                or (label.endswith("说") and _FULL_NAME.fullmatch(label[:-1]))
+                or (label[-1] in "说则等" and _FULL_NAME.fullmatch(label[:-1]))
             )
             and classify_label(label[:-1]) != "topic"
         ):
@@ -270,6 +333,14 @@ def _chinese(source, add):
         kind = classify_label(label)
         if kind == "house" and label[:-2] in _ZH_AREA:
             continue
+        if (
+            before in {"围攻", "攻占", "攻击", "入侵", "攻克"}
+            and text[start - len(before) : cut.start()] == heading
+            and _ZH_EVENT_GLOSS.match(text, cut.start())
+        ):
+            # An action can be the title of a specific historical event, but
+            # only retain it with a matching definition in the body itself.
+            add(start - len(before), source[start - len(before) : cut.start()], "event")
         # In Chinese the object type is often immediately adjacent to its
         # proper name. Keep the name's own span, including in traditional text.
         if (
@@ -295,7 +366,13 @@ def _chinese(source, add):
         elif kind == "topic" and (
             _OBJECT_AFTER.match(text, cut.start())
             or (before in {"名叫", "名为", "叫做"} and _NAMED_SWORD.match(text, cut.start()))
-            or (before in _OBJECT_CUES and cut[0] in _OBJECT_ACTIONS)
+            or (
+                before in _OBJECT_CUES
+                and (
+                    cut[0] in _OBJECT_ACTIONS
+                    or (cut[0] in {"亲自", "亲手"} and text.startswith(_OBJECT_ACTIONS, cut.end()))
+                )
+            )
         ):
             kind = "object"
         elif (
@@ -328,6 +405,10 @@ def _chinese(source, add):
 
 _WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+(?:[-’'][A-Za-zÀ-ÖØ-öø-ÿ0-9_]+)*")
 _EN_CODE = re.compile("[0-9_]")
+_AMBIGUOUS_ROLES = {"steward", "admiral", "chancellor", "marshal", "lords", "ladies"}
+_JURISDICTION = re.compile(r" (?:of|and) (?:the )?(.+?)(?= and |$)")
+_EN_TWO_NAMES = re.compile(r" [A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+ [A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+")
+_EN_POSSESSIVE_NOUN = {"end", "rest", "reach", "sons", "son", "daughters", "daughter", "heirs"}
 _ROLE = set(
     "lord lady ser sir king queen prince princess duke duchess captain general commander "
     "knight earl master count baron countess".split()
@@ -351,11 +432,17 @@ _EN_STOP = (
         "often since three four saying trying killed kills killing dies died attended served sent appears "
         "second third fourth according himself herself themselves yourself brother daughter short "
         "books seasons episodes novel novels actually never depicted portray portrayed "
-        "present throughout makes around remains remembers".split()
+        "present throughout makes around remains remembers "
+        "although even whereas if unless like unlike outside inside fled succeeds knowing "
+        "creating costuming cornering pov".split()
     )
     | _ROLE
 )
 _DIRECTIONS = {"north", "east", "south", "west"}
+_MONTHS = set(
+    "january february march april may june july august september october november december".split()
+)
+_EN_REGION = re.compile(r"\b(?:capital|warden|lord|ruler|seat|king|queen) of the $", re.I)
 _CREDIT_BEFORE = re.compile(
     r"\b(?:television series|spin-off|spinoff|prequel|episode of|episodes of|season of|"
     r"podcast:?|television adaptation|premiere of|season \d+ of|"
@@ -415,12 +502,25 @@ def _english(text, add):
         start, offset = token.span()
         value = token[0]
         key = value.casefold()
-        if key in _EN_STOP or not 2 <= len(value) <= 36:
+        ordinal = False
+        if key in _EN_ORDINALS and text.startswith(" ", offset):
+            following = _WORD.match(text, offset + 1)
+            ordinal = bool(
+                value.istitle()
+                and following
+                and following[0].istitle()
+                and _EN_KINDS.get(following[0].casefold()) == "event"
+            )
+        if (key in _EN_STOP and not ordinal) or not 2 <= len(value) <= 36:
+            continue
+        if (key in _AMBIGUOUS_ROLES or key == "meeting") and _EN_TWO_NAMES.match(text, offset):
             continue
         if not value.isalpha() and _EN_CODE.search(value):
             continue
         if not value.istitle() and not _EN_CAPITALS.fullmatch(value):
-            if key.isalpha() and value.islower() and len(key) >= 5 and key not in _EN_KINDS:
+            if key in _DIRECTIONS and _EN_REGION.search(text[max(0, start - 28) : start]):
+                add(start, value, "region")
+            elif key.isalpha() and value.islower() and len(key) >= 5 and key not in _EN_KINDS:
                 add(start, value, "topic")
             continue
         cursor = offset
@@ -440,13 +540,31 @@ def _english(text, add):
                 # Distinguish "House of <compound name>" from a named family
                 # followed by the location of its seat ("House <name> of ...").
                 if word[0] == "of" and (
-                    key not in _EN_KINDS or (_EN_KINDS[key] == "house" and offset > token.end())
+                    (key not in _EN_KINDS and not ordinal)
+                    or key in _DIRECTIONS
+                    or (_EN_KINDS.get(key) == "house" and offset > token.end())
                 ):
                     break
                 continue
+            if word[0] in _EN_MATERIALS and offset == token.end() and key not in _EN_KINDS:
+                offset = cursor
+                break
             if word[0].casefold() in _EN_STOP or not _EN_CAPITALS.fullmatch(word[0]):
                 break
             offset = cursor
+            # A title-case phrase after a person's/family's possessive is
+            # often a second name. Keep names such as "Mariner's Landing".
+            if word[0].endswith(("'s", "’s")):
+                following = _WORD.match(text, offset + 1)
+                if following and (
+                    _EN_KINDS.get(key) == "house"
+                    or (
+                        " of " not in text[start:cursor]
+                        and following[0].casefold() not in _EN_KINDS
+                        and following[0].casefold() not in _EN_POSSESSIVE_NOUN
+                    )
+                ):
+                    break
         label = text[start:offset]
         possessive = label.endswith(("'s", "’s"))
         if possessive:
@@ -480,6 +598,14 @@ def _english(text, add):
             and _production_credit(text, start, offset)
         ):
             continue
+        if key in _AMBIGUOUS_ROLES and kind == "group":
+            # A collective title can contain one or more named jurisdictions.
+            # Keep both spans, but never infer locations from arbitrary guilds
+            # or personal names that lack an independent geographic marker.
+            for part in _JURISDICTION.finditer(label):
+                area = classify_label(part[1])
+                if area in {"place", "region"}:
+                    add(start + part.start(1), part[1], area)
         if kind == "topic":
             context = text[max(0, start - 26) : start].lower()
             prefix = context.split()
@@ -488,9 +614,13 @@ def _english(text, add):
                     kind = "person"
                 elif prefix[-1] in {"named", "called"} and _EN_NAMED.search(context):
                     kind = "object"
-                elif not possessive and (
-                    prefix[-1] in {"at", "in", "near", "toward", "across"}
-                    or (" " in label and _EN_LOCATION.search(context))
+                elif (
+                    not possessive
+                    and label.casefold() not in _MONTHS
+                    and (
+                        prefix[-1] in {"at", "in", "near", "toward", "across"}
+                        or (" " in label and _EN_LOCATION.search(context))
+                    )
                 ):
                     kind = "place"
         add(start, label, kind)
@@ -522,14 +652,13 @@ def extract_terms(title: str, text: str) -> list[dict]:
         else:
             found[key] = _Term(label, start, kind)
 
-    chinese = _HAN.search(clean)
-    if chinese:
-        _chinese(clean, add)
-    if _WORD.search(clean):
-        _english(clean, add)
-
     # Metadata such as "[archive · source]" is not a topical title match.
     hint = _STRUCTURAL.sub(" ", title[:260]).casefold().strip()
+    chinese = _HAN.search(clean)
+    if chinese:
+        _chinese(clean, add, hint)
+    if _WORD.search(clean):
+        _english(clean, add)
 
     def rank(term: _Term):
         # Reserve prominence for a full name actually present in the body.

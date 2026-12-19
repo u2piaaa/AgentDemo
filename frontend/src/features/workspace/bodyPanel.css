@@ -42,6 +42,78 @@
   white-space: nowrap;
   overflow: hidden;
 }
+.atlas-recent .trail-toggle {
+  margin-left: auto;
+  flex: none;
+  color: var(--primary-strong);
+}
+.trail-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.atlas-trail {
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 10px 15px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  background: var(--surface-soft);
+}
+.trail-step { padding: 10px 0 7px; }
+.trail-step + .trail-step { border-top: 1px solid var(--line); }
+.trail-fact,
+.trail-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+}
+.trail-end,
+.trail-verb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.trail-verb {
+  padding: 1px 6px;
+  font-size: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--primary-strong);
+}
+.trail-verb[data-inferred="true"] {
+  border-style: dashed;
+  border-color: var(--text-muted);
+  color: var(--text-soft);
+}
+.trail-step small, .trail-number, .trail-gap, .trail-notice {
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.trail-step .trail-notice { margin: 5px 0 2px; }
+.trail-step blockquote {
+  white-space: pre-wrap;
+  margin: 7px 0 1px;
+  padding-left: 10px;
+  color: var(--text-soft);
+  border-left: 2px solid var(--primary);
+}
+.trail-source .text-link {
+  text-align: left;
+  color: var(--primary-strong);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.trail-source > span {
+  font-size: 12px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--surface-muted);
+  color: var(--text-soft);
+}
 .body-failure {
   display: flex;
   align-items: center;
@@ -49,6 +121,10 @@
   gap: 10px;
 }
 @container (max-width: 535px) {
+  .atlas-trail { padding-inline: 11px; }
+  .trail-number { flex-basis: 100%; }
+  .body-panel .atlas-recent button,
+  .body-panel .trail-source button { min-height: 44px; }
   .work-page .body-search select {
     min-width: 0;
     max-width: 100%;

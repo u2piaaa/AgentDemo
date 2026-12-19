@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text as sql, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import (
@@ -22,7 +22,7 @@ from app.models import (
 )
 from app.services import body_index
 from app.services.body_index import analyze, build_batch
-from app.services.body_map import balance_scripts, body_map
+from app.services.body_map import balance_scripts, body_map, projection_plan
 
 INTRO = "伊苓·白鹭出身于白鹭家族。白鹭家族与砂鲸家族联姻。"
 WEST = "银隼家族的封地是雨鸣堡。雨鸣堡位于雾枝郡。"
@@ -375,6 +375,91 @@ async def test_statement_displaces_only_the_in_scope_hint_for_the_same_pair(arch
         assert {e["predicate"] for e in pairs} == {"封地"}
         single = await body_map(db, owner, space, tag="索引", focus=focus)
         assert [e["predicate"] for e in single["edges"]] == ["同段出现"]
+
+
+@pytest.mark.integration
+async def test_focus_keeps_a_less_frequent_kind_of_claim_before_both_limits(archive, monkeypatch):
+    from app.services import body_map as projection
+
+    sessions, (owner, _), (space, _) = archive
+    focus = "house:银隼家族"
+    async with sessions() as db:
+        # All five locations occur more often than the marriage. A first
+        # pass by frequency alone would drop it even at double the limit.
+        for i, name in enumerate(("雨鸣堡", "松竹堡", "雨声堡", "砂叶堡", "雾石堡")):
+            for _ in range(3 if i == 0 else 2):
+                await add(db, owner, space, "初版", f"银隼家族的封地是{name}。")
+        await add(db, owner, space, "初版", "银隼家族与砂鲸家族联姻。")
+        await add(db, owner, space, "改编", "银隼家族与白鹭家族联姻。")
+        await db.commit()
+        while (await build_batch(db, owner, space))["processed"]:
+            pass
+        monkeypatch.setattr(projection, "NODE_LIMIT", 3)
+        monkeypatch.setattr(projection, "EDGE_LIMIT", 2)
+        graph = await body_map(db, owner, space, tag="初版", focus=focus)
+        assert graph["limited"]
+        assert [e["predicate"] for e in graph["edges"]] == ["封地", "联姻"]
+        assert [n["id"] for n in graph["nodes"]] == [focus, "place:雨鸣堡", "house:砂鲸家族"]
+        assert all(e["inferred"] is False for e in graph["edges"])
+        assert graph["edges"][0]["documents"] == 3
+        assert graph["edges"][1]["evidence"][0]["excerpt"] == "银隼家族与砂鲸家族联姻。"
+        assert all(ref["tags"] == ["初版"] for e in graph["edges"] for ref in e["evidence"])
+        places = await body_map(db, owner, space, tag="初版", focus=focus, kind="place")
+        assert [e["predicate"] for e in places["edges"]] == ["封地", "封地"]
+        assert all(n["kind"] == "place" for n in places["nodes"][1:])
+
+
+@pytest.mark.integration
+async def test_plan_choice_stays_within_each_projection_even_on_failure(archive):
+    sessions, (owner, _), (space, _) = archive
+    show = sql("SHOW plan_cache_mode")
+    async with sessions() as db:
+        await db.execute(sql("SET LOCAL plan_cache_mode = auto"))
+        async with projection_plan(db):
+            assert await db.scalar(show) == "force_custom_plan"
+        assert await db.scalar(show) == "auto"
+        with pytest.raises(RuntimeError, match="cancel read"):
+            async with projection_plan(db):
+                raise RuntimeError("cancel read")
+        assert await db.scalar(show) == "auto"
+        assert (await body_map(db, owner, space))["total"] == 0
+        assert await db.scalar(show) == "auto"
+        await db.execute(sql("SET LOCAL plan_cache_mode = force_generic_plan"))
+        async with projection_plan(db):
+            assert await db.scalar(show) == "force_generic_plan"
+        assert await db.scalar(show) == "force_generic_plan"
+
+
+@pytest.mark.integration
+async def test_equal_coverage_orders_by_key_across_plans_and_returns_same_quotes(archive):
+    sessions, (owner, _), (space, _) = archive
+    async with sessions() as db:
+        # Identical distributions but opposite aggregation order.
+        for i in range(1, 12):
+            await add(db, owner, space, "初版", "白鹭家族。" * i + "\n" + "银隼家族。" * (12 - i))
+        await db.commit()
+        while (await build_batch(db, owner, space))["processed"]:
+            pass
+        # Use the same collation as this database, including on Windows.
+        keys = list(
+            await db.scalars(
+                select(BodyTerm.node)
+                .join(KnowledgeDocument, BodyTerm.document_id == KnowledgeDocument.id)
+                .where(KnowledgeDocument.user_id == owner, BodyTerm.kind == "house")
+                .distinct()
+                .order_by(BodyTerm.node)
+            )
+        )
+        assert len(keys) == 2
+        await db.execute(sql("SET LOCAL plan_cache_mode = force_generic_plan"))
+        baseline = await body_map(db, owner, space, kind="house")
+        rows = baseline["nodes"]
+        assert [n["id"] for n in rows] == keys
+        assert rows[0]["score"] == rows[1]["score"]
+        assert all(n["documents"] == 11 and n["mentions"] == 66 and n["evidence"] for n in rows)
+        await db.execute(sql("SET LOCAL plan_cache_mode = auto"))
+        for _ in range(7):
+            assert await body_map(db, owner, space, kind="house") == baseline
 
 
 @pytest.mark.integration
