@@ -86,6 +86,7 @@ namespace AgentDemo
             Version.SelectedItem = options.Version;
             Temperature.ItemsSource = new[] { "默认", "不发送", "0", "0.3", "0.7", "1" };
             Temperature.Text = options.Temperature switch { "default" => "默认", "omit" => "不发送", _ => options.Temperature };
+            ContextMaxChars.Text = options.ContextMaxChars.ToString();
             MaxTokens.Text = options.MaxTokens.ToString();
             Dimensions.Text = options.Dimensions.ToString();
             SendDimensions.IsChecked = options.SendDimensions;
@@ -100,7 +101,7 @@ namespace AgentDemo
             Fetch.IsChecked = options.Fetch;
             Address.Text = previous?.Endpoint ?? (role == ServiceRole.Local ? "http://127.0.0.1:8080/v1" : "");
             Names.Text = previous?.Models == null ? (mcp ? "fetch" : "") : string.Join(Environment.NewLine, previous.Models);
-            foreach (var item in new[] { Names, Limit, TimeoutSeconds, MaxTokens, Dimensions,
+            foreach (var item in new[] { Names, Limit, TimeoutSeconds, ContextMaxChars, MaxTokens, Dimensions,
                                          PageLimit, RewriteSeconds, AllowedDomains, BlockedDomains })
                 item.TextChanged += (_, __) => ResetCheck();
             Address.TextChanged += (_, __) => AddressChanged();
@@ -188,6 +189,7 @@ namespace AgentDemo
             Id = ServiceId, Protocol = ProtocolId, Auth = ServiceOptions.AuthModes[Auth.SelectedIndex],
             Full = Full.IsChecked == true || role == ServiceRole.Rerank || role == ServiceRole.Search ||
                    role == ServiceRole.Remote,
+            ContextMaxChars = string.IsNullOrWhiteSpace(ContextMaxChars.Text) ? null : Number(ContextMaxChars),
             MaxTokens = Number(MaxTokens), TokenParameter = ServiceOptions.TokenParameters[TokenParameter.SelectedIndex],
             Temperature = Temperature.Text.Trim() switch {
                 "默认" or "" => "default", "不发送" => "omit", _ => Temperature.Text.Trim(),

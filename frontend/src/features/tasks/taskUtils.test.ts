@@ -1,9 +1,13 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { Task } from "../../types";
+import { TaskList } from "./TaskList";
 import {
   isTaskTerminal,
   taskEvents,
+  taskEvidenceLabel,
   taskProgress,
   taskResultAnswer,
   taskStatusLabel
@@ -47,6 +51,42 @@ describe("task helpers", () => {
     expect(taskProgress(-10)).toBe(0);
     expect(taskProgress(45)).toBe(45);
     expect(taskProgress(120)).toBe(100);
+  });
+
+  it("describes evidence recovery without serializing contents or IDs", () => {
+    const label = (state: string, count: number, linked: boolean) => taskEvidenceLabel(makeTask({
+      metadata: { evidence_progress: {state, count, linked, title:"hidden", item_id:"private"} },
+    }));
+    expect(label("located", 3, true)).toBe("已定位 3 段依据 · 含关联原文");
+    expect(label("resumed", 1, false)).toBe("已复核上次的 1 段依据");
+    expect(label("refreshed", 2, true)).toBe("已重新检索 · 已定位 2 段依据 · 含关联原文");
+    expect(label("refreshed", 0, false)).toBe("已重新检索 · 未找到可用依据");
+  });
+
+  it("ignores legacy, unrelated and malformed evidence snapshots", () => {
+    const sample = {state: "located", count: 2, linked: true};
+    expect(taskEvidenceLabel(makeTask({kind:"manual", metadata:{evidence_progress:sample}}))).toBeNull();
+    for (const evidence_progress of [null, undefined, [], "bad", {...sample, state: "unexpected"},
+      {...sample, count:1}, {...sample, count:2.1}, {...sample, count:-1}, {...sample, linked:"true"}]) {
+      expect(taskEvidenceLabel(makeTask({metadata:{evidence_progress}}))).toBeNull();
+    }
+  });
+
+  it("shows evidence in task history without leaving a finished task waiting for generation", () => {
+    const card = (status: string, label = "retrieving_context") => renderToStaticMarkup(createElement(TaskList, {
+      tasks: [makeTask({status, metadata: {
+        events:[{type:"status", label}],
+        evidence_progress:{state:"resumed",count:2,linked:true,content:"hidden citation"},
+      }})],
+      isLoading:false, cancellingTaskIds:new Set<string>(), error:"", onCancel:()=>{},
+    }));
+    expect(card("running")).toContain("等待生成");
+    expect(card("running","generating")).not.toContain("等待生成");
+    for (const state of ["queued","succeeded","cancelled","stale","failed"]) {
+      const html = card(state);
+      expect(html).toContain("已复核上次的 2 段依据");
+      expect(html).not.toMatch(/等待生成|hidden citation/);
+    }
   });
 
   it("describes background task terminal states", () => {

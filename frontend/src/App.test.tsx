@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { App } from "./App";
+import { freshOptions } from "./features/workspace/types";
 import * as api from "./api";
 import type { Message, StreamEvent } from "./types";
 
@@ -306,6 +307,50 @@ describe("unsent drafts stay in the current window", () => {
   const button = (name: string | RegExp) => screen.getByRole("button", {name});
   const composer = () => screen.getByRole("textbox", {name: "输入消息"}) as HTMLTextAreaElement;
   const type = (value: string) => fireEvent.change(composer(), {target: {value}});
+
+  it("lets a bound chat turn off graph retrieval without changing scopes or starting a new thread", async () => {
+    await openWorkspace();
+    const toggle = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "关联检索" });
+    fireEvent.click(button("记忆范围，通用"));
+    expect(toggle().checked).toBe(true);
+    fireEvent.click(toggle());
+    fireEvent.click(screen.getByLabelText("查阅资料初版"));
+    expect(screen.queryByLabelText("关联检索")).toBeNull();
+    fireEvent.click(screen.getByLabelText("查阅资料初版"));
+    expect(toggle().checked).toBe(false);
+    fireEvent.click(button(/^仅本对话/));
+    expect(screen.queryByLabelText("关联检索")).toBeNull();
+    fireEvent.click(button(/^无记忆/));
+    expect(screen.queryByLabelText("关联检索")).toBeNull();
+    fireEvent.click(button(/^通用/));
+    fireEvent.click(button("应用范围"));
+    vi.mocked(api.streamChat).mockImplementationOnce(async (_text, _chat, receive) => {
+      receive({event: "done", data: {conversation_id: "c1", citations: []}});
+    });
+    type("只用直接检索");
+    fireEvent.click(button("发送消息"));
+    await waitFor(() => expect(api.streamChat).toHaveBeenCalledOnce());
+    const [, chat, , , options] = vi.mocked(api.streamChat).mock.calls[0];
+    expect(chat).toBe("c1");
+    expect(options?.graph_recall).toBe(false);
+    expect(options?.scope.mode).toBe("universal");
+  });
+
+  it("restores a saved graph choice with the local excerpt model and discards an unapplied change", async () => {
+    vi.mocked(api.getConversations).mockResolvedValueOnce([{
+      id:"c1", title:"First chat", created_at:"", updated_at:"",
+      last_workspace: { ...freshOptions(), model_ids: ["local"], graph_recall: false },
+    }]);
+    await openWorkspace();
+    fireEvent.click(button("记忆范围，通用"));
+    const toggle = screen.getByRole<HTMLInputElement>("checkbox", {name:"关联检索"});
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    fireEvent.click(button("关闭"));
+    fireEvent.click(button("记忆范围，通用"));
+    expect(screen.getByRole<HTMLInputElement>("checkbox", {name:"关联检索"}).checked).toBe(false);
+    expect(api.streamChat).not.toHaveBeenCalled();
+  });
 
   async function openSchedule(fresh = false) {
     await openWorkspace();

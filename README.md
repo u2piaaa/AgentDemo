@@ -8,6 +8,8 @@
 
 [从人物查到家族、器物和地方史](docs/memory-workspace/field-notes.md) · [看家徽、族语和同名条目](docs/memory-workspace/house-clues.md) · [查家族往来和地点](docs/memory-workspace/family-links.md) · [查人物在某一时期的职务](docs/memory-workspace/tenure.md) · [按出处查同名人物](docs/memory-workspace/single-source.md) · [跨搜索对照多份资料](docs/memory-workspace/comparison.md) · [从正文查人物、家族与地点](docs/memory-workspace/body-atlas.md) · [正文图谱实施和验证记录](docs/memory-workspace/body-atlas-verification.md)
 
+**让 Agent 跨文档找依据**　[试问一个服务的下游由谁负责](docs/memory-workspace/graph-context.md) · [准备两份练习文件](examples/README.md#跨文档检索) · [查看对照实验和限制](docs/memory-workspace/graph-context-verification.md)
+
 ## 本机使用
 
 1. 从本地已核验的 `AgentDemo-Setup.exe` 安装，或参考 [Windows 构建说明](docs/desktop/architecture.md) 从源码生成安装包。仓库只提供源码、示例和文档。

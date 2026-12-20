@@ -246,6 +246,8 @@ class WorkspaceTurn:
         if self.stateless:
             return "无记忆模式没有读取资料或历史。本地摘录仅查找原文，生成回答请选用对话模型。"
         codes = identifiers(query)
+        if not citations and self.snapshot.get("graph_status") == "budget":
+            return "本轮上下文容纳不了两条关联原文。请缩短问题，或新建对话后重试。"
         if citations or earlier:
             blocks = [
                 f"**[{c.get('source_number', i)}] {c['title']}**"
@@ -460,6 +462,16 @@ async def resolve_turn(
         }
     if previous and any(previous.get(key) != snapshot[key] for key in snapshot):
         raise HTTPException(409, "资料、空间、画像或模型配置已变化，请重新核对选项后提交")
+    snapshot["graph_recall"] = (
+        options.graph_recall and options.scope.edition == "current"
+        and options.scope.mode in {"universal", "spaces", "items"}
+    )
+    limits = [
+        available[key].settings.llm_options.context_max_chars for key in ids
+        if key != "local" and available[key].settings.llm_options.context_max_chars is not None
+    ]
+    if limits:
+        snapshot["context_max_chars"] = min(settings.agent_context_max_chars, *limits)
     return WorkspaceTurn(options, snapshot, gateways)
 
 

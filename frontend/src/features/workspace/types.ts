@@ -19,6 +19,7 @@ export type Options = {
   agent_steps?: number;
   summaries_enabled?: boolean;
   recall_earlier?: boolean;
+  graph_recall?: boolean;
   semantic: boolean;
   remember: boolean;
 };
@@ -83,6 +84,9 @@ export type WorkspaceTrace = {
   summary_count?: number;
   earlier_ids?: string[];
   earlier_limited?: boolean;
+  graph_recall?: boolean;
+  graph_status?: "used" | "budget" | "fallback" | "off";
+  graph_followup?: boolean;
   global_count?: number;
   episode_id?: string;
   capture_failed?: boolean;
@@ -169,6 +173,11 @@ export const freshOptions = (): Options => ({
 export function toolsEnabled(opts: Options) {
   if (opts.scope.mode === "none" || opts.model_ids.includes("local")) return false;
   return opts.tools_enabled ?? !opts.model_ids.some((id) => id.startsWith("loop-"));
+}
+
+export function allowsGraphRecall(scope: MemoryScope) {
+  return scope.edition === "current" &&
+    (scope.mode === "universal" || scope.mode === "spaces" || scope.mode === "items");
 }
 
 export function agentLimit(catalog: Catalog | null): number {

@@ -7,6 +7,7 @@
 | 想做的事 | 从这里开始 |
 | --- | --- |
 | 双击打开客户端或本机网页，核对两边的数据 | [安装与首次使用](desktop/guide.md) |
+| 让 Agent 跨文档补查原文，重试时复核依据 | [关联检索](memory-workspace/graph-context.md) · [实施与验证](memory-workspace/graph-context-verification.md) |
 | 不配置模型，导入[两份示例日志](../examples/README.md)并核对原文 | [按完整编号查原文](desktop/guide.md#逐个核对工单) |
 | 从人物查到家族、器物和地方史 | [练习《沿海纪事》](memory-workspace/field-notes.md#沿海纪事) · [版本与回退](memory-workspace/field-notes.md#更新和回退) |
 | 从家族查家徽、族语、驻地与出处 | [试读《潮汐手札》](memory-workspace/house-clues.md) · [选取原句的过程](memory-workspace/house-clues.md#实现与取舍) |

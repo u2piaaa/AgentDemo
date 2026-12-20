@@ -58,7 +58,10 @@ function Start-WindowInstance([switch]$Quit) {
     Assert-WindowCheck ((Get-FileHash -LiteralPath $configFile -Algorithm SHA256).Hash -eq $configHash) 'workspace binding changed'
     $launch = @{ FilePath = $executable; WorkingDirectory = $app; WindowStyle = 'Hidden'; PassThru = $true }
     if ($Quit) { $launch.ArgumentList = '--quit' }
-    Start-Process @launch
+    $instance = Start-Process @launch
+    # Windows PowerShell 5.1 may lose ExitCode if its first handle is opened after exit.
+    [void]$instance.Handle
+    return $instance
 }
 
 function Get-WindowPorts {
@@ -239,7 +242,7 @@ namespace AgentDemoSmoke {
             GetWindowText(h, title, title.Capacity);
             return title.ToString() == "AgentDemo";
         }
-        public static IntPtr Main(Process process) {
+        public static IntPtr FindMainWindow(Process process) {
             process.Refresh();
             IntPtr found = IntPtr.Zero;
             foreach (ProcessThread thread in process.Threads) {
@@ -305,6 +308,7 @@ namespace AgentDemoSmoke {
     $diagnostic = Join-Path $temp 'setup-stderr.txt'
     $installer = Start-Process -FilePath $setupPath -ArgumentList $installArgs -WorkingDirectory $root `
         -WindowStyle Hidden -PassThru -RedirectStandardError $diagnostic
+    [void]$installer.Handle
     Assert-WindowCheck ($installer.WaitForExit(150000)) 'installer timeout'
     if ($installer.ExitCode -ne 0) {
         $installer.WaitForExit() # Flush the redirected stream after process exit.
@@ -337,7 +341,7 @@ namespace AgentDemoSmoke {
 
     $primary = Start-WindowInstance
     $window = Wait-WindowState 30 'WPF window' {
-        $handle = [AgentDemoSmoke.WindowProbe]::Main($primary)
+        $handle = [AgentDemoSmoke.WindowProbe]::FindMainWindow($primary)
         if ($handle -ne [IntPtr]::Zero) { $handle }
     }
     if (-not [AgentDemoSmoke.WindowProbe]::Restored($window,$primary.Id)) {
@@ -375,7 +379,7 @@ namespace AgentDemoSmoke {
     # Only the second launch can restore the original window, without another Show call here.
     $pageClock.Restart()
     $restored = Wait-WindowState 25 'restored WebView2' { Get-WindowPage }
-    Assert-WindowCheck ([AgentDemoSmoke.WindowProbe]::Main($primary) -eq $window -and
+    Assert-WindowCheck ([AgentDemoSmoke.WindowProbe]::FindMainWindow($primary) -eq $window -and
         ([IO.File]::ReadAllLines($pgFile)[0] -eq $pg[0]) -and (Test-WindowHealth)) 'original instance changed'
 } finally {
     try {

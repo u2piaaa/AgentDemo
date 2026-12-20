@@ -9,6 +9,7 @@ import { checkReading } from "./comparison.mjs";
 import { singleSource } from "./single-source.mjs";
 import { checkTenure } from "./tenure.mjs";
 import { checkHouses } from "./houses.mjs";
+import { checkGraphRecall } from "./graph-recall.mjs";
 import app from "../package.json" with { type: "json" };
 
 const [, , origin, temp] = process.argv;
@@ -1388,6 +1389,7 @@ try {
     await lateResponses();
     await capabilityQuestions();
     await correctSubject();
+    await checkGraphRecall({ open, calls, file, capture });
   }
   assert.deepEqual(errors, []);
 } finally {

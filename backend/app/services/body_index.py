@@ -18,7 +18,7 @@ from app.services.memory_extract import sensitive
 
 # Bump this whenever extraction rules change. Old rows are invisible until their
 # documents have been atomically reprocessed, independently of the DB revision.
-ALGORITHM = 9
+ALGORITHM = 10
 KINDS = {"house", "person", "place", "region", "event", "culture", "object", "group", "topic"}
 BATCH_DOCS = 160
 BATCH_CHARS = 640_000
@@ -299,32 +299,34 @@ async def build_batch(db: AsyncSession, owner: UUID, space: UUID | None, tag: st
             break
         used += size
         selected.append(doc)
-    changed = 0
-    if selected:
-        rows = (
-            await db.execute(
-                select(Doc.id, Doc.title, Doc.library_text, Doc.updated_at)
-                .join(Item, Item.id == Doc.item_id)
-                .outerjoin(BodyIndex, indexed())
-                .where(
-                    *eligibility(owner, space, tag),
-                    Doc.id.in_(selected),
-                    BodyIndex.document_id.is_(None),
-                )
-                .order_by(Doc.id)
-                .with_for_update(of=Doc, skip_locked=True)
-            )
-        ).all()
-        if rows:
-            stamps, terms, links = await asyncio.to_thread(_process, rows)
-            # Race-safe across tabs: lock sources, discard stale generations, insert atomically.
-            ids = [r[0] for r in rows]
-            await db.execute(delete(BodyIndex).where(BodyIndex.document_id.in_(ids)))
-            await db.execute(insert(BodyIndex), stamps)
-            if terms:
-                await db.execute(insert(BodyTerm), terms)
-            if links:
-                await db.execute(insert(BodyLink), links)
-            await db.commit()
-            changed = len(rows)
+    changed = await index_documents(db, eligibility(owner, space, tag), selected)
+    if changed:
+        await db.commit()
     return {**await progress(db, owner, space, tag), "processed": changed}
+
+
+async def index_documents(db: AsyncSession, rules: list, selected: list[UUID]) -> int:
+    """Lock and recheck sources. The calling operation owns the transaction."""
+    if not selected:
+        return 0
+    rows = (
+        await db.execute(
+            select(Doc.id, Doc.title, Doc.library_text, Doc.updated_at)
+            .join(Item, Item.id == Doc.item_id)
+            .outerjoin(BodyIndex, indexed())
+            .where(*rules, Doc.id.in_(selected), BodyIndex.document_id.is_(None))
+            .order_by(Doc.id)
+            .with_for_update(of=Doc, skip_locked=True)
+        )
+    ).all()
+    if not rows:
+        return 0
+    stamps, terms, links = await asyncio.to_thread(_process, rows)
+    # Race-safe across tabs: discard stale generations, insert atomically.
+    await db.execute(delete(BodyIndex).where(BodyIndex.document_id.in_([r[0] for r in rows])))
+    await db.execute(insert(BodyIndex), stamps)
+    if terms:
+        await db.execute(insert(BodyTerm), terms)
+    if links:
+        await db.execute(insert(BodyLink), links)
+    return len(rows)

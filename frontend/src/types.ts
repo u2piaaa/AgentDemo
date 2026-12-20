@@ -87,6 +87,8 @@ export type Citation = {
     version?: number;
     start_char?: number;
     end_char?: number;
+    graph_step?: 1 | 2;
+    graph_predicate?: string;
     retrieval_context?: string;
     selection_method?: string;
     truncated?: boolean;

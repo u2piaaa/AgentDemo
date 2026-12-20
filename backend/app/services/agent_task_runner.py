@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agent.runtime import AgentRuntime
 from app.core.config import get_settings
 from app.models.task import (
+    EVIDENCE_CHECKPOINT,
     TASK_KIND_AGENT,
     TASK_STATUS_FAILED,
     TASK_STATUS_QUEUED,
@@ -191,6 +192,8 @@ class AgentTaskRunner:
             async with self.session_factory() as session:
                 task = await lock_task_lease(session)
                 task.status = TASK_STATUS_SUCCEEDED
+                if EVIDENCE_CHECKPOINT in (task.metadata_ or {}):
+                    task.metadata_ = {k: v for k, v in task.metadata_.items() if k != EVIDENCE_CHECKPOINT}
                 task.progress = 100
                 task.trace_id = str(done_payload.get("trace_id") or task.trace_id or "") or None
                 task.result = {

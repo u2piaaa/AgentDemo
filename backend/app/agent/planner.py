@@ -106,7 +106,7 @@ async def choose_action(runtime: "AgentRuntime", state: AgentExecutionState) -> 
     settings = runtime.settings
     if state.final_answer or (state.tool_calls and state.tool_calls[-1]["result"]["status"] != "success"):
         return stop("tool_failed", "上一步未取得完整结果，已停止追加操作。")
-    messages, budget = _model_input(state, settings.agent_context_max_chars, runtime.step_limit)
+    messages, budget = _model_input(state, runtime.context_limit, runtime.step_limit)
     if budget < 100:
         return stop("context_limit", "问题已接近上下文上限，保留空间用于回答。")
     offers = shortlist(

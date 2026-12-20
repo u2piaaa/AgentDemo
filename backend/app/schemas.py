@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
-from app.models.task import TASK_STATUSES
+from app.models.task import EVIDENCE_CHECKPOINT, TASK_STATUSES
 from app.workspace_schemas import WorkspaceOptions
 
 
@@ -182,6 +182,12 @@ class TaskRead(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    @field_serializer("metadata_")
+    def public_metadata(self, value: dict) -> dict:
+        if self.kind != "agent":
+            return value
+        return {key: item for key, item in value.items() if key != EVIDENCE_CHECKPOINT}
 
 
 class TaskCreate(BaseModel):

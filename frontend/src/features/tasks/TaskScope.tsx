@@ -1,5 +1,5 @@
 import { Layers3 } from "lucide-react";
-import { spaceLabel, type WorkspaceTrace } from "../workspace/types";
+import { allowsGraphRecall, spaceLabel, type WorkspaceTrace } from "../workspace/types";
 
 /** Older tasks have no route snapshot. Never infer one from the current composer. */
 export function TaskScope({ value }: { value: unknown }) {
@@ -9,6 +9,7 @@ export function TaskScope({ value }: { value: unknown }) {
     <Layers3 size={14} aria-hidden="true" />
     {spaceLabel(trace.options.scope, trace.spaces)} · {trace.models.map(model => model.name).join(" / ")}
     {trace.persona && " · " + trace.persona}
+    {allowsGraphRecall(trace.options.scope) && trace.options.graph_recall === false && " · 关联检索关闭"}
     {trace.options.remember && " · 保存问答"}
   </p>;
 }

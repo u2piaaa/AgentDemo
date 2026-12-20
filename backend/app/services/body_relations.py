@@ -13,6 +13,7 @@ from app.services.body_biography_leads import biography_claim
 from app.services.body_conflicts import collective_actor, conflict_claim
 from app.services.body_held_item import held_item, holding_stem
 from app.services.body_heraldry import heraldry
+from app.services.body_projects import project_claim
 from app.services.body_house_leads import lead_declarations
 from app.services.body_inhabitants import is_resident_subject, resident_faith
 from app.services.body_item_use import EN_IMPACT, ZH_IMPACT, named_item_use
@@ -180,6 +181,7 @@ _EN = rf"({_EN_NAME})"
 _ROLE = rf"({_options(_ROLES)})"
 _EN_ROLE = rf"(?i:(?:(?:eldest|youngest|only|first|second|firstborn|ancestral|older|elder|younger) )?({_options(_ROLES, english=True)}))"
 _POSSESSIVE = re.compile(rf"{_ZH}(?:的|之){_ROLE}(?:是|为|為|叫|名为|名為){_ZH}")
+_LOCATED_SEAT = re.compile(rf"{_ZH}的[驻駐]地在{_ZH}")
 _NUM = r"(?:一[名位个個]|第[一二三四五六七八九十]{1,3}[个個位]?)?"
 _ROLE_OF = re.compile(
     rf"{_ZH}(?:是|乃|为|為){_ZH}(?:的|之){_NUM}"
@@ -263,6 +265,8 @@ def _triple(clause: str) -> tuple[str, str, str] | None:
         if "的" in clause or "之" in clause:
             if m := _POSSESSIVE.fullmatch(clause):
                 return _role(*m.groups())
+            if (m := _LOCATED_SEAT.fullmatch(clause)) and valid_house(m[1]):
+                return m[1], "驻地", m[2]
             if m := _ROLE_OF.fullmatch(clause):
                 return _role(m[2], m[3], m[1])
         if clause.endswith(("婚", "盟", "姻", "敌", "敵", "战", "戰")) and (
@@ -831,7 +835,7 @@ _DATE = re.compile(
 )
 _CUE = re.compile(
     r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養用]|"
-    r"[联聯]合|宣[战戰]|打[响響]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
+    r"[联聯]合|宣[战戰]|打[响響]|成长于|加入|回到|到[達达]|重铸|崇拜|依赖|负责|维护| [a-z]"
 )
 
 
@@ -1085,6 +1089,10 @@ def _readings(sentence: str):
 
 
 def _facts(sentence: str, known: dict[str, str], subject: str, short: str, preview: str):
+    if len(sentence) <= _MAX_CLAUSE and (claim := project_claim(sentence.strip())):
+        if not _NONFACT.search(sentence):
+            yield (*claim, len(sentence) - len(sentence.lstrip()), len(sentence.rstrip()))
+        return
     nonfact = None
     doubtful_role = None
     for offset, tail, clause, claims in _readings(sentence):

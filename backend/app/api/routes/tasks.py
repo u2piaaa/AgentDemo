@@ -280,6 +280,9 @@ def _request_fingerprint(payload: AgentTaskCreate) -> str:
     values = payload.model_dump(mode="json", exclude={"idempotency_key"})
     if payload.workspace is None:
         values.pop("workspace", None)  # Preserve existing clients' idempotency keys.
+    elif payload.workspace.graph_recall:
+        # The default must match requests created before this option existed.
+        values["workspace"].pop("graph_recall", None)
     values["name"] = (payload.name or _agent_task_name(payload.prompt)).strip()
     values["max_attempts"] = payload.max_attempts or get_settings().agent_task_default_max_attempts
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()

@@ -262,6 +262,7 @@ class WorkspaceOptions(StrictInput):
     agent_steps: int = Field(default=4, ge=1, le=12)
     summaries_enabled: bool = True
     recall_earlier: bool = False
+    graph_recall: bool = True
     semantic: bool = False
     remember: bool = False
 

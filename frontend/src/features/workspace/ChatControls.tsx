@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowUpRight,
@@ -40,11 +40,13 @@ import { CopyButton, MessageContent } from "../chat/MessageContent";
 import { Emblem } from "./Shared";
 import { ModelSettingsLink, inClient, onDevice } from "./LocalAccess";
 import { fetchedSources, webEvidence, type WebExcerpt } from "./fetchedSources";
+import { graphEvidence } from "./graphEvidence";
 import { WebSources } from "./WebSources";
 import { useAction, useWorkspace } from "./Workspace";
 import {
   agentLimit,
   allowsAgent,
+  allowsGraphRecall,
   freshOptions,
   modelLabel,
   sameScope,
@@ -180,6 +182,8 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
   const { options, spaces, compose, setOptions, open, navigate, selection, server } = useWorkspace();
   const [scope, setScope] = useState(options.scope);
   const [earlier, setEarlier] = useState(options.recall_earlier ?? false);
+  const [graphRecall, setGraphRecall] = useState(options.graph_recall);
+  const graphHint = useId();
   const change = bound && !sameScope(scope, options.scope);
   function apply() {
     const next: Options = {
@@ -188,6 +192,7 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
       remember: false,
       recall_earlier: scope.mode === "conversation" && earlier,
     };
+    if (graphRecall !== undefined) next.graph_recall = graphRecall;
     if (scope.mode === "none") {
       next.persona_id = null;
       next.include_global = false;
@@ -291,6 +296,22 @@ function ScopeEditor({ bound, close }: { bound: boolean; close: () => void }) {
           />
           查阅资料初版
         </label>
+      )}
+      {allowsGraphRecall(scope) && (
+        <>
+          <label className="check-option">
+            <input
+              type="checkbox"
+              aria-describedby={graphHint}
+              checked={graphRecall !== false}
+              onChange={(e) => setGraphRecall(e.target.checked)}
+            />
+            关联检索
+          </label>
+          <p id={graphHint} className="control-hint">
+            仅在所选范围内，沿知识图谱的关系补查原文。关闭后仍可直接检索。
+          </p>
+        </>
       )}
       <button
         type="button"
@@ -886,6 +907,9 @@ export function AnswerBody({
     });
   }
   const citations = (meta.citations ?? []) as Citation[];
+  // A conversation fork keeps the original citations but omits the workspace snapshot.
+  const graph = !trace || (trace.graph_status === "used" && trace.answer_origin !== "runtime")
+    ? graphEvidence(citations) : null;
   const list = useRef<HTMLDivElement>(null);
   const sources = useMemo(() => {
     if (!citations.length && !web.length) return;
@@ -1015,6 +1039,10 @@ export function AnswerBody({
               {!!trace.global_count && <span>通用特征 {trace.global_count} 条</span>}
               {!!trace.summary_count && <span>会话摘要 {trace.summary_count} 条</span>}
               {trace.earlier_limited && <span>未能带入早期原文</span>}
+              {trace.graph_status === "budget" && <span>上下文长度不足，本轮未带入整组关联原文</span>}
+              {trace.graph_status === "fallback" && (
+                <span>本轮使用常规检索。资料较多时，可先在「知识图谱」的「文章正文」里完成分析。</span>
+              )}
               {trace.persona && <span>{trace.persona}</span>}
             </>
           )}
@@ -1078,18 +1106,24 @@ export function AnswerBody({
       {citations.length > 0 && (
         <div className="citation-list" ref={list}>
           <small className="source-note">
-            {trace?.options.model_ids.includes("local")
+            {trace?.options.model_ids?.includes("local")
               ? "摘录来源"
               : trace?.history_count != null
                 ? "本轮提供给模型的资料 · 点击回答中的编号可核对原文"
                 : "检索到的资料"}
+            {!!graph?.size && (
+              <span className="graph-note">
+                {trace?.graph_followup ? "沿用上一问的对象，" : ""}根据关联依据 1 的线索补查了依据 2。
+              </span>
+            )}
           </small>
           {citations.map((c, i) => (
-            <details key={`${c.document_id}:${c.chunk_index}`} data-number={c.source_number ?? i + 1}>
+            <details key={`${c.document_id}:${c.chunk_index}:${c.source_number ?? i + 1}`} data-number={c.source_number ?? i + 1}>
               <summary>
                 <FileText size={15} />
                 <span>
                   [{c.source_number ?? i + 1}] {c.title}
+                  {graph?.has(c) && <span className="graph-label">{graph.get(c)}</span>}
                 </span>
                 <small>
                   {c.metadata?.memory_id ? "长期记忆" : <>

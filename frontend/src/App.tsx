@@ -68,6 +68,7 @@ import {
   uploadDocument
 } from "./api";
 import { mergeComparison } from "./features/workspace/comparison";
+import { graphEvidence, retrievalLabel } from "./features/workspace/graphEvidence";
 import { useWorkspaceState, WorkspaceContext, type Workspace } from "./features/workspace/Workspace";
 import { freshOptions, type Options, type Page } from "./features/workspace/types";
 import { AnswerBody, ChatControls, RoutingHint, SelectedSources, UserMessage } from "./features/workspace/ChatControls";
@@ -149,6 +150,7 @@ export function App() {
   const [status, setStatus] = useState("就绪");
   const [isStreaming, setIsStreaming] = useState(false);
   const [citations, setCitations] = useState<Citation[]>([]);
+  const graphCitations = graphEvidence(citations);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus>({ required: false });
   const server = authStatus.server === true;
@@ -1940,10 +1942,10 @@ export function App() {
                 {citations.length === 0 ? (
                   <p className="muted">最近的回答未引用资料。</p>
                 ) : (
-                  citations.map((citation) => (
-                    <div className="mini-card" key={`${citation.document_id}-${citation.chunk_index}`}>
+                  citations.map((citation, i) => (
+                    <div className="mini-card" key={`${citation.document_id}-${citation.chunk_index}-${citation.source_number ?? i + 1}`}>
                       <strong>{citation.title}</strong>
-                      <span>第 {citation.chunk_index + 1} 段 · {citation.retrieval_method === "hybrid_rrf" ? "混合检索 (RRF)" : citation.retrieval_method === "vector" ? "语义" : citation.retrieval_method === "keyword" ? "关键词" : "附件上下文"}</span>
+                      <span>第 {citation.chunk_index + 1} 段 · {graphCitations.get(citation) ?? retrievalLabel(citation)}</span>
                       {citation.metadata?.selection_method === "mmr" && <span>多样性筛选 · MMR</span>}
                       {citation.metadata?.reranker && <span>重排 · {citation.metadata.reranker}</span>}
                       {citation.metadata?.rerank_status === "fallback" && <span>重排服务不可用，已在{server ? "服务器" : "本机"}排序</span>}

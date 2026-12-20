@@ -3,7 +3,7 @@ import { ArrowUp, BadgeCheck, BookOpen, Plus, RotateCcw, Settings2, X } from "lu
 import { workspaceApi } from "../../api";
 import { Modal, Status } from "./Shared";
 import { useAction, useResource, useWorkspace } from "./Workspace";
-import { toolsEnabled, spaceLabel, modelLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
+import { allowsGraphRecall, toolsEnabled, spaceLabel, modelLabel, type Options, type Preset, type Trait, type Sheet } from "./types";
 
 function Evidence({ id }: { id: string }) {
   const [shown, show] = useState(false);
@@ -290,6 +290,7 @@ export function NewChatDefaults() {
       opts.include_global && "通用特征",
       !toolsEnabled(opts) && "工具关闭",
       opts.summaries_enabled === false && "会话摘要关闭",
+      allowsGraphRecall(opts.scope) && opts.graph_recall === false && "关联检索关闭",
       opts.recall_earlier && opts.scope.mode === "conversation" && "回查早期原文",
     ]
       .filter(Boolean)

@@ -45,9 +45,9 @@ namespace AgentDemo.Checks
             var key = Guid.NewGuid().ToString("N");
             var services = new[] {
                 ModelService.Create(ServiceRole.Primary, endpoint, "First\nSecond", key,
-                    options: new ServiceOptions { Protocol = "responses", Auth = "api-key" }),
+                    options: new ServiceOptions { Protocol = "responses", Auth = "api-key", ContextMaxChars = 24000 }),
                 ModelService.Create(ServiceRole.Secondary, endpoint, "Third\nFourth", "second-" + key,
-                    options: new ServiceOptions { Protocol = "messages" }),
+                    options: new ServiceOptions { Protocol = "messages", ContextMaxChars = 1000 }),
                 ModelService.Create(ServiceRole.Local, "http://localhost:9876/v1", "Loop", "ignored"),
                 ModelService.Create(ServiceRole.Embedding, endpoint + "/vectors", "Vector", "vec-" + key,
                     options: new ServiceOptions { Full = true, Dimensions = 768, SendDimensions = true }),
@@ -58,7 +58,8 @@ namespace AgentDemo.Checks
                         RewriteTimeout = 6, AllowedDomains = "Example.ORG，example.net", BlockedDomains = "news.example.net" }),
                 ModelService.Create(ServiceRole.Mcp, "", "fetch\nnotes", ""),
                 ModelService.Create(ServiceRole.Custom, endpoint, "Extra", "more-" + key,
-                    options: new ServiceOptions { Id = "mine", TokenParameter = "omit", Temperature = "omit" }),
+                    options: new ServiceOptions { Id = "mine", TokenParameter = "omit", Temperature = "omit",
+                        ContextMaxChars = 1_000_000 }),
                 ModelService.Create(ServiceRole.Remote, endpoint + "/mcp", "", "mcp-" + key,
                     options: new ServiceOptions { Id = "notes" }),
             };
@@ -69,6 +70,12 @@ namespace AgentDemo.Checks
             var env = new StringDictionary();
             profile.ApplyTo(env);
             expect(env["LLM_OPTIONS"].Contains("responses") && env["LLM_OPTIONS"].Contains("api-key"), "chat options");
+            expect(env["LLM_OPTIONS"].Contains("\"context_max_chars\":24000") &&
+                   env["LLM_OPTIONS"].Contains("\"max_output_tokens\":4096") &&
+                   !env["LLM_OPTIONS"].Contains(key), "separate input and output budgets without secrets");
+            expect(env["SECONDARY_LLM_OPTIONS"].Contains("\"context_max_chars\":1000") &&
+                   env["DESKTOP_CHAT_SERVICES"].Contains("\"context_max_chars\":1000000") &&
+                   !env["LOCAL_LLM_OPTIONS"].Contains("context_max_chars"), "independent chat budgets and inheritance");
             expect(env["SECONDARY_LLM_OPTIONS"].Contains("messages") &&
                 env["SECONDARY_LLM_EXTRA_MODELS"] == "[\"Fourth\"]", "second service");
             expect(env["EMBEDDING_DIMENSIONS"] == "768" && env["EMBEDDING_ENDPOINT_MODE"] == "full" &&
@@ -135,12 +142,31 @@ namespace AgentDemo.Checks
             expect(window.Services.Items.Count == 7, "built-in services");
             foreach (var s in services)
             {
-                var editor = new ModelEditor(workspace, s.Role, s, new System.Windows.Controls.TextBlock());
+                var loaded = ModelService.Dynamic(s.Role)
+                    ? profile.Added.Single(item => item.Role == s.Role) : profile.Find(s.Role);
+                var editor = new ModelEditor(workspace, s.Role, loaded, new System.Windows.Controls.TextBlock());
                 var saved = editor.ReadSelection();
                 expect(saved.Key == s.Key && saved.Endpoint == s.Endpoint && saved.Models.SequenceEqual(s.Models),
                        "editor round trip");
                 expect(saved.Options.Protocol == s.Options.Protocol && saved.Options.Auth == s.Options.Auth,
                        "protocol round trip");
+                if (ModelService.Chat(s.Role))
+                {
+                    expect(editor.ContextMaxChars.Text == s.Options.ContextMaxChars.ToString() &&
+                           saved.Options.ContextMaxChars == s.Options.ContextMaxChars, "saved input cap in editor");
+                    foreach (var bad in new[] { "0", "999", "1000001", "24000.5", "xx" })
+                    {
+                        editor.ContextMaxChars.Text = bad;
+                        Invalid(() => editor.ReadSelection());
+                    }
+                    editor.ContextMaxChars.Text = " 16000 ";
+                    var adjusted = editor.ReadSelection();
+                    expect(adjusted.Options.ContextMaxChars == 16000 && adjusted.Key == s.Key &&
+                           adjusted.Options.MaxTokens == s.Options.MaxTokens, "adjust only the context cap");
+                    editor.ContextMaxChars.Text = "";
+                    expect(!editor.ReadSelection().Options.Chat().ContainsKey("context_max_chars"),
+                           "clear to inherit the system cap");
+                }
                 if (s.Role == ServiceRole.Search)
                     expect(saved.Options.Pages == 2 && saved.Options.RewriteTimeout == 6 &&
                            saved.Options.AllowedDomains == "example.org,example.net" &&

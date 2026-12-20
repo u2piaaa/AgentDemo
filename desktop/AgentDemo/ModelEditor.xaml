@@ -108,7 +108,11 @@
         </StackPanel>
         <Expander x:Name="Advanced" Header="生成参数" Margin="0,12,0,0">
           <StackPanel>
-            <Label Content="输出上限（1 至 131072）" Target="{Binding ElementName=MaxTokens}"/>
+            <Label Content="输入上下文上限（字符，可留空）" Target="{Binding ElementName=ContextMaxChars}"/>
+            <TextBox x:Name="ContextMaxChars" MaxLength="32" SpellCheck.IsEnabled="False"/>
+            <TextBlock Text="留空沿用系统上限。可填 1000 至 1000000，实际取较小值。多模型对照时按最低上限选取相同资料。"
+                       TextWrapping="Wrap" Foreground="#595C70" FontSize="12" LineHeight="18" Margin="0,4,0,0"/>
+            <Label Content="输出上限（Token，1 至 131072）" Target="{Binding ElementName=MaxTokens}"/>
             <TextBox x:Name="MaxTokens" MaxLength="6"/>
             <StackPanel x:Name="TokenArea">
               <Label Content="上限参数名" Target="{Binding ElementName=TokenParameter}"/>

@@ -20,6 +20,10 @@
 
 旧密钥不会在密码框中回显。只有用途、标识、协议、鉴权、地址模式和地址一致时才能沿用已加密的密钥。修改目标会清空现场输入的密钥。自定义本机模型只接受回环地址，不发送鉴权头。
 
+### 设置输入上下文大小
+
+在主对话、第二对话、本机模型或新增对话服务的「自定义服务 → 生成参数」里，可以单独设置「输入上下文上限（字符）」。留空沿用系统上限。这个限制用于选择历史、工具结果和[关联依据](../memory-workspace/graph-context.md#调整上下文大小)，与「输出上限（Token）」分开。不同文字的 Token 占用不同，请给模型的系统提示、协议和回答留出容量。
+
 ## 源码和服务器部署
 
 在网页的「工作区设置」展开相应服务，选择协议、地址模式和鉴权，复制空白模板。模板选择只在当前页面生成示例。把所需设置写到后端私有 `backend/.env`，按需修改同名行，重启后端。避免向浏览器环境或前端构建脚本提供密钥。初次可用[配置模板](../../backend/.env.example)起步，在仓库根目录执行以下命令可保留已有文件。
@@ -43,10 +47,12 @@ if (-not (Test-Path -LiteralPath 'backend/.env')) {
 
 ### 对话服务协议
 
+可选 `context_max_chars` 取值 1000 至 1000000，只用于本应用的输入整理，不会作为请求参数发给服务。实际取服务限制和全局 `AGENT_CONTEXT_MAX_CHARS` 中较小的值。全局默认值为 48000。多模型比较时对所有模型使用其中最小的上限。
+
 在对应的 `*_OPTIONS` 填写 JSON 对象。示例各自独立，需按实际情况补齐地址、模型和密钥。已有配置请逐组迁移，改地址时同时换成相应密钥。
 
 ```dotenv
-LLM_OPTIONS={"protocol":"responses","endpoint_mode":"base","auth":"auto","max_output_tokens":4096}
+LLM_OPTIONS={"protocol":"responses","endpoint_mode":"base","auth":"auto","max_output_tokens":4096,"context_max_chars":24000}
 SECONDARY_LLM_OPTIONS={"protocol":"messages","endpoint_mode":"full","auth":"x-api-key"}
 LOCAL_LLM_BASE_URL=http://127.0.0.1:8080/v1
 LOCAL_LLM_MODELS=["my-local-model"]

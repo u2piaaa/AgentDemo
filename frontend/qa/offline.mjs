@@ -7,6 +7,7 @@ import app from "../package.json" with { type: "json" };
 import { AxeBuilder } from "@axe-core/playwright";
 import { draftGraph, knowledge } from "./knowledge.mjs";
 import { installedRemote } from "./installed-remote.mjs";
+import { checkGraphRecall } from "./graph-recall.mjs";
 
 const [origin, phase = "first"] = process.argv.slice(2);
 assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -246,6 +247,20 @@ async function restored(page) {
   assert.equal(await page.getByText("原账号中的合成记录").count(), 0);
   console.log("PASS reinstallation, persisted association and original local history after unlink");
   await knowledge(page, { view, scan, picture });
+  await checkGraphRecall({
+    open: async () => {
+      const other = await view(true);
+      const b = (name, root = other) => root.getByRole("button", { name, exact: typeof name === "string" });
+      const q = sel => other.locator(sel);
+      const send = async text => {
+        await q("#chat-input").fill(text);
+        await b("发送消息").click();
+      };
+      return { page: other, ctx: other.context(), q, b, send, scan: name => scan(other, name) };
+    },
+    file: (name, content) => ({ name, buffer: Buffer.from(content), mimeType: "text/plain" }),
+    capture: picture,
+  });
 }
 
 try {

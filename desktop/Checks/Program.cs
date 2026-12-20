@@ -79,6 +79,20 @@ namespace AgentDemo.Checks
                 Expect(ModelProfile.Read(directory).Find(selected.Role).Key == legacy.Key, "migrated DPAPI");
             }
 
+            // Earlier v3 profiles stored an output token limit without an input character limit.
+            var previous = new { Version = 3, Services = new[] {
+                new { Role = ServiceRole.Primary, Endpoint = endpoint, Models = new[] { "Old" },
+                      Key = secret, Options = new { MaxTokens = 6144 } }
+            } };
+            var cipher = ProtectedData.Protect(
+                Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(previous)),
+                Encoding.UTF8.GetBytes("AgentDemo.ModelProfile.1"), DataProtectionScope.CurrentUser);
+            File.WriteAllBytes(saved, cipher);
+            var restored = ModelProfile.Read(directory).Find(ServiceRole.Primary);
+            Expect(restored.Key == secret && restored.Options.MaxTokens == 6144 &&
+                   !restored.Options.Chat().ContainsKey("context_max_chars") &&
+                   cipher.SequenceEqual(File.ReadAllBytes(saved)), "previous v3 inherits input budget without migration");
+
             var service = ModelService.Create(ServiceRole.Primary, endpoint + "/", "One, Two", secret);
             var second = ModelService.Create(ServiceRole.Secondary, endpoint, "Other", secret + "2");
             var embedding = ModelService.Create(ServiceRole.Embedding, endpoint, "Vector", secret + "3");

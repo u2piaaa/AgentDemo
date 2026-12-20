@@ -1,9 +1,9 @@
 import { TaskScope } from "./TaskScope";
 import { displayLabel } from "../runtime/display";
-import { Loader2, X } from "lucide-react";
+import { BookOpen, Loader2, X } from "lucide-react";
 
 import type { Task } from "../../types";
-import { isTaskTerminal, taskEvents, taskProgress, taskResultAnswer } from "./taskUtils";
+import { isTaskTerminal, taskEvents, taskEvidenceLabel, taskProgress, taskResultAnswer } from "./taskUtils";
 
 type TaskListProps = {
   tasks: Task[];
@@ -54,6 +54,7 @@ type TaskCardProps = {
 function TaskCard({ task, isCancelling, onCancel }: TaskCardProps) {
   const canCancel = !isTaskTerminal(task.status);
   const events = taskEvents(task);
+  const evidence = taskEvidenceLabel(task);
   const progress = taskProgress(task.progress);
   const answer = taskResultAnswer(task);
 
@@ -110,6 +111,13 @@ function TaskCard({ task, isCancelling, onCancel }: TaskCardProps) {
           ))}
         </div>
       ) : null}
+      {evidence && (
+        <p className="task-scope">
+          <BookOpen size={14} aria-hidden="true" />
+          {evidence}
+          {task.status === "running" && events.at(-1)?.label === "retrieving_context" && " · 等待生成"}
+        </p>
+      )}
       {answer ? <p className="task-result">{answer}</p> : null}
       {task.error ? <p className="inline-error">{task.error}</p> : null}
       <button

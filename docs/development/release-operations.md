@@ -63,8 +63,11 @@ distinguishes a period-specific office from a past one. The account server in
 2.3.0 uses version 6 as well. Release 2.3.1 uses version 7 for [house names,
 counts and sourced relations](../memory-workspace/family-links.md). Release 2.3.2
 uses version 8 for [house clues](../memory-workspace/house-clues.md) on both the
-desktop and account server. Release 2.3.3 uses version 9 for
-[people, artifacts and local history](../memory-workspace/field-notes.md).
+desktop and account server. Release 2.3.3 uses version 10 for
+[people, artifacts and local history](../memory-workspace/field-notes.md)
+and [graph-assisted context retrieval](../memory-workspace/graph-context.md).
+The earlier 2.3.3 checkpoint used version 9. Before downgrading, finish queued
+tasks and remove any new `context_max_chars` values from provider options.
 These releases change no table or model file. A single-document
 link needs its exact current revision and index. Let the ordinary, unpinned map
 finish indexing first. Use the same backend and web build. Clients older than

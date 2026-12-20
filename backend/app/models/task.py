@@ -17,6 +17,7 @@ TASK_STATUS_STALE = "stale"
 
 TASK_KIND_MANUAL = "manual"
 TASK_KIND_AGENT = "agent"
+EVIDENCE_CHECKPOINT = "_retrieval_checkpoint"
 
 TASK_STATUSES = {
     TASK_STATUS_QUEUED,

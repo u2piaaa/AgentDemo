@@ -37,6 +37,10 @@ function figure(name, caption, directory = pictures) {
 }
 
 function examples(title) {
+  if (title === "让 Agent 沿关系补查原文") return h("div", { className: "demo" },
+    figure("context-linked", "问题只提到北岸服务。应用先定位它的依赖，再从值班名册找到林溪。"),
+    figure("context-original", "打开第二条关联依据，核对值班名册中的原句与版本。"),
+    figure("context-followup", "紧接着追问时，应用会标明沿用了上一问的对象。"));
   if (title === "直接开始工作") return h("div", null,
     h("h3", null, "用一份样例资料试一试"),
     h("p", null, "把下面的句子保存为「候机记录.txt」并导入，输入「松林航空航班确认编号」查找原文。"),
@@ -131,11 +135,16 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 36 : 29);
+  assert.equal(await page.locator("figure img").count(), visitor ? 39 : 32);
+  const linked = page.locator("section").filter({ has: page.getByRole("heading", { name: "让 Agent 沿关系补查原文", exact: true }) });
+  assert.equal(await linked.locator("figure img").count(), 3);
+  assert.match(await linked.locator("figcaption").last().innerText(), /上一问的对象/);
   const localHistory = page.locator("section").filter({ has: page.getByRole("heading", { name: "从人物和家族查到地方史", exact: true }) });
-  assert.equal(await localHistory.locator("figure img").count(), 6);
-  assert.match(await localHistory.locator("figcaption").nth(2).innerText(), /发生于.*居民参与/);
-  assert.match(await localHistory.locator("figcaption").nth(4).innerText(), /显示同段线索/);
+  assert.equal(await localHistory.locator("figure img").count(), 7);
+  assert.match(await localHistory.locator("figcaption").nth(2).innerText(), /器物持有与使用/);
+  assert.match(await localHistory.locator("figcaption").nth(3).innerText(), /发生于.*居民参与/);
+  assert.match(await localHistory.locator("figcaption").nth(5).innerText(), /显示同段线索/);
+  assert.match(await localHistory.locator("figcaption").nth(6).innerText(), /英文家徽/);
   const clues = page.locator("section").filter({ has: page.getByRole("heading", { name: "从词云查看家徽和族语", exact: true }) });
   assert.equal(await clues.locator("figure img").count(), 4);
   assert.match(await clues.locator("figcaption").nth(1).innerText(), /家徽、驻地和族语/);

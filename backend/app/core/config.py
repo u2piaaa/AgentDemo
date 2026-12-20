@@ -22,6 +22,8 @@ class ChatOptions(BaseModel):
     endpoint_mode: EndpointMode = "base"
     auth: AuthMode = "auto"
     max_output_tokens: int | None = Field(None, ge=1, le=131072)
+    # Local prompt packing only. Never sent as a provider-specific API argument.
+    context_max_chars: int | None = Field(None, ge=1000, le=1_000_000)
     token_parameter: Literal["max_tokens", "max_completion_tokens", "omit"] | None = None
     temperature: float | None = Field(None, ge=0, le=2)
     anthropic_version: Literal["2023-06-01", "2026-10-21"] = "2026-10-21"

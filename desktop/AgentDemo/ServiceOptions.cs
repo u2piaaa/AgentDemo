@@ -12,6 +12,7 @@ namespace AgentDemo
         public string Protocol { get; set; } = "";
         public string Auth { get; set; } = "auto";
         public bool Full { get; set; }
+        public int? ContextMaxChars { get; set; }
         public int MaxTokens { get; set; } = 4096;
         public string TokenParameter { get; set; } = "max_tokens";
         public string Temperature { get; set; } = "default";
@@ -51,6 +52,8 @@ namespace AgentDemo
                 throw new ArgumentException("请检查接口类型与鉴权方式。");
             if (ModelService.Dynamic(role) && !IsName(Id))
                 throw new ArgumentException("服务标识用英文字母、数字、横线或下划线，最长 40 个字符。");
+            if (ContextMaxChars is < 1000 or > 1_000_000)
+                throw new ArgumentException("输入上下文上限请留空，或填入 1000 到 1000000 的整数。");
             if (MaxTokens < 1 || MaxTokens > 131072)
                 throw new ArgumentException("输出上限请填入 1 到 131072 的整数。");
             if (Temperature != "default" && Temperature != "omit" &&
@@ -106,6 +109,7 @@ namespace AgentDemo
                 ["max_output_tokens"] = MaxTokens, ["token_parameter"] = TokenParameter,
                 ["anthropic_version"] = Version,
             };
+            if (ContextMaxChars.HasValue) result["context_max_chars"] = ContextMaxChars.Value;
             if (Temperature == "omit") result["temperature"] = null;
             else if (Temperature != "default")
                 result["temperature"] = double.Parse(Temperature, CultureInfo.InvariantCulture);

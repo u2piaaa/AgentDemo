@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import MemoryFact as Fact, MemorySpace, Message, SpaceLink
 from app.services import memory_facts
+from app.services.graph_intent import recognize
 from app.services.memory_extract import (
     LABELS,
     extract,
@@ -295,6 +296,10 @@ async def supporting_documents(
     if not documents:
         return []
     names, person, keys = project_names(query), actor(query), intents(query)
+    relation = recognize(query) if "owner" in keys else None
+    dependency = (
+        relation.start.removeprefix("group:") if relation and relation.first == ("依赖",) else ""
+    )
     quote = quoted_subject(query)
     if quote:
         names.add(quote)
@@ -328,6 +333,12 @@ async def supporting_documents(
         if evidence.get("attachment"):
             return True
         text = doc.title + "\n" + doc.content
+        if dependency and normalize(dependency) in normalize(doc.content) and re.search(
+            r"依赖|\bdepends on\b", doc.content, re.I
+        ):
+            # The original service and its dependency can be relevant even
+            # before an owner has been identified, including with graph off.
+            return True
         if person and normalize(person) not in normalize(text):
             return False
         if names and evidence.get("item_id") not in linked:
