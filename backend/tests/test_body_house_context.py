@@ -103,3 +103,59 @@ def test_syntactic_prefix_stops_before_a_house(lead):
     assert names.keys() == {ROOT, "赤" + ROOT}
     assert names[ROOT]["start_char"] == body.index(ROOT)
     assert names[ROOT]["mentions"] == 1
+
+
+def test_titled_variant_can_preserve_a_rare_spelling_without_combining_documents():
+    anchor = candidate(ROOT, exact=True)
+    expanded = candidate("雾砂的" + ROOT)
+    expanded["evidence"][0]["title"] = expanded["label"] + " 〔初版〕"
+    rare = candidate("雾砂" + ROOT)
+    rows = [rare, anchor, expanded]
+    original = deepcopy(rows)
+    _group_fragments(rows, [], ROOT)
+    assert rows == original
+
+
+@pytest.mark.parametrize(
+    "invalid", ["other", "absent", "hidden", "wrong-kind", "no-span", "mistitled"]
+)
+def test_unattested_qualifier_does_not_validate_another_name(invalid):
+    anchor = candidate(ROOT, exact=True)
+    expanded = candidate("雾砂的" + ROOT)
+    expanded["evidence"][0]["title"] = expanded["label"]
+    rare = candidate("雾砂" + ROOT)
+    if invalid == "other":
+        expanded["label"] = "雾岸的" + ROOT
+    elif invalid == "hidden":
+        expanded["matched"] = False
+    elif invalid == "wrong-kind":
+        expanded["kind"] = "person"
+    elif invalid == "no-span":
+        expanded["evidence"][0]["excerpt"] = "无"
+    elif invalid == "mistitled":
+        expanded["evidence"][0]["title"] += "的亲友"
+    items = [rare, anchor]
+    if invalid != "absent":
+        items.append(expanded)
+    _group_fragments(items, [], ROOT)
+    assert rare["context_for"] == anchor["id"]
+
+
+@pytest.mark.parametrize(
+    "part", ["春野·芦岸讲解", "夏枝·归海请求", "白鸥·云泽陈述", "青舟·江北講解", "云锦·白山陳述"]
+)
+def test_prose_still_belongs_in_passages_after_a_complete_persons_name(part):
+    mention = candidate(part + ROOT)
+    _group_fragments([mention, candidate(ROOT, exact=True)], [], ROOT)
+    assert mention["context_for"] == "house:" + ROOT
+
+
+@pytest.mark.parametrize("part", ["归", "歸", "欠", "此", "群"])
+def test_one_character_grammar_never_overrules_independent_title_or_claim(part):
+    rare = candidate(part + ROOT)
+    _group_fragments([rare, candidate(ROOT, exact=True)], [], ROOT)
+    assert rare["context_for"] == "house:" + ROOT
+    titled = candidate(part + ROOT)
+    titled["evidence"][0]["title"] = titled["label"]
+    _group_fragments([titled, candidate(ROOT, exact=True)], [], ROOT)
+    assert "context_only" not in titled

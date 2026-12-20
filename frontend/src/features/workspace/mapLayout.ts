@@ -33,13 +33,8 @@ export function cloudLayout(
   // A large central label can leave no horizontal opening for the next name.
   // Retry with slightly tighter typography before allowing lower ranks to fill gaps.
   const keep = Math.min(priority, topics.length);
-  // Try the top caption alone before dropping extra lines. A clue must
-  // never shrink a name or push a priority match out of the cloud.
-  const first = captions && captions.size > 1 ? new Map([...captions].slice(0, 1)) : undefined;
   for (const scale of [1, 0.88, 0.76, 0.64, 0.52, 0.4]) {
-    const result = (captions?.size && tryCloud(topics, width, height, keep, scale, captions)) ||
-      (first && tryCloud(topics, width, height, keep, scale, first)) ||
-      tryCloud(topics, width, height, keep, scale);
+    const result = tryCloud(topics, width, height, keep, scale, captions);
     if (result) return result;
   }
   return tryCloud(topics, width, height, 0, 0.4)!;
@@ -55,7 +50,10 @@ function tryCloud(
   const max = topics[0]?.score ?? 1;
   const low = topics[Math.min(topics.length, columns) - 1]?.score ?? 0;
   const gap = small ? 4 : 6;
-  for (const [i, topic] of topics.slice(0, columns).entries()) {
+  const captioned: number[] = [];
+  let captionEnd = columns;
+  for (let i = 0; i < Math.min(topics.length, columns); i++) {
+    const topic = topics[i];
     const maxUnits = scale < 0.55 ? Math.min(12, width / 34) : (small ? 11 : 16);
     const label = shorten(topic.label, maxUnits);
     const intensity = max === low ? 0.46 : Math.sqrt((topic.score - low) / (max - low));
@@ -65,7 +63,8 @@ function tryCloud(
         Math.min(14 + (large - 14) * (0.75 * intensity + 0.25 / (1 + i / 5)), (width - 42) / length(label)),
       ),
     );
-    const caption = captions?.get(topic.id);
+    const caption = i < captionEnd ? captions?.get(topic.id) : undefined;
+    if (caption) captioned.push(i);
     const line = caption ? Math.ceil(length(caption.label + " · " + caption.text) * 12) + 12 : 0;
     const w = Math.max(Math.ceil(length(label) * font) + 10, line);
     const h = Math.max(small ? 38 : 30, Math.ceil(font * 1.34) + (caption ? 18 : 0));
@@ -83,7 +82,15 @@ function tryCloud(
       result.push({ x, y, w, h, topic, label, font, color, caption });
       break;
     }
-    if (i < keep && result.length <= i) return null;
+    if (i < keep && result.length <= i) {
+      // Drop one lowest-ranked clue before shrinking any name. Priority words
+      // never skip a slot, so the prefix before that clue is already packed.
+      const retry = captioned.pop();
+      if (retry === undefined) return null;
+      captionEnd = retry;
+      result.length = retry;
+      i = retry - 1;
+    }
   }
   return result;
 }

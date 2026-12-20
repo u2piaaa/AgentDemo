@@ -50,13 +50,21 @@ export function officeNote(predicate: string) {
   if (predicate === "时任族长" || predicate === "当时任职于") {
     return "仅说明原文所述时期的职务，任期起止及此后情况需另查。";
   }
-  if (predicate === "曾任族长" || predicate === "曾任职于") {
+  if (predicate === "曾任族长" || predicate === "曾任职于" || predicate === "曾任家族骑士") {
     return "原文说明曾任此职，不能据此判断目前是否在任。";
   }
 }
 
+const kinship = new Set(["父亲", "母亲", "儿子", "女儿", "子女", "配偶", "兄弟", "姐妹", "收养", "抚养"]);
+const regionalBelief = new Set(["主要信仰", "居民信奉", "居民曾信奉", "多数居民信奉", "多数居民曾信奉"]);
 const houseTies = new Set(["分支", "联姻", "结盟", "效忠", "封臣", "联合", "敌对", "宣战"]);
 const housePlaces = new Set(["封地", "封地所在", "驻地", "昔日驻地", "来自", "地域关联", "统治", "曾统治"]);
+const personToHouse = new Set([
+  "出身于", "隶属于", "曾隶属于", "当时隶属于", "家族骑士", "曾任家族骑士", "加入", "选择加入", "任职于", "曾任职于", "时任族长", "曾任族长",
+]);
+const houseToPerson = new Set(["族长", "现任族长"]);
+const allegiance = new Set(["效忠", "封臣", "结盟", "敌对"]);
+const personalItems = new Set(["使用过", "曾手持", "曾持有", "交付", "收到", "获赠", "赠出"]);
 
 // Group the actual edges in the current projection. Filtering by predicate
 // alone would also include e.g. a person's allegiance to the selected house.
@@ -72,14 +80,36 @@ export function relationChoices({ nodes, edges }: BodyProjection) {
     if (new Set(statements.map(e => e.predicate)).size > 1) groups.set(name, { note, edges: statements });
   }
   add("历史与期间任职", "", e => !!officeNote(e.predicate));
+  add("亲属与抚养", "收养或抚养不能证明血缘关系。", e =>
+    kinds.get(e.left) === "person" && kinds.get(e.right) === "person" && kinship.has(e.predicate));
+  add("人物与家族", "效忠或任职不代表血缘关系。", e => {
+    // Current heads are recorded as house → person. Former or dated
+    // roles point the other way. Never reverse an edge to fit a group.
+    if (kinds.get(e.left) === "person" && house(e.right)) return personToHouse.has(e.predicate) || allegiance.has(e.predicate);
+    if (house(e.left) && kinds.get(e.right) === "person") return houseToPerson.has(e.predicate) || allegiance.has(e.predicate);
+    return false;
+  });
   add("家族往来", "仅列家族之间的明确关系。",
     e => houseTies.has(e.predicate) && house(e.left) && house(e.right));
   add("家族与地点", "地点关联不代表领有，请核对原词。",
     e => housePlaces.has(e.predicate) && ((house(e.left) && place(e.right)) || (place(e.left) && house(e.right))));
+  add("地方史与人文", "居民参战不等于当地发生战事。信仰范围以原文为准。", e => {
+    if (e.predicate === "发生于") return kinds.get(e.left) === "event" && place(e.right);
+    if (e.predicate === "居民参与") return place(e.left) && kinds.get(e.right) === "event";
+    if (e.predicate === "起源于") return kinds.get(e.left) === "culture" && place(e.right);
+    return place(e.left) && kinds.get(e.right) === "culture" && regionalBelief.has(e.predicate);
+  });
   add("家徽与族语", "", e => house(e.left) && (
     (e.predicate === "家徽" && kinds.get(e.right) === "object") ||
     (e.predicate === "族语" && kinds.get(e.right) === "culture")
   ));
+  add("器物持有与使用", "使用或交接不能证明当前归属。", e => {
+    if (kinds.get(e.right) !== "object") return false;
+    const actor = kinds.get(e.left);
+    if (e.predicate === "持有") return actor === "person" || actor === "house" || actor === "group";
+    if (e.predicate === "祖传器物" || e.predicate === "昔日祖传器物") return actor === "house";
+    return actor === "person" && personalItems.has(e.predicate);
+  });
   return { names: [...groups.keys(), ...exact], groups };
 }
 
@@ -154,12 +184,23 @@ function readable(e: BodyEvidence) {
     e.start >= 0 && e.end === e.start + Array.from(e.excerpt).length;
 }
 
+const areaTopics = ["史事", "文化", "领地", "人物", "器物"] as const;
+const readingOrder: Partial<Record<BodyNode["kind"], readonly (typeof articleTopics[number])[]>> = {
+  house: articleTopics, region: areaTopics, place: areaTopics,
+  person: ["史事", "人物", "器物", "领地", "文化"],
+  object: ["人物", "器物", "史事", "文化", "领地"],
+  event: ["人物", "领地", "史事", "文化", "器物"],
+};
+
 // Same-title articles are reading leads, separate from entity descriptions
 // and relationships. The passage itself may discuss another subject.
 export function articleReadings(node: BodyNode) {
   const rows = node.article_passages;
-  if (node.kind !== "house" || !rows?.length) return [];
-  return articleTopics.flatMap(topic => {
+  const topics = readingOrder[node.kind];
+  if (!topics || !rows?.length) return [];
+  const legacyHouse = node.kind === "house" && !node.id.includes(":") && node.id.trim();
+  if (!legacyHouse && (!node.id.startsWith(node.kind + ":") || !node.id.slice(node.kind.length + 1).trim())) return [];
+  return topics.flatMap(topic => {
     const sources = rows.filter(row => row.topic === topic && readable(row.evidence))
       .slice(0, 2).map(row => row.evidence);
     return sources.length ? [{ topic, sources }] : [];
@@ -186,15 +227,48 @@ export function houseClues(node: BodyNode) {
 }
 
 const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+// Preserve a continuous piece of the source. In “a bronze bell on a blue
+// field” the field is the background. The unabridged clue remains in the card.
+function emblemSubject(text: string, limit: number): string | undefined {
+  const ground = /\s+(?:set )?(?:on|upon|against|over)\s+\S/i.exec(text);
+  if (!ground) return;
+  const before = text.slice(0, ground.index);
+  // A participle can come before the subject (“a flying bird”) as well
+  // as after it (“a bird flying”). Only stop once a noun can precede it.
+  const qualifiers = /\s+(?:with|carrying|holding|bearing|flying|breathing|standing|running)(?=\s|$)/gi;
+  const detail = Array.from(before.matchAll(qualifiers)).find(m => !/^(?:a|an|the)$/i.test(before.slice(0, m.index)));
+  const part = before.slice(0, detail?.index).replace(/[,;:\s]+$/, "");
+  // Inverted descriptions and compound fields can put the motif at the end.
+  if (!part || /^(?:a|an|the|on|upon|against|over)$|\b(?:field|background|ground)\b|[,;:]/i.test(part)) return;
+  if (part.length < limit) return part + "…";
+  const words = part.match(/\S+$/);
+  if (!words) return;
+  // Prefer an intact final noun, with its nearest modifier if it also fits.
+  const tail = part.slice(2 - limit);
+  const boundary = /\s/.test(part.at(1 - limit)!) ? 0 : tail.search(/\s/);
+  const whole = boundary < 0 ? "" : tail.slice(boundary).trimStart();
+  if (whole) return "…" + whole + "…";
+  // A word that does not fit is more recognizable by its start.
+  return words.index ? "…" + words[0].slice(0, limit - 2) + "…" : part.slice(0, limit - 1) + "…";
+}
+
 function shortClue({ predicate, value }: HouseFact) {
   const text = value.trim();
-  // The motif often finishes a long description. Keep a literal tail
-  // (or the start of a name/motto), preferring whole words where possible.
+  // Keep complete graphemes and signal omissions at each truncated end.
   const chars = graphemes ? Array.from(graphemes.segment(text), part => part.segment) : Array.from(text);
   const limit = /^[\x20-\x7e]+$/.test(text) ? 13 : 8;
   if (chars.length <= limit) return text;
   if (predicate === "家徽") {
+    if (limit === 13) {
+      const subject = emblemSubject(text, limit);
+      if (subject) return subject;
+    }
     const tail = chars.slice(-limit + 1).join("");
+    if (limit === 8) {
+      // Skip stranded particles, partial color names and counting words.
+      const motif = tail.replace(/^(?:[\u3400-\u9fff]{0,2}色的|上的|的)?(?:一[只隻头頭匹面])?/, "");
+      if (motif !== tail && Array.from(motif).length >= 2) return "…" + motif;
+    }
     const clipped = /[a-z'-]/i.test(chars.at(-limit)!) ? tail.replace(/^[a-z'-]+\s+/i, "") : tail;
     return "…" + (clipped.trimStart() || tail);
   }

@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from heapq import nsmallest
 
+from app.services.body_held_item import holding_stem
 from app.services.body_house_names import house_breaks, house_shape, named_branch, unnamed_house
 
 
@@ -158,7 +159,10 @@ def classify_label(label: str) -> str:
             return "region"
         if first.endswith(_COMPOUND_PLACE):
             return "place"
-    if 2 <= len(words) <= 4 and all(_EN_CAPITALS.fullmatch(w) or w in _CONNECT for w in words):
+    if 2 <= len(words) <= 4 and all(
+        _EN_CAPITALS.fullmatch(w) or w in _CONNECT or (i == 1 and w == "I" and len(words) == 3)
+        for i, w in enumerate(words)
+    ):
         return "person"
     return "topic"
 
@@ -221,7 +225,7 @@ _ZH_WORDS = r"""
 保护 登上 坐上 推上 围绕 争夺(?!战) 召开 取代 投靠 侍奉 效力于? 指责 反抗 说服
 拜访 会合 见到 带回 签订 守住 命令 杀死 击杀 打败 死于 去世 曾用
 担任 成为 继承 获得 发现 拥有 使用 名为 名叫 称为 叫做 又名 庆祝 举行 参加 爆发
-献上 带着 携带 手持 佩戴 铸造 拔出 射落 拿起 守着 留下 传说 记载 用于 认为 以及
+献上 带着 携带 手持 持有 佩戴 佩带 佩帶 挥舞 揮舞 铸造 拔出 射落 拿起 守着 留下 传说 记载 用于 认为 以及
 之前 之后 期间 当时 这里 他们 我们 他的 她的 后来 随后 常年 主要 古老 祖传
 还要 还高 还大 更高 更大 更为 起来比 比起 许多 无数 据说 另外 尊称 参与
 拒绝 指挥 任命 同意 提出 告诉 组成 信奉 按照 死后 可能 在场
@@ -314,6 +318,39 @@ _ZH_CULTURE_ACTION = re.compile(
     r"(?=[\u3400-\u9fff]{0,12}(?:信仰|风俗|习俗|传统|仪式|教)$)"
 )
 _ZH_EVENT_INTRO = re.compile(r"(?:发生过?|经历过?|此[次场]|过(?=第[一二三四五六七八九十百]+次))")
+_ZH_BATTLE_DESCRIPTION = re.compile(
+    r"(?:(?:初|早|前|中|后|晚|末)期|[大小][规規]模|地方性?|首次)"
+    r"(?:战役|战事|起义|叛乱)|收尾之战"
+)
+_ZH_RIVER_SITE = re.compile(
+    r"([\u3400-\u9fff]{2,7}[郡州省])?([\u3400-\u9fff]{1,6}河)"
+    r"((?:区域|流域)(?:发生|爆发|打[响響])?)?"
+)
+_ZH_FORD = re.compile(r"的(?:一[个個处處])?渡口")
+_ZH_DISTRICT = re.compile("[郡州省]")
+_ZH_RELATIVE_RIVER = re.compile(
+    r"附近|[以之境]外|[以之][东西東南北]|[东西東南北][面侧边側邊]|^[外旁近经]"
+)
+
+
+def _river_site(label, before, after_region, text, start, heading):
+    # An administrative suffix can be part of the river's own name. Require
+    # both a location cue and a ford or basin, or an explicit possessive.
+    if not after_region and before not in {"在", "于", "位于"}:
+        return None
+    match = _ZH_RIVER_SITE.fullmatch(label)
+    if not match or (not match[3] and not _ZH_FORD.match(text, start + len(label))):
+        return None
+    area, river = match[1] or "", match[2]
+    if _ZH_RELATIVE_RIVER.search(river) or _ZH_DISTRICT.search(river):
+        return None
+    if after_region:
+        return ("", river) if not area else None
+    if not area or len(river) < 3 or _ZH_DISTRICT.search(area[:-1]):
+        return None
+    if same_spelling(area + river, heading):
+        return "", area + river
+    return area, river
 
 
 def _generic_object(text: str, start: int, end: int, label: str, before: str) -> bool:
@@ -351,9 +388,20 @@ def _chinese(source, add, heading, branches):
         cursor, previous = cut.end(), cut[0]
         if not 2 <= cut.start() - start <= 20:
             continue
-        label = text[start : cut.start()]
-        if label in _ZH_STOP or label != label.strip("·•・"):
+        # The same duration can follow a possession declaration and a verb.
+        source_cue = before
+        if before == "是" and text[max(0, start - 4) : start].endswith(("的佩剑是", "的佩劍是")):
+            source_cue = "持有"
+        label = holding_stem(source_cue, text[start : cut.start()])
+        if len(label) < 2 or label in _ZH_STOP or label != label.strip("·•・"):
             continue
+        # Match the whole rank before a final 后 can look like a time word.
+        # A title by itself, or one embedded in another name, is not enough.
+        if label.endswith(("王后", "王妃", "男爵")) and _FULL_NAME.fullmatch(label[:-2]):
+            label = label[:-2]
+        if label.startswith(("此前", "昔日", "过去", "過去")) and _FULL_NAME.fullmatch(label[2:]):
+            start += 2
+            label = label[2:]
         # Split only with independent evidence for both halves. A single
         # motion character can be the beginning of the actual place name.
         if (
@@ -416,6 +464,22 @@ def _chinese(source, add, heading, branches):
             label = label[:-1]
         if label in _ZH_STOP or _ZH_GENERIC.fullmatch(label):
             continue
+        if "河" in label:
+            after_region = (
+                start == after_place and classify_label(text[place_start : start - 1]) == "region"
+            )
+            if site := _river_site(label, before, after_region, text, start, heading):
+                area, label = site
+                if area:
+                    end = start + len(area)
+                    add(start, source[start:end], "region")
+                    excluded.add(source[start:end])
+                    start = end
+                elif after_region:
+                    excluded.add(source[place_start : start - 1])
+                # Recounting raw substrings would move the river's evidence
+                # to a preceding namesake battle and count it twice.
+                excluded.add(source[start : start + len(label)])
         kind = classify_label(label)
         if kind in {"culture", "event"}:
             if kind == "culture" and (verb := _ZH_CULTURE_ACTION.search(label)):
@@ -433,6 +497,14 @@ def _chinese(source, add, heading, branches):
                 start += 1
                 label = label[1:]
             if label in _ZH_STOP or _ZH_UNNAMED.fullmatch(label):
+                continue
+            if (
+                kind == "event"
+                and _ZH_BATTLE_DESCRIPTION.fullmatch(label)
+                and source[start : start + len(label)] != heading
+                and before not in {"名为", "称为", "又名", "叫做"}
+                and not before.endswith(("“", "「", "『", "‘", '"'))
+            ):
                 continue
         if kind == "house" and (
             label[:-2] in _ZH_AREA or (label.endswith("家族") and unnamed_house(label))
@@ -525,9 +597,22 @@ def _chinese(source, add, heading, branches):
 
 _WORD = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9_]+(?:[-’'][A-Za-zÀ-ÖØ-öø-ÿ0-9_]+)*")
 _EN_CODE = re.compile("[0-9_]")
-_AMBIGUOUS_ROLES = {"steward", "admiral", "chancellor", "marshal", "lords", "ladies"}
+_AMBIGUOUS_ROLES = {
+    "steward",
+    "admiral",
+    "chancellor",
+    "marshal",
+    "lords",
+    "ladies",
+    "baroness",
+    "viscount",
+    "viscountess",
+    "marquess",
+    "marchioness",
+}
 _JURISDICTION = re.compile(r" (?:of|and) (?:the )?(.+?)(?= and |$)")
-_EN_TWO_NAMES = re.compile(r" [A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+ [A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+")
+_EN_TWO_NAMES = re.compile(r" [A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+ (?:I )?[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ'’A-Z-]+")
+_SURNAME_BEFORE_VERB = re.compile(r" (?:is|was|hails from|served as)\b")
 _EN_POSSESSIVE_NOUN = {"end", "rest", "reach", "sons", "son", "daughters", "daughter", "heirs"}
 _ROLE = set(
     "lord lady ser sir king queen prince princess duke duchess captain general commander "
@@ -591,7 +676,7 @@ _EN_DEFINITION = re.compile(
     r"(greatsword|longsword|broadsword|sword|axe|dagger|spear|blade|shield|"
     r"settlement|lake|city|fortress|castle|island|temple|region|province|"
     r"order|regiment|guild|fleet|brotherhood|military arm|title)"
-    r"(?=$|[.,;:!?\r\n\0]| (?:of|in|and|that|which|near|on|to|from|for|with|granted|named|located|used)\b)",
+    r"(?=$|[.,;:!?\r\n\0]| (?:of|in|and|that|which|near|on|to|from|for|with|granted|named|located|owned|used)\b)",
     re.I,
 )
 _EN_NAMED = re.compile(r"\b(?:sword|blade|dagger|axe|spear|shield) (?:named|called) $", re.I)
@@ -648,6 +733,8 @@ def _english(text, add):
             )
         if (key in _EN_STOP and not ordinal) or not 2 <= len(value) <= 36:
             continue
+        if key == "consort" and text[max(0, start - 7) : start].endswith(("Queen ", "Prince ")):
+            continue
         if (key in _AMBIGUOUS_ROLES or key == "meeting") and _EN_TWO_NAMES.match(text, offset):
             continue
         if not value.isalpha() and _EN_CODE.search(value):
@@ -671,6 +758,10 @@ def _english(text, add):
                 if not following or following[0].casefold() in _EN_KINDS:
                     break
                 continue
+            if word[0] == "I" and offset == token.end() and cursor == offset + 2:
+                # Regnal I, like II or III, must remain between the names.
+                # Do not accept isolated initials or a trailing pronoun.
+                continue
             if word[0] in _CONNECT:
                 # Distinguish "House of <compound name>" from a named family
                 # followed by the location of its seat ("House <name> of ...").
@@ -685,6 +776,14 @@ def _english(text, add):
                 offset = cursor
                 break
             if word[0].casefold() in _EN_STOP or not _EN_CAPITALS.fullmatch(word[0]):
+                # A surname like King can follow a given name in a direct
+                # biography. A following title and another name must stay apart.
+                if (
+                    word[0].istitle()
+                    and word[0].casefold() in _ROLE
+                    and _SURNAME_BEFORE_VERB.match(text, cursor)
+                ):
+                    offset = cursor
                 break
             offset = cursor
             # A title-case phrase after a person's/family's possessive is

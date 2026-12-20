@@ -593,14 +593,15 @@ async def body_map(
 # Do not change its identity, counts, or graph. The cloud offers its original
 # passage separately when there is little independent support for that name.
 _GRAMMAR = re.compile(
-    r"^(?:[如同因比向受使且但若当當给給致经經由被据據自与與非指称稱说說对對除命让讓即]"
+    r"^(?:[如同因比向受使且但若当當给給致经經由被据據自与與非指称稱说說对對除命让讓即归歸欠此群]"
     r"|[一二三四五六七八九十百千两兩数數几幾多共]{1,6}[名位个個部支次年]?"
     r"|一半|一方|一如|[唯仅僅]一?|世仇|前朝|宗主|新?盟友|直系|[后後]代)$"
 )
 _ENDING = re.compile(
     r"(?:自|同|[为為]|[给給]|[说說]|[获獲]|除|比|让|讓|借|受|指|命|借助|[内內]|[后後]|"
     r"[曾正]在|以[后後]|年[来來]|[时時]代|[纪紀]元|[当當]|[来來]|希望|"
-    r"[着著]|似乎|[试試][图圖]|[没沒]有|以[为為]|[应應][该該]|[可才]以|乃至|直到)$"
+    r"[着著]|似乎|[试試][图圖]|[没沒]有|以[为為]|[应應][该該]|[可才]以|乃至|直到|"
+    r"[讲講]解|[请請]求|[陈陳]述|介[绍紹]|回[忆憶]|[谈談][论論]|提及|描[写寫])$"
 )
 _NAME_PARTS = re.compile(r"[\u3400-\u9fff·•・]+家族")
 
@@ -619,19 +620,23 @@ def _group_fragments(nodes, edges, query: str) -> None:
         and _NAME_PARTS.fullmatch(n["label"])
         and any(n["label"] in ref["excerpt"] for ref in n["evidence"])
     ]
+    # An independently titled qualifier may also be written without 的.
+    # Only protect that literal spelling in this view. Never merge the names.
+    titled = {
+        n["label"]
+        for n in houses
+        if any(
+            n["label"] in ref["excerpt"]
+            and re.split(r"[\s〔【(\[（]", ref["title"].strip(), maxsplit=1)[0] == n["label"]
+            for ref in n["evidence"]
+        )
+    }
     roots = {}
     for n in sorted(houses, key=lambda row: len(row["label"])):
         label = n["label"]
         # An unfiltered family cloud needs independent backing for a shorter
         # name. The presence of another one-off fragment is not enough.
-        supported = (
-            n["id"] in independent
-            or bool(n.get("house_facts"))
-            or any(
-                re.split(r"[\s〔【(\[（]", ref["title"].strip(), maxsplit=1)[0] == label
-                for ref in n["evidence"]
-            )
-        )
+        supported = n["id"] in independent or bool(n.get("house_facts")) or label in titled
         if query:
             if n["exact"] and normalize(label) == query:
                 roots[label] = n["id"]
@@ -647,7 +652,11 @@ def _group_fragments(nodes, edges, query: str) -> None:
         if not suffix:
             continue
         lead = label[: -len(suffix)]
-        if lead.endswith(("的", "·", "•", "・")) or classify_label(lead) in {"region", "place"}:
+        if (
+            lead.endswith(("的", "·", "•", "・"))
+            or classify_label(lead) in {"region", "place"}
+            or (len(lead) >= 2 and lead + "的" + suffix in titled)
+        ):
             continue
         if (
             _GRAMMAR.fullmatch(lead)

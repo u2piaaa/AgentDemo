@@ -857,6 +857,72 @@ it("keeps explicit statements but never carries a predicate to the next focus or
   expect(button("查看关系依据 飞星社 驻地 浮筏港")).toBeTruthy();
 });
 
+it("records the chosen office and handover across grouped views, then resets on return or a source change", async () => {
+  const house = linked("帘羽家族", "house");
+  const keeper = linked("霞璇·帘羽", "person");
+  const staff = linked("云阶杖", "object");
+  const origin = link(keeper, "出身于", house, "霞璇·帘羽出身于帘羽家族。");
+  const post = link(keeper, "曾任族长", house, "霞璇·帘羽曾任帘羽家族族长。");
+  const holds = link(keeper, "持有", staff, "霞璇·帘羽持有云阶杖。");
+  const sent = link(keeper, "交付", staff, "霞璇·帘羽把云阶杖交给守塔人。");
+  const result = { ...sample(), nodes: [house, keeper, staff], edges: [origin, post, holds, sent] };
+  const fetch = async (node: BodyNode) => (await request("GET", { focus: node.id, tag: "晨卷" })).finish(result);
+  render(<BodyPanel space="s" view="graph" entry={{ ...first, focus: house.id, tag: "晨卷" }} />);
+  await fetch(house);
+  fireEvent.change(relation(), { target: { value: "人物与家族" } });
+  expect(relation().value).toBe("人物与家族");
+  fireEvent.click(button("查看关系依据 霞璇·帘羽 曾任族长 帘羽家族"));
+  fireEvent.click(button("聚焦 霞璇·帘羽"));
+  await fetch(keeper);
+  expect(relation().value).toBe("");
+  fireEvent.change(relation(), { target: { value: "器物持有与使用" } });
+  expect(relation().value).toBe("器物持有与使用");
+  fireEvent.click(button("查看关系依据 霞璇·帘羽 交付 云阶杖"));
+  fireEvent.click(button("聚焦 云阶杖"));
+  await fetch(staff);
+  expect(relation().value).toBe("");
+  fireEvent.click(button("沿途依据"));
+  expect(step(1).getByText("反向查看")).toBeTruthy();
+  expect(step(1).getByRole("blockquote").textContent).toBe(post.evidence[0].excerpt);
+  expect(step(2).queryByText("反向查看")).toBeNull();
+  expect(step(2).getByRole("blockquote").textContent).toBe(sent.evidence[0].excerpt);
+  fireEvent.click(button("回到 霞璇·帘羽"));
+  await fetch(keeper);
+  expect(relation().value).toBe("");
+  fireEvent.change(relation(), { target: { value: "器物持有与使用" } });
+  tag("暮卷");
+  expect(toggle()).toBeNull();
+  expect(screen.queryByText(/使用或交接不能证明/)).toBeNull();
+  await (await request("GET", { focus: keeper.id, tag: "暮卷" })).finish({ ...result, edges: [holds] });
+  expect(relation().value).toBe("");
+  expect(screen.queryByRole("option", { name: "器物持有与使用" })).toBeNull();
+});
+
+it.each(["cloud", "graph"] as const)("restores a filtered %s neighbourhood in place and suppresses stale notices", async view => {
+  const near = link(island, "同段出现", port, "流光岛起雾。浮筏港的运价暂时不变。", true);
+  const params = { focus: island.id, kind: "place", tag: "晨卷" };
+  render(<BodyPanel space="s" view={view} entry={{ ...first, ...params, view }} />);
+  await (await request("GET", params)).finish({ ...arrival, edges: [near] });
+  fireEvent.click(explicit());
+  fireEvent.click(button("查找邻居"));
+  neighborSearch("浮筏");
+  expect(screen.queryByRole("button", { name: "显示同段线索" })).toBeNull();
+  await advance(250);
+  await (await request("GET", { ...params, neighbor: "浮筏" })).finish({ ...arrival, edges: [near] });
+  expect(screen.getByText("本图没有明确关系，已隐藏 1 条同段线索。")).toBeTruthy();
+  expect(screen.queryByText("当前范围内未找到相连的实体。")).toBeNull();
+  fireEvent.click(button("显示同段线索"));
+  expect(explicit().checked).toBe(false);
+  expect(neighborInput().value).toBe("浮筏");
+  expect((screen.getByLabelText("实体类别") as HTMLSelectElement).value).toBe("place");
+  expect((screen.getByLabelText("按来源标签筛选") as HTMLSelectElement).value).toBe("晨卷");
+  expect(button("选择实体 浮筏港")).toBeTruthy();
+  expect(button("查看关系依据 流光岛 同段出现 浮筏港")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "显示同段线索" })).toBeNull();
+  await advance(300);
+  expect(pending).toHaveLength(0);
+});
+
 it("requests direct neighbours outside the current projection without losing the focus, scope or trail", async () => {
   const rite = linked("Woven Glow", "culture");
   const festival = link(port, "起源地", rite, "浮筏港是 Woven Glow 的起源地。");

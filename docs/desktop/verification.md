@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.3.3
+
+在隔离数据库中保存《沿海纪事》，用 Chrome 选择四组新关系、检查战场和居民两种箭头、查看地方信仰对应的英文原句，并在 320 像素宽度隐藏和恢复同段线索。英文家徽提示必须包含图案词，完整描述与证据的位置也要一致。[步骤与测试记录](../memory-workspace/field-notes.md#验收记录)
+
 ## 2026-12-20 · Windows 2.3.2
 
 用 Chrome 实际保存两篇笔记，限定到各自标签，逐条打开家徽、族语、驻地及七类同名条目出处。检查 Unicode 高亮、Esc 回到原位置、320 像素宽度和可访问性。另验证同段线索与当前称谓分离，忽略跨空间或旧版本的文章。[练习正文、测试过程与结果](../memory-workspace/house-clues.md#验收记录)

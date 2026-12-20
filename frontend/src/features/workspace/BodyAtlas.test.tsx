@@ -271,6 +271,40 @@ it("opens same-title article passages by theme without asserting a fact, includi
   expect(screen.queryByRole("button", { name: "查同名条目" })).toBeNull();
 });
 
+it("opens region and object readings in both views without treating a passage as a relationship", () => {
+  const props = { ...params(), onAsk: vi.fn(), onLimit: vi.fn() };
+  const lead = (title: string, excerpt: string) => ({
+    ...seat.evidence, title, excerpt, start: 27, end: 27 + Array.from(excerpt).length,
+  });
+  const migration = lead("栖潮原 · 异本", "相传曾有三支商队穿过栖潮原。🌱");
+  const custom = lead("栖潮原 · 志略", "沿岸居民在云节放灯。");
+  const bearer = lead("翠羽弓 · 图说", "传说中曾有人将它交给塘风。");
+  const region: BodyNode = { ...ledger("region:栖潮原", "栖潮原", "region"), article_passages: [
+    { topic: "家徽", evidence: emblem.evidence }, { topic: "文化", evidence: custom },
+    { topic: "史事", evidence: migration },
+  ] };
+  const bow: BodyNode = { ...ledger("object:翠羽弓", "翠羽弓", "object"), article_passages: [
+    { topic: "族语", evidence: saying.evidence }, { topic: "人物", evidence: bearer },
+  ] };
+  const { rerender } = render(<BodyAtlas {...props} data={{ nodes: [region], edges: [] }} focus={region.id} />);
+  expect(by("查同名条目").textContent).toBe("查同名条目史事 · 文化");
+  fireEvent.click(by("查同名条目"));
+  expect(panel().getByRole("blockquote").textContent).toBe(migration.excerpt);
+  fireEvent.change(panel().getByLabelText("同名条目主题"), { target: { value: "文化" } });
+  fireEvent.click(by("查看同名条目原文 栖潮原 · 志略 第3版"));
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(custom);
+  rerender(<BodyAtlas {...props} view="cloud" data={{ nodes: [bow], edges: [] }} focus={bow.id} />);
+  expect(by("查同名条目").getAttribute("aria-expanded")).toBe("false");
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  fireEvent.click(by("查同名条目"));
+  expect(panel().getByRole("blockquote").textContent).toBe(bearer.excerpt);
+  expect(panel().getByText(/未据此连线/)).toBeTruthy();
+  expect(panel().queryByText(/族语|家徽|栖潮原/)).toBeNull();
+  expect(panel().queryByRole("button", { name: /只看此文|提问|查看关系依据/ })).toBeNull();
+  expect(props.onAsk).not.toHaveBeenCalled();
+  expect(props.onLimit).not.toHaveBeenCalled();
+});
+
 it("keeps article leads separate from direct evidence and unmounts them when reading an edge", () => {
   const props = { ...params(), focus: reed.id };
   const family: BodyNode = { ...reed, house_facts: [seat], article_passages: [
@@ -338,6 +372,61 @@ it("groups explicit family ties and places by both endpoint kinds while keeping 
   expect(select.hasAttribute("aria-describedby")).toBe(false);
   selectRelation("同段出现");
   expect(labels()).toHaveLength(2);
+});
+
+it("keeps each person's incoming and outgoing roles separate from ownership and co-mentions", () => {
+  const props = { ...params(), focus: rider.id, onFollow: vi.fn() };
+  const staff = ledger("staff", "岚灯杖", "object");
+  const lead = entry(reed, "现任族长", rider);
+  const oath = entry(rider, "效忠", silk);
+  const used = entry(rider, "使用过", staff);
+  const gave = entry(rider, "交付", staff);
+  const projection = { nodes: [...ledgerNodes, staff], edges: [
+    lead, oath, used, gave, entry(rider, "出身于", reef), entry(rider, "曾持有", staff, true),
+    entry(staff, "文中对译", reef),
+  ] };
+  const { rerender } = render(<BodyAtlas {...props} data={projection} />);
+  const relation = screen.getByLabelText("关系类型") as HTMLSelectElement;
+  selectRelation("人物与家族");
+  expect(labels()).toEqual(["查看关系依据 织苇家族 现任族长 飞穗·织苇", "查看关系依据 飞穗·织苇 效忠 绒蹄家族"]);
+  expect(screen.getByText("效忠或任职不代表血缘关系。").id).toBe(relation.getAttribute("aria-describedby"));
+  fireEvent.click(by("查看关系依据 织苇家族 现任族长 飞穗·织苇"));
+  expect(panel().getByRole("blockquote").textContent).toBe(lead.evidence[0].excerpt);
+  selectRelation("器物持有与使用");
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  expect(screen.getByText("使用或交接不能证明当前归属。").id).toBe(relation.getAttribute("aria-describedby"));
+  expect(labels()).toEqual(["查看关系依据 飞穗·织苇 使用过 岚灯杖", "查看关系依据 飞穗·织苇 交付 岚灯杖"]);
+  fireEvent.click(by("查看关系依据 飞穗·织苇 交付 岚灯杖"));
+  fireEvent.click(by("打开原文 铜羽册 第2版"));
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(gave.evidence[0]);
+  fireEvent.click(by("聚焦 岚灯杖"));
+  expect(props.onFollow).toHaveBeenCalledExactlyOnceWith(staff.id, gave);
+  rerender(<BodyAtlas {...props} focus={staff.id} data={projection} />);
+  expect(relation.value).toBe("");
+  expect(screen.queryByText(/不能证明当前归属/)).toBeNull();
+  selectRelation("使用过");
+  expect(labels()).toEqual(["查看关系依据 飞穗·织苇 使用过 岚灯杖"]);
+});
+
+it.each(["region", "place"] as const)("distinguishes a %s's residents from the site and named participants", kind => {
+  const site = { ...basin, kind };
+  const fair = ledger("fair", "草灯会", "event");
+  const people = entry(site, "居民参与", fair);
+  const data = { nodes: [site, reef, fair, rider], edges: [
+    people, entry(fair, "发生于", reef), entry(rider, "参与", fair), entry(fair, "居民参与", site, true),
+  ] };
+  render(<BodyAtlas {...params()} focus={fair.id} data={data} />);
+  const note = "居民参与了这件事。具体参与者和发生地点需另查原文。";
+  selectRelation("居民参与");
+  expect(labels()).toEqual(["查看关系依据 鼓禾原 居民参与 草灯会"]);
+  fireEvent.click(by("查看关系依据 鼓禾原 居民参与 草灯会"));
+  expect(panel().getByText(note)).toBeTruthy();
+  expect(panel().getByRole("blockquote").textContent).toBe(people.evidence[0].excerpt);
+  for (const verb of ["发生于", "参与", "同段出现"]) {
+    selectRelation(verb);
+    fireEvent.click(panel().getByRole("button", { name: /查看关系依据/ }));
+    expect(panel().queryByText(note)).toBeNull();
+  }
 });
 
 it("counts distinct applicable verbs only, reads the selected incoming edge and clears grouping on focus change", () => {
@@ -503,6 +592,40 @@ it("clears both the local explicit-only filter and the controlled category from 
   fireEvent.click(by("清除图内筛选"));
   expect(change).toHaveBeenCalledExactlyOnceWith("");
   expect(by("查看关系依据 霜织台 同段出现 逐灯者")).toBeTruthy();
+});
+
+it("explains an all-dotted graph and restores just the hidden co-mentions without changing the scope", () => {
+  const props = { ...params(), browse: { kind: "event", change: vi.fn() } };
+  const fair = ledger("fair", "草灯会", "event");
+  const festival = ledger("festival", "春汛祭", "event");
+  const near = entry(basin, "同段出现", fair, true);
+  const dotted = { nodes: [basin, fair, festival], edges: [near, entry(festival, "同段出现", basin, true)] };
+  const { rerender } = render(<BodyAtlas {...props} data={dotted} />);
+  expect(screen.getByText("本图仅有 2 条同段线索，请核对原文。").getAttribute("role")).toBe("status");
+  expect(screen.queryByRole("button", { name: "显示同段线索" })).toBeNull();
+  fireEvent.click(by("查看关系依据 鼓禾原 同段出现 草灯会"));
+  const only = screen.getByRole("checkbox", { name: "只看明确关系" }) as HTMLInputElement;
+  fireEvent.click(only);
+  const hidden = screen.getByText("本图没有明确关系，已隐藏 2 条同段线索。");
+  expect(hidden.id).toBe(only.getAttribute("aria-describedby"));
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  const restore = by("显示同段线索");
+  restore.focus();
+  fireEvent.click(restore);
+  expect(only.checked).toBe(false);
+  expect(document.activeElement).toBe(only);
+  expect(props.browse.change).not.toHaveBeenCalled();
+  expect(category().value).toBe("event");
+  expect(labels()).toHaveLength(2);
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  fireEvent.click(only);
+  rerender(<BodyAtlas {...props} data={{ ...dotted, edges: [near, entry(festival, "发生于", basin)] }} />);
+  expect(screen.queryByText(/已隐藏.*同段线索/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "显示同段线索" })).toBeNull();
+  expect(labels()).toEqual(["查看关系依据 春汛祭 发生于 鼓禾原"]);
+  rerender(<BodyAtlas {...props} data={{ ...dotted, edges: [] }} />);
+  expect(screen.queryByText(/条同段线索/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "显示同段线索" })).toBeNull();
 });
 
 it("keeps the corpus category for return to overview when following a directory entry", () => {

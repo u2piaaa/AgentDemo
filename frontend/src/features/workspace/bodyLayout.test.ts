@@ -1,5 +1,8 @@
 import { expect, it } from "vitest";
-import { bodyCloud, bodyGraph, cloudMatches, filterProjection, rankNames, type BodyProjection } from "./bodyLayout";
+import {
+  articleReadings, bodyCloud, bodyGraph, cloudMatches, filterProjection, rankNames, relationChoices,
+  type BodyNode, type BodyProjection,
+} from "./bodyLayout";
 
 function sample(count: number): BodyProjection {
   const nodes = Array.from({ length: count }, (_, i) => ({
@@ -17,6 +20,51 @@ function sample(count: number): BodyProjection {
   }));
   return { nodes, edges };
 }
+
+const articleTopics = ["器物", "文化", "史事", "人物", "领地", "族语", "家徽"] as const;
+const reading = {
+  item_id: "99999999-9999-9999-9999-999999999999", title: "月铃册", version: 5,
+  excerpt: "帆🌙影", start: 42, end: 45, tags: ["泛舟录"],
+};
+const passages = articleTopics.map(topic => ({ topic, evidence: reading }));
+const subject = (kind: BodyNode["kind"], id = kind + ":月铃") => ({
+  ...sample(1).nodes[0], kind, id, label: "月铃", article_passages: passages,
+});
+
+it.each([
+  ["house", "家徽 族语 领地 人物 史事 文化 器物"],
+  ["place", "史事 文化 领地 人物 器物"],
+  ["region", "史事 文化 领地 人物 器物"],
+  ["person", "史事 人物 器物 领地 文化"],
+  ["object", "人物 器物 史事 文化 领地"],
+  ["event", "人物 领地 史事 文化 器物"],
+] as const)("orders article leads for %s without depending on server order", (kind, ordered) => {
+  expect(articleReadings(subject(kind)).map(row => row.topic)).toEqual(ordered.split(" "));
+});
+
+it("checks both entity type and id, retaining untyped legacy houses alone", () => {
+  expect(articleReadings(subject("house", "ledger"))).toHaveLength(7);
+  for (const kind of ["culture", "group", "topic"] as const) expect(articleReadings(subject(kind))).toEqual([]);
+  for (const id of ["", "ledger", "house:月铃", "person:", "person:  ", "object:月铃"]) {
+    expect(articleReadings(subject("person", id))).toEqual([]);
+  }
+  expect(articleReadings(subject("house", "event:月铃"))).toEqual([]);
+  expect(articleReadings({ ...subject("event"), article_passages: passages.slice(-2) })).toEqual([]);
+});
+
+it("counts up to two readable passages per available topic after validation", () => {
+  const evidence = [reading, { ...reading, version: 6 }, { ...reading, version: 7 }];
+  const node = subject("object");
+  node.article_passages = [
+    { topic: "文化", evidence: { ...reading, end: reading.end + 1 } },
+    { topic: "人物", evidence: { ...reading, version: 0 } },
+    ...evidence.map(evidence => ({ topic: "人物" as const, evidence })),
+    { topic: "器物", evidence: reading },
+  ];
+  expect(articleReadings(node)).toEqual([
+    { topic: "人物", sources: evidence.slice(0, 2) }, { topic: "器物", sources: [reading] },
+  ]);
+});
 
 it("distinguishes directed statements and nearby mentions, including incoming statements", () => {
   const data = sample(5);
@@ -36,6 +84,67 @@ it("sizes cloud words by the displayed ranking even when raw mention counts diff
   expect(words.map(word => word.node.id)).toEqual(["1", "0"]);
   expect(words[0].font).toBeGreaterThan(words[1].font);
   expect(nodes[0].mentions).toBe(91);
+});
+
+it("groups people and objects by the statement's actual verb and ordered endpoint kinds", () => {
+  const kinds: BodyNode["kind"][] = ["person", "house", "object", "group", "place", "region", "event"];
+  const { nodes, edges } = sample(kinds.length);
+  nodes.forEach((n, i) => { n.kind = kinds[i]; n.id = kinds[i]; });
+  const rows = (left: string, right: string, predicates: string) => predicates.split(" ").map(predicate => ({
+    ...edges[0], left, right, predicate, inferred: false,
+  }));
+  const people = [
+    ...rows("person", "house", "出身于 隶属于 曾隶属于 当时隶属于 家族骑士 曾任家族骑士 加入 选择加入 任职于 曾任职于 时任族长 曾任族长"),
+    ...rows("house", "person", "族长 现任族长"),
+    ...rows("person", "house", "效忠 封臣 结盟 敌对"),
+    ...rows("house", "person", "效忠 封臣 结盟 敌对"),
+  ];
+  const equipment = [
+    ...rows("person", "object", "持有 使用过 曾手持 曾持有 交付 收到 获赠 赠出"),
+    ...rows("house", "object", "持有 祖传器物 昔日祖传器物"),
+    ...rows("group", "object", "持有"),
+  ];
+  const excluded = [
+    ...rows("person", "house", "现任族长 族长 当时任职于 文中对译 见过"),
+    ...rows("house", "person", "出身于 加入 隶属于 任职于 时任族长 曾任族长"),
+    ...rows("person", "group", "隶属于 任职于 效忠"), ...rows("person", "place", "出身于"),
+    ...rows("person", "object", "祖传器物 昔日祖传器物 文中对译 使用"), ...rows("house", "object", "家徽 交付"),
+    ...rows("group", "object", "收到"), ...rows("object", "person", "持有 交付 曾持有"),
+    ...rows("region", "event", "居民参与"), ...rows("event", "place", "发生于"),
+    ...rows("person", "event", "参与"), ...rows("person", "region", "收到"),
+    { ...equipment[0], inferred: true }, { ...people[0], inferred: true },
+  ];
+  const groups = relationChoices({ nodes, edges: [...people, ...equipment, ...excluded] }).groups;
+  expect(groups.get("人物与家族")?.edges).toEqual(people);
+  expect(groups.get("器物持有与使用")?.edges).toEqual(equipment);
+  const partial = relationChoices({ nodes, edges: [...excluded, people[0], equipment[0], equipment.at(-1)!] });
+  expect(partial.groups.has("人物与家族")).toBe(false);
+  expect(partial.groups.has("器物持有与使用")).toBe(false);
+});
+
+it("keeps family care separate from regional events, beliefs and their origins", () => {
+  const { nodes, edges } = sample(7);
+  const kinds: BodyNode["kind"][] = ["person", "person", "place", "region", "event", "culture", "group"];
+  nodes.forEach((n, i) => { n.kind = kinds[i]; });
+  const rows = (left: string, right: string, words: string) => words.split(" ").map(predicate => ({
+    ...edges[0], left, right, predicate, inferred: false,
+  }));
+  const family = rows("0", "1", "父亲 母亲 儿子 女儿 子女 配偶 兄弟 姐妹 收养 抚养");
+  const areas = [
+    ...rows("4", "2", "发生于"), ...rows("3", "4", "居民参与"), ...rows("5", "3", "起源于"),
+    ...rows("3", "5", "主要信仰 居民信奉 居民曾信奉 多数居民信奉 多数居民曾信奉"),
+  ];
+  const rejected = [
+    ...rows("0", "1", "效忠 会面 文中对译"), ...rows("6", "1", "收养"),
+    ...rows("3", "4", "发生于"), ...rows("4", "3", "居民参与"), ...rows("3", "5", "起源于"),
+    ...rows("5", "2", "居民信奉"), ...rows("1", "5", "信奉 主要信仰"),
+    { ...areas[0], inferred: true }, { ...family[0], inferred: true },
+  ];
+  const result = relationChoices({ nodes, edges: [...family, ...areas, ...rejected] });
+  expect(result.groups.get("亲属与抚养")?.edges).toEqual(family);
+  expect(result.groups.get("地方史与人文")?.edges).toEqual(areas);
+  const single = relationChoices({ nodes, edges: [...rejected, family[0], areas[0], ...rows("4", "3", "发生于")] });
+  expect(single.groups.size).toBe(0);
 });
 
 it("promotes the exact result in both the word cloud and inspector", () => {

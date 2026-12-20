@@ -50,6 +50,14 @@ function examples(title) {
     figure("knowledge-traits-source", "点家族名称，分别查看家徽、驻地和族语的原文。"),
     figure("knowledge-traits-graph", "在「家徽与族语」中点一条明确关系，核查原文里提到的双方。"),
     figure("knowledge-traits-library", "「查同名条目」按主题回到原文，读到的习俗或器物未必属于这个家族。"));
+  if (title === "从人物和家族查到地方史") return h("div", { className: "demo" },
+    figure("knowledge-field-members", "选「人物与家族」，从方向和原文分辨族长、出身和效忠。"),
+    figure("knowledge-field-kin", "从人物转到「亲属与抚养」。晴岚和栖雪的关系可直接回到笔记中的原句。"),
+    figure("knowledge-field-item", "「器物持有与使用」保留家族传承与个人经历。使用过一件器物，不能证明今天仍然持有。"),
+    figure("knowledge-field-region", "箭头区分「发生于」和「居民参与」。点关系可以看到这次参战的原句。"),
+    figure("knowledge-field-belief", "查地方文化时保留原句中的范围。这里记载的是多数居民的信仰。"),
+    figure("knowledge-field-context", "当前全是同段提及时，可用「显示同段线索」恢复阅读。选中的地区与来源会保留。"),
+    figure("knowledge-field-motifs", "读英文家徽时，短提示优先保留图案。省略号标出略去文字的位置。"));
   if (title === "从家族查往来和地点") return h("div", { className: "demo" },
     figure("knowledge-house-names", "同尾的三个名字分开计数。短名的出处指向它独立出现的原句。"),
     figure("knowledge-house-links", "选择「家族往来」，按原文核对谁向谁宣战。联合和联姻分别保留。"),
@@ -123,7 +131,11 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 29 : 22);
+  assert.equal(await page.locator("figure img").count(), visitor ? 36 : 29);
+  const localHistory = page.locator("section").filter({ has: page.getByRole("heading", { name: "从人物和家族查到地方史", exact: true }) });
+  assert.equal(await localHistory.locator("figure img").count(), 6);
+  assert.match(await localHistory.locator("figcaption").nth(2).innerText(), /发生于.*居民参与/);
+  assert.match(await localHistory.locator("figcaption").nth(4).innerText(), /显示同段线索/);
   const clues = page.locator("section").filter({ has: page.getByRole("heading", { name: "从词云查看家徽和族语", exact: true }) });
   assert.equal(await clues.locator("figure img").count(), 4);
   assert.match(await clues.locator("figcaption").nth(1).innerText(), /家徽、驻地和族语/);

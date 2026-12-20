@@ -8,8 +8,15 @@ Evidence spans always refer to unmodified Python string offsets in the body.
 import re
 from collections.abc import Iterator
 
+from app.services.body_battle_leads import battle_location
+from app.services.body_biography_leads import biography_claim
+from app.services.body_conflicts import collective_actor, conflict_claim
+from app.services.body_held_item import held_item, holding_stem
 from app.services.body_heraldry import heraldry
 from app.services.body_house_leads import lead_declarations
+from app.services.body_inhabitants import is_resident_subject, resident_faith
+from app.services.body_item_use import EN_IMPACT, ZH_IMPACT, named_item_use
+from app.services.body_named_roles import household_claim
 from app.services.body_terms import GENERIC_PLACES, classify_label, same_spelling, valid_house
 
 _MAX_RELATIONS = 40
@@ -168,10 +175,10 @@ def _options(aliases: dict[str, str], *, english: bool = False) -> str:
 
 _ZH = r"([\u3400-\u9fff·•・]{2,32}?)"
 _WORD = r"[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ’'-]{1,30}"
-_EN_NAME = rf"{_WORD}(?: (?:of (?:the )?|the |de |van |von )?{_WORD}){{0,6}}"
+_EN_NAME = rf"{_WORD}(?: (?:of (?:the )?|the |de |van |von |I )?{_WORD}){{0,6}}"
 _EN = rf"({_EN_NAME})"
 _ROLE = rf"({_options(_ROLES)})"
-_EN_ROLE = rf"(?i:(?:(?:eldest|youngest|only|first|second|firstborn|ancestral|older|younger) )?({_options(_ROLES, english=True)}))"
+_EN_ROLE = rf"(?i:(?:(?:eldest|youngest|only|first|second|firstborn|ancestral|older|elder|younger) )?({_options(_ROLES, english=True)}))"
 _POSSESSIVE = re.compile(rf"{_ZH}(?:的|之){_ROLE}(?:是|为|為|叫|名为|名為){_ZH}")
 _NUM = r"(?:一[名位个個]|第[一二三四五六七八九十]{1,3}[个個位]?)?"
 _ROLE_OF = re.compile(
@@ -197,6 +204,10 @@ _EN_MEMBER = re.compile(
     rf"{_EN} (is|was) (?:a |the )?((?:sworn )?member|sworn brother|commander|captain|Lord Commander)"
     rf" of (?:the )?{_EN}"
 )
+_EN_MEMBER_WHO = re.compile(
+    rf"({_WORD}(?: {_WORD}){{0,2}} (?:[IVX]{{1,6}} )?{_WORD}) was a member of "
+    rf"(House {_WORD}(?: {_WORD})?) who (?:ruled|governed|served|fought|lived|died|became) [^,]{{2,96}}"
+)
 _EN_BELIEF = re.compile(
     rf"{_EN} (?:follows|worships?|practices) the (Faith of (?:the )?{_EN_NAME}|(?:old|new) gods)"
 )
@@ -208,10 +219,14 @@ _EN_JOINS = re.compile(
     rf"{_EN} joins (?:the )?{_EN} and is (?:later )?(?:elected|appointed|named) .+"
 )
 _PREFIX = re.compile(
-    r"^(?:The |Sir |Ser |Lady |Lord Commander |Commander |Captain |Lord |King |Queen |(?:Crown )?Prince |Princess )"
+    r"^(?:The |Sir |Ser |Lady |Lord Commander |Commander |Captain |Lord |King |"
+    r"(?:Queen|Prince) Consort |Queen |(?:Crown )?Prince |Princess |"
+    r"(?:Duke|Duchess|Baron|Baroness|Viscount|Viscountess|Count|Countess|Earl|Marquess|Marchioness) "
+    rf"(?={_WORD} (?:I )?{_WORD}))"
 )
 _TITLE = re.compile(
-    r"(?<=[\u3400-\u9fff]{2})(?:爵士|伯爵|公爵|侯爵|男爵|子爵|夫人|国王|王子|公主|亲王)$"
+    r"(?<=[\u3400-\u9fff·•・][\u3400-\u9fff])(?:爵士|伯爵|公爵|侯爵|男爵|子爵|夫人|[国國]王|"
+    r"女王|王后|王妃|王子|公主|[亲親]王)$"
 )
 _TITLED_PERSON = re.compile(
     r"^(?:[\u3400-\u9fff]{2,12}(?:家族|城|堡|湾|岛|港|郡)(?:的)?"
@@ -237,6 +252,10 @@ def _triple(clause: str) -> tuple[str, str, str] | None:
         if m := _EN_POSSESSIVE.fullmatch(clause):
             return _role(*m.groups())
         if m := _EN_ROLE_OF.fullmatch(clause):
+            # Only the whole-sentence heirloom reader may award this role.
+            # Dropping "ancestral" (or the past tense) would imply possession.
+            if " ancestral " in clause.casefold() and _ROLES[m[2].casefold()] == "持有":
+                return None
             return _role(m[3], m[2], m[1])
         if m := _EN_ACTION.fullmatch(clause):
             return m[1], _VERBS[m[2]], m[3]
@@ -271,9 +290,19 @@ _DECLARATION = re.compile(rf"{_ACTION_HOUSE}[向对對]{_ACTION_HOUSE}宣[战戰
 _PARENT_HOUSE = rf"({_QUALIFIED})(?:在[\u3400-\u9fff]{{2,10}})?的(?:一个|一支)?(?:皇室|王室|次要)?(?:旁支|支系|分支)"
 _BRANCH = re.compile(rf"({_QUALIFIED})是{_PARENT_HOUSE}")
 _BRANCH_AFTER = re.compile(rf"[,，]\s*(?:也|亦|他们|它们|该家族|其)?是{_PARENT_HOUSE}(?=$|[,，])")
-_CO_TITLE = r"(?:[\u3400-\u9fff]{1,10}(?:城|堡|岛|港|郡)(?:公爵|伯爵|领主)[和与兼、])?"
+_CO_TITLE = (
+    r"(?:(?:(?![前后後]的|一[名位]|[时時]期|[历歷]史)[\u3400-\u9fff]){1,10}"
+    r"(?:(?:城|堡|[岛島]|港|郡)(?:公爵|伯爵|[领領]主)|之王)"
+    r"[和与與兼及、])?"
+)
+_PAST = r"(?:一[名位])?(?:[历歷]史上|昔日|[过過]去|此前)的?(?:一[名位])?"
+_PERSON_NOTE = (
+    rf"(?:[（(]{_WORD} (?:[IVX]{{1,6}} )?{_WORD} \((?:son|daughter) of {_WORD}"
+    rf"(?: (?:[IVX]{{1,6}}|{_WORD}))?\)[)）])?"
+)
 _HOUSE_POSITION = re.compile(
-    rf"{_ZH}是{_CO_TITLE}{_HOUSE}的?(?:一[名位])?(?:女性|男性)?(成员|一员|骑士)"
+    rf"{_ZH}{_PERSON_NOTE}(曾[经經]?)?是({_PAST})?{_CO_TITLE}{_HOUSE}的?"
+    r"(?:一[名位])?(?:女性|男性)?(?:成[员員]|一[员員]|骑士)"
 )
 _FIEF_IN = re.compile(rf"{_HOUSE}的(?:封地|领地)(?:位于|坐落于|在){_ZH}")
 _OFFICE = re.compile(
@@ -283,13 +312,14 @@ _OFFICE = re.compile(
 # Read the time words before the place in a list of titles can absorb them.
 _HEAD = re.compile(
     rf"{_ZH}(?:[（(](?:别名|又名)(?:[:：]?[\u3400-\u9fff·•・]{{1,12}})?[)）])?"
-    rf"(此前(?:曾[经經]?)?|曾[经經]?)?(?:任|担任|出任|是)"
-    rf"((?:历史上|昔日|过去|此前)的?)?(?:一[名位])?{_CO_TITLE}{_HOUSE}的?"
-    r"(前任|现任)?(?:一[名位])?(?:女性|男性)?(?:族长|家主)"
+    rf"(此前(?:曾[经經]?)?|曾[经經]?)?(?:任|[担擔]任|出任|是)"
+    rf"(?:({_PAST})|([当當][时時]的?|[\u3400-\u9fff]{{1,7}}[一二三四五六七八九十]世(?:[统統]治[时時]期|在位期[间間])的)|一[名位])?"
+    rf"{_CO_TITLE}{_HOUSE}的?(前任|现任)?(?:一[名位])?(?:女性|男性)?(?:族[长長]|家主)"
 )
 _HEAD_REVERSE = re.compile(rf"{_HOUSE}的(现任|前任)(?:族长|家主)是{_ZH}")
 _EN_HEAD = re.compile(
-    rf"{_EN} (was|is|served as) (?:the )?(?:(former|current) )?head of (?:the )?{_EN}"
+    rf"{_EN} (was|is|served as) (?:the )?(?:(?:Lord|Lady) of (?:the )?{_EN_NAME} and (?:the )?)?"
+    rf"(?:(former|current) )?head of (?:the )?{_EN}"
 )
 _EN_PAST_HEAD = re.compile(rf"{_EN}['’]s head was {_EN}")
 _RAISED = re.compile(rf"{_ZH}由{_ZH}(?:在{_ZH})?(?:抚养|撫養)(长大|長大)?")
@@ -405,7 +435,9 @@ def _capital_role(verb: str) -> str:
 
 def _leadership(clause: str) -> tuple[str, str, str] | None:
     if m := _HEAD.fullmatch(clause):
-        member, house, when = m[1], m[4], "曾任" if m[2] or m[3] else m[5]
+        member, house, when = m[1], m[5], "曾任" if m[2] or m[3] else m[6]
+        if m[4] and when not in ("曾任", "前任"):
+            return member, "时任族长", house
     elif m := _HEAD_REVERSE.fullmatch(clause):
         member, house, when = m[3], m[1], m[2]
     elif m := _EN_HEAD.fullmatch(clause):
@@ -461,6 +493,9 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
                 (
                     "部分",
                     "少部分",
+                    "少量",
+                    "小部分",
+                    "大量",
                     "少数",
                     "一些",
                     "许多",
@@ -492,6 +527,10 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
     if " the " in clause and (m := _EN_BELIEF.fullmatch(clause)):
         yield m[1], "信奉", m[2]
         return
+    if " was a member of House " in clause and (m := _EN_MEMBER_WHO.fullmatch(clause)):
+        if not re.search(r" [IVX]+$", m[1]):
+            yield m[1], "曾隶属于", m[2]
+        return
     if " of " in clause and (m := _EN_MEMBER.fullmatch(clause)):
         member = "member" in m[3] or m[3] == "sworn brother"
         if member:
@@ -513,7 +552,7 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
     ):
         yield m[1], "属于", m[2]
         return
-    if "族长" in clause or "家主" in clause or " head " in clause:
+    if "族长" in clause or "族長" in clause or "家主" in clause or " head " in clause:
         if role := _leadership(clause):
             yield role
             return
@@ -614,7 +653,7 @@ def _statements(clause: str) -> Iterator[tuple[str, str, str]]:
             yield m[1], "出身于", m[2]
             return
         if m := _HOUSE_POSITION.fullmatch(clause):
-            yield _role(m[2], "成员" if m[3] == "骑士" else m[3], m[1])
+            yield m[1], "曾隶属于" if m[2] or m[3] else "隶属于", m[4]
             return
         if m := _HOUSE_FROM.match(clause):
             if valid_house(clause[: m.end(2)]):
@@ -638,7 +677,34 @@ _AREA = ("place", "region")
 _AFFILIATION = ("house", "group")
 _BELIEF = {"居民信奉", "居民曾信奉", "多数居民信奉", "多数居民曾信奉"}
 _EQUIPMENT = {"使用过", "曾手持", "曾持有", "交付", "收到"}
-_SCOPED = _BELIEF | _EQUIPMENT | {"主要信仰", "发生于", "时任族长", "当时任职于", "曾任族长"}
+_HOUSE_ROLES = {
+    "族长",
+    "时任族长",
+    "现任族长",
+    "曾任族长",
+    "隶属于",
+    "曾隶属于",
+    "当时隶属于",
+    "家族骑士",
+    "曾任家族骑士",
+}
+_ROLE_DOUBT = re.compile(
+    r"扮演|[饰飾]演|主演|自封|所[谓謂]|[据據][报報]|[骗騙]子|\b(?:a lie|fraud|played by)\b", re.I
+)
+_SCOPED = (
+    _BELIEF
+    | _EQUIPMENT
+    | {
+        "主要信仰",
+        "发生于",
+        "居民参与",
+        "当时任职于",
+        "祖传器物",
+        "昔日祖传器物",
+        "持有",
+    }
+    | _HOUSE_ROLES
+)
 _NONFACT = re.compile(
     r"舞台|画中|画着|描绘|描繪|梦中|(?:拟|会|欲|能|可|將要|应当)(?:使?用|[将把])|"
     r"\b(?:believe[sd]?|purported(?:ly)?|falsely|formerly|dream|story|fiction|portrays?|"
@@ -665,16 +731,21 @@ _TYPES = {
     "当时任职于": (("person",), ("group",)),
     "曾任职于": (("person",), ("group", "house")),
     "曾隶属于": (("person",), ("group", "house")),
+    "当时隶属于": (("person",), ("house",)),
+    "家族骑士": (("person",), ("house",)),
+    "曾任家族骑士": (("person",), ("house",)),
     "抵达": (("person",), _AREA),
     "前往": (("person",), _AREA),
     "返回": (("person",), _AREA),
     "离开": (("person",), _AREA),
     "发生于": (("event",), _AREA),
+    "居民参与": (_AREA, ("event",)),
     "属于": (("event",), ("event",)),
     "习俗": (("culture", "group", "house"), ("culture",)),
     "节日": (("culture", "group", "house"), ("culture",)),
     "使用": (("group", "house"), ("culture",)),
     "祖传器物": (("house",), ("object",)),
+    "昔日祖传器物": (("house",), ("object",)),
     "族长": (_AFFILIATION, ("person",)),
     "现任族长": (_AFFILIATION, ("person",)),
     "时任族长": (("person",), ("house",)),
@@ -760,7 +831,7 @@ _DATE = re.compile(
 )
 _CUE = re.compile(
     r"[是乃为為身出生来來属屬忠位落处處驻駐参參阵陣死起源信持佩挥揮嫁娶与與同和在叫爆治语語抵返离離任养養用]|"
-    r"[联聯]合|宣[战戰]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
+    r"[联聯]合|宣[战戰]|打[响響]|成长于|加入|回到|到[達达]|重铸|崇拜| [a-z]"
 )
 
 
@@ -820,6 +891,9 @@ _PERSONAL_EVENTS = {
     "时任族长",
     "曾任职于",
     "曾隶属于",
+    "当时隶属于",
+    "家族骑士",
+    "曾任家族骑士",
     "离开",
     "返回",
     "抵达",
@@ -868,14 +942,14 @@ _RECEIVED = re.compile(
     rf"{_EN} (?:receives|received) (?:a|the) (?:{_WORD} )?(?:(?:silver|iron|steel|golden) )?"
     rf"(?:sword|longsword|greatsword|dagger|axe|spear|shield|bow|crown) {_EN} from {_EN}"
 )
-_EN_TOOL = re.compile(
-    rf"{_EN} (?:uses|used) (?:the )?{_EN} to (?!represent|symboli[sz]e|mean)[a-z]+ .+"
-)
+_EN_TOOL = re.compile(rf"{_EN} (?:uses|used) (?:the )?{_EN} to {EN_IMPACT} .+")
 _FULL_PERSON = r"([\u3400-\u9fff]{1,6}[·•・][\u3400-\u9fff]{1,6}?)(?:公爵|伯爵|亲王|爵士|夫人)?"
 _NAMED_WEAPON = (
     rf"(?:[\u3400-\u9fff]{{0,6}}?[钢银铁金])?(?:巨剑|长剑|宝剑|佩剑|剑|匕首|战斧|弓|长枪|长矛){_ZH}"
 )
-_ZH_TOOL = re.compile(rf"{_FULL_PERSON}(?:使用|用){_NAMED_WEAPON}(?:将|把)[\u3400-\u9fff]{{2,24}}")
+_ZH_TOOL = re.compile(
+    rf"{_FULL_PERSON}(?:使用|用){_NAMED_WEAPON}(?:将|把)[\u3400-\u9fff·•・]{{1,20}}{ZH_IMPACT}"
+)
 _HELD = re.compile(
     rf"(?:^|遇见|见到|、|与)(?:同样)?手持{_NAMED_WEAPON}的{_FULL_PERSON}"
     r"(?=$|展开|交战|对峙)"
@@ -908,16 +982,18 @@ def _scene(sentence: str):
         yield m[3], "曾任职于" if m[1] in ("former", "late") else "任职于", m[2]
 
 
-_AUTHORITY = re.compile(r"族长|家主|[统統]治| head | rule[sd] ")
+_AUTHORITY = re.compile(
+    r"族[长長]|家主|[统統]治|成[员員]|一[员員]| member of House | head | rule[sd] "
+)
 _ERA = (
     rf"(?:the )?(?:(?:(?:(?:first|second|third) )?reign of )?{_EN_NAME}|"
     r"war|battle|reign|siege|rebellion|campaign|\d{3,4}s?)"
 )
 _DURING = re.compile(r"\s*During\b")
 _TIME_INTRO = re.compile(
-    rf"\s*(?:(?P<past>历史上|当时|昔日|过去|此前|Historically)|During {_ERA})[,，]\s*"
+    rf"\s*(?:(?P<past>[历歷]史上|昔日|[过過]去|此前|Historically)|[当當][时時]|During {_ERA})[,，]\s*"
 )
-_PAST_LEAD = re.compile(r"^(?:历史上(?:的)?|昔日的?|过去的?|此前的?)")
+_TIME_LEAD = re.compile(r"^(?:(?P<past>[历歷]史上|昔日|[过過]去|此前)|[当當][时時])的?")
 _RULE_END = (
     r"(?:直到|直至)[^，,]{0,42}(?:战败|落败|败北|被击败|覆灭|灭亡)(?:为止)?"
     r"| until (?:their defeat|they were defeated|its fall)"
@@ -939,7 +1015,7 @@ def _dated_authority(sentence: str, start: int, end: int, clause: str, *, after_
         return start, end, clause, ()  # A time-qualified role must not become an undated one.
     aside = _TIME_ASIDE.match(sentence, end)
     ending = _TIME_END.search(clause)
-    lead = _PAST_LEAD.match(clause)
+    lead = _TIME_LEAD.match(clause)
     if not (intro or aside or ending or lead):
         return None
     offset, tail = 0 if intro else start, aside.end() if aside else end
@@ -951,10 +1027,12 @@ def _dated_authority(sentence: str, start: int, end: int, clause: str, *, after_
         return start, end, clause, ()
     # A named period locates a present-tense office. It does not say the
     # period has ended. An explicit past in the core still takes precedence.
-    past = lead is not None or any(m and m["past"] for m in (intro, aside, ending))
+    past = any(m and m["past"] for m in (lead, intro, aside, ending))
     for left, role, right in _statements(core):
         if role in ("族长", "现任族长"):
             return offset, tail, core, [(right, "曾任族长" if past else "时任族长", left)]
+        if role in ("隶属于", "曾隶属于") and (past or role == "曾隶属于"):
+            return offset, tail, core, [(left, "曾隶属于", right)]
         if role == "统治":
             return offset, tail, core, [(left, "曾统治", right)]
         if " head " in core and role == "任职于":
@@ -965,6 +1043,17 @@ def _dated_authority(sentence: str, start: int, end: int, clause: str, *, after_
 
 
 def _readings(sentence: str):
+    # A fronted location can end in a comma. Read the complete statement
+    # before splitting it and keep the resident qualifier inside the evidence.
+    if len(sentence) <= _MAX_CLAUSE and (
+        fact := conflict_claim(sentence.strip())
+        or resident_faith(sentence.strip())
+        or named_item_use(sentence.strip())
+        or biography_claim(sentence.strip())
+        or household_claim(sentence.strip())
+    ):
+        yield 0, len(sentence), sentence.strip(), (fact,)
+        return
     # Local parentheses can be complete even in a long list. Keep each
     # qualifier with its own area and still vet the whole sentence below.
     if "(whose " in sentence or " where " in sentence:
@@ -997,12 +1086,29 @@ def _readings(sentence: str):
 
 def _facts(sentence: str, known: dict[str, str], subject: str, short: str, preview: str):
     nonfact = None
+    doubtful_role = None
     for offset, tail, clause, claims in _readings(sentence):
         raw = sentence[offset:tail]
         original = raw.strip()
         start = offset + len(raw) - len(raw.lstrip())
         end = start + len(original)
         for source, predicate, target in claims:
+            if predicate == "信奉" and is_resident_subject(source):
+                continue
+            if (
+                predicate == "持有"
+                and (action := _ACTION.fullmatch(clause))
+                and action[1] == source
+                and action[3] == target
+            ):
+                if re.search(
+                    r"命(?:人|令|手下)|指[挥揮]|吩咐|派遣|派人|[让讓][护護][卫衛]", source
+                ):
+                    continue
+                resolved = held_item(action[2], target, known)
+                if resolved is None:
+                    continue
+                predicate, target = resolved
             if predicate in _SCOPED:
                 if nonfact is None:
                     nonfact = bool(_NONFACT.search(sentence))
@@ -1019,6 +1125,23 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
             ):
                 continue
             left, right = _label(source), _label(target)
+            if predicate in _HOUSE_ROLES:
+                if doubtful_role is None:
+                    doubtful_role = bool(_ROLE_DOUBT.search(sentence))
+                if doubtful_role:
+                    continue
+                house = left if predicate in ("族长", "现任族长") else right
+                if re.search(r"(?:征服|建[国國]|之[战戰]|[战戰][争爭]|起[义義])(?:之)?前", house):
+                    continue
+                if house.startswith(("一员", "一員")) or (
+                    house.startswith("House ") and re.search(r"['’]s(?: |$)", house)
+                ):
+                    continue
+            if predicate in ("参与", "阵亡于", "结盟", "敌对") and (
+                collective_actor(left)
+                or (predicate in ("结盟", "敌对") and collective_actor(right))
+            ):
+                continue
             # If an article explicitly uses a place-qualified family name,
             # keep it intact. Several branches can share the same surname.
             if (
@@ -1040,9 +1163,18 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
                 known,
                 subject=subject,
                 strict=predicate in _BELIEF
+                or predicate == "居民参与"
                 or (predicate == "主要信仰" and f" in the {left}" not in clause),
             )
-            named_weapon = predicate == "持有" and ("佩剑" in clause or "佩劍" in clause)
+            named_weapon = (
+                predicate == "持有"
+                and ("佩剑" in clause or "佩劍" in clause)
+                and bool(_POSSESSIVE.fullmatch(clause) or _ROLE_OF.fullmatch(clause))
+            )
+            if named_weapon and (stem := holding_stem("持有", right)) != right:
+                if known.get(stem) != "object":
+                    continue
+                right = stem
             deity = predicate in _BELIEF and right.endswith("神") and len(right) <= 7
             # Dates, durations and unmarked descriptions also follow these
             # verbs. Only recognize a known or morphologically marked place.
@@ -1050,13 +1182,16 @@ def _facts(sentence: str, known: dict[str, str], subject: str, short: str, previ
                 right,
                 target_types,
                 known,
-                explicit=predicate in ("来自", "地域关联", "祖传器物", "赠出", "获赠")
+                explicit=predicate
+                in ("来自", "地域关联", "祖传器物", "昔日祖传器物", "赠出", "获赠")
                 or named_weapon
                 or deity,
                 strict=predicate in _PERSONAL_EVENTS
+                or (predicate == "持有" and clause[0] >= "\u3400" and not named_weapon)
                 or predicate in _EQUIPMENT
                 or (predicate in _BELIEF and not deity)
-                or predicate in ("发生于", "统治", "曾统治", "位于", "封地所在", "主要信仰")
+                or predicate
+                in ("发生于", "居民参与", "统治", "曾统治", "位于", "封地所在", "主要信仰")
                 or predicate.endswith("首府"),
                 subject=subject,
             )
@@ -1296,6 +1431,19 @@ def extract_relations(title: str, text: str, terms: list[dict]) -> list[dict]:
                 field["right_start"],
             ) not in assigned:
                 fields.append(field)
+    # A pronoun in a lead can refer to the article battle only in this
+    # tightly bounded introduction. Prefer a direct location in the body.
+    if lead := battle_location(title, text):
+        passage = text[lead["start"] : lead["end"]]
+        if not (
+            _UNCERTAIN.search(passage)
+            or _NONFACT.search(passage)
+            or any(
+                row["predicate"] == "发生于" and row["left"].casefold() == lead["left"].casefold()
+                for row in rows
+            )
+        ):
+            fields.append(lead)
     if not fields:
         return rows
     return sorted(rows + fields, key=lambda row: row["start"])[:_MAX_RELATIONS]

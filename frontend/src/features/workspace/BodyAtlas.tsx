@@ -477,7 +477,8 @@ function OtherFragments({ fragments, onOpen }: {
   );
 }
 
-function Inspector({ data, focus, view, fragments, edge, onOpen, onAsk, onLimit, select, onFocus }: Props & {
+function Inspector({ data, focus, view, fragments, hiddenClues, edge, onOpen, onAsk, onLimit, select, onFocus }: Props & {
+  hiddenClues: boolean;
   edge?: BodyEdge;
   select: (next?: BodyEdge) => void;
 }) {
@@ -492,7 +493,10 @@ function Inspector({ data, focus, view, fragments, edge, onOpen, onAsk, onLimit,
     : subject ? kinds[subject.kind][0] : "本图概览";
   const title = edge ? relation(edge) : subject?.label ??
     (showEdges ? "实体关系" : view === "cloud" ? "正文提及" : "独立实体");
-  const note = edge && officeNote(title);
+  const origin = edge && nodes.get(edge.left)?.kind;
+  const residents = edge && title === "居民参与" && (origin === "place" || origin === "region") &&
+    nodes.get(edge.right)?.kind === "event";
+  const note = residents ? "居民参与了这件事。具体参与者和发生地点需另查原文。" : edge && officeNote(title);
   return (
     <>
       <div aria-live="polite" className="atlas-caption">
@@ -533,7 +537,7 @@ function Inspector({ data, focus, view, fragments, edge, onOpen, onAsk, onLimit,
       ) : (
         <>
           {subject?.kind === "house" && <HouseClues node={subject} onOpen={onOpen} />}
-          {subject?.kind === "house" && <ArticlePassages node={subject} onOpen={onOpen} />}
+          {!!subject?.article_passages?.length && <ArticlePassages node={subject} onOpen={onOpen} />}
           {subject && <Sources evidence={subject.evidence} labels={[subject.label]} onOpen={onOpen} onAsk={onAsk}
             onLimit={onLimit && (e => onLimit(e, subject.id))} />}
           {!focus && view === "cloud" && fragments && <OtherFragments fragments={fragments} onOpen={onOpen} />}
@@ -564,7 +568,7 @@ function Inspector({ data, focus, view, fragments, edge, onOpen, onAsk, onLimit,
               )}
             </div>
           )}
-          {subject && !showEdges && <p className="muted">当前范围内未找到相连的实体。</p>}
+          {subject && !showEdges && !hiddenClues && <p className="muted">当前范围内未找到相连的实体。</p>}
         </>
       )}
     </>
@@ -581,6 +585,8 @@ export function BodyAtlas(props: Props) {
   const [kind, setKind] = useState("");
   const [predicate, setPredicate] = useState<{ name: string; grouped: boolean }>();
   const relationNote = useId();
+  const clueNote = useId();
+  const explicitBox = useRef<HTMLInputElement>(null);
   const [localExplicit, setLocalExplicit] = useState(false);
   const { explicit, setExplicit } = filters ?? { explicit: localExplicit, setExplicit: setLocalExplicit };
   const [picked, setPicked] = useState<BodyEdge>();
@@ -590,7 +596,13 @@ export function BodyAtlas(props: Props) {
   const only = (graph || !!neighbors) && explicit && data.edges.length > 0;
   // Corpus queries can include other kinds as connected endpoints.
   const category = browse ? "" : categories.find(k => k === kind) ?? "";
-  const available = useMemo(() => filterProjection(data, focus, category, "", only), [data, focus, category, only]);
+  // Count before hiding dotted edges, but after applying the current focus
+  // and category. A loaded neighbourhood may be only part of the corpus.
+  const scoped = useMemo(() => filterProjection(data, focus, category, "", false), [data, focus, category]);
+  const cluesOnly = !pending && !filters?.failed && (graph || !!neighbors) && scoped.edges.length > 0 &&
+    scoped.edges.every(e => e.inferred);
+  const available = useMemo(() => only ? filterProjection(scoped, focus, "", "", true) : scoped,
+    [scoped, focus, only]);
   const { names, groups } = useMemo(() => relationChoices(available), [available]);
   const filter = graph && predicate && names.includes(predicate.name) &&
     groups.has(predicate.name) === predicate.grouped ? predicate.name : "";
@@ -636,11 +648,14 @@ export function BodyAtlas(props: Props) {
       root.querySelector<HTMLElement>('[data-entity][aria-pressed="true"]')?.focus({ preventScroll: true });
     }
   }, [edge, subject]);
+  function changeExplicit(value: boolean) {
+    setExplicit(value);
+    setPredicate(undefined);
+    setPicked(undefined);
+  }
   function clearLocal() {
     setKind("");
-    setPredicate(undefined);
-    setExplicit(false);
-    setPicked(undefined);
+    changeExplicit(false);
   }
   function clear() {
     clearLocal();
@@ -722,11 +737,9 @@ export function BodyAtlas(props: Props) {
               {!pending && names.map(name => <option key={name} value={name}>{name}</option>)}
             </select>}
             <label className="check-option">
-              <input type="checkbox" checked={explicit} onChange={e => {
-                setExplicit(e.target.checked);
-                setPredicate(undefined);
-                setPicked(undefined);
-              }} /> 只看明确关系
+              <input ref={explicitBox} type="checkbox" checked={explicit}
+                aria-describedby={cluesOnly ? clueNote : undefined}
+                onChange={e => changeExplicit(e.target.checked)} /> 只看明确关系
             </label>
           </>
         )}
@@ -738,6 +751,17 @@ export function BodyAtlas(props: Props) {
         </button>
       </div>
       {!pending && group?.note && <p id={relationNote} className="muted atlas-group-note" role="status">{group.note}</p>}
+      {cluesOnly && (
+        <div className="atlas-clue-note">
+          <p id={clueNote} role="status">{only
+            ? "本图没有明确关系，已隐藏 " + scoped.edges.length + " 条同段线索。"
+            : "本图仅有 " + scoped.edges.length + " 条同段线索，请核对原文。"}</p>
+          {only && <button type="button" className="text-link" onClick={() => {
+            changeExplicit(false);
+            explicitBox.current?.focus({ preventScroll: true });
+          }}>显示同段线索</button>}
+        </div>
+      )}
       {expanded && (!pending || neighbors) && <Catalogue nodes={matches} neighbors={neighbors} center={current?.label} hiddenBy={hiddenBy}
         onFocus={id => { if (!neighbors) setKind(""); choose(id); }} />}
       {!pending && <div className="map-board atlas-board" ref={board}>
@@ -748,7 +772,8 @@ export function BodyAtlas(props: Props) {
             <ArrowLeft size={15} /> 返回图中
           </button>
           {projected.nodes.length
-            ? <Inspector key={filterKey} {...props} data={projected} onFocus={choose} edge={edge} select={select} />
+            ? <Inspector key={filterKey} {...props} data={projected} onFocus={choose} edge={edge} select={select}
+                hiddenClues={cluesOnly && only} />
             : <p className="muted">试试其他类别或关系。</p>}
         </section>
       </div>}

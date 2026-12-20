@@ -1,6 +1,6 @@
 # 从正文查人物和关系
 
-[使用指南](../desktop/guide.md) · [家徽和族语](house-clues.md) · [家族往来和地点](family-links.md) · [实现与验收记录](body-atlas-verification.md) · [更新或回退数据库](../development/release-operations.md)
+[使用指南](../desktop/guide.md) · [人物、器物与地方史](field-notes.md) · [家徽和族语](house-clues.md) · [家族往来和地点](family-links.md) · [实现与验收记录](body-atlas-verification.md) · [更新或回退数据库](../development/release-operations.md)
 
 ## 先试两份资料
 
