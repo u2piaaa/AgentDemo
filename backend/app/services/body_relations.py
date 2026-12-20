@@ -8,6 +8,8 @@ Evidence spans always refer to unmodified Python string offsets in the body.
 import re
 from collections.abc import Iterator
 
+from app.services.body_heraldry import heraldry
+from app.services.body_house_leads import lead_declarations
 from app.services.body_terms import GENERIC_PLACES, classify_label, same_spelling, valid_house
 
 _MAX_RELATIONS = 40
@@ -1275,6 +1277,31 @@ def extract_relations(title: str, text: str, terms: list[dict]) -> list[dict]:
     """Return at most 40 distinct directed facts, ordered by first evidence."""
     if _SPECULATIVE_HEADING.search(title):
         return []
+    rows = _ordinary_relations(title, text, terms)
+
+    # Read literal declarations separately. In particular, the permission to
+    # quote a motto must never expose dialogue to the ordinary fact parser.
+    def is_house(name):
+        return _kind(name, ("house",), {}, strict=True) == "house"
+
+    fields = heraldry(text, is_house=is_house, uncertain=_UNCERTAIN, limit=_MAX_RELATIONS)
+    if len(fields) < _MAX_RELATIONS:
+        written = {(f["left"].casefold(), f["predicate"]) for f in fields}
+        assigned = {(f["predicate"], f["right_start"]) for f in fields}
+        for field in lead_declarations(title, text, is_house=is_house, uncertain=_UNCERTAIN):
+            # Prefer direct attribution. The introduction adds no second
+            # interpretation to an already attributed field.
+            if (field["left"].casefold(), field["predicate"]) not in written and (
+                field["predicate"],
+                field["right_start"],
+            ) not in assigned:
+                fields.append(field)
+    if not fields:
+        return rows
+    return sorted(rows + fields, key=lambda row: row["start"])[:_MAX_RELATIONS]
+
+
+def _ordinary_relations(title: str, text: str, terms: list[dict]) -> list[dict]:
     known = {t["label"].casefold(): t["kind"] for t in terms}
     subject = title.partition("〔")[0].strip()
     if subject:

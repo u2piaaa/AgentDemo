@@ -179,6 +179,155 @@ it("hides adjacent names from cloud search but keeps graph navigation available"
   expect(screen.getAllByRole("button", { name: /织影者/ }).length).toBeGreaterThan(0);
 });
 
+it("separates cited fragments from a house cloud without turning them into entities or losing the original text", async () => {
+  const q = "春铃家族";
+  const exact = { ...linked(q, "house"), exact: true };
+  const branch = linked("栖音堡的春铃家族", "house");
+  const text = "🌙 守望者曾经拜访春铃家族。";
+  const evidence = {
+    item_id: "11111111-1111-1111-1111-111111111111", title: "山径札记", version: 4, tags: ["暮卷"],
+    excerpt: text, start: 7, end: 7 + Array.from(text).length,
+  };
+  const context = { ...linked("拜访春铃家族", "house"), context_only: true, evidence: [evidence] };
+  const repeated = { ...linked("曾经拜访春铃家族", "house"), context_only: true, evidence: [evidence] };
+  const projection = { ...sample(), nodes: [exact, branch, context, repeated] };
+  const { rerender } = render(<BodyPanel space="s" view="cloud" />);
+  await (await request("GET")).finish(projection);
+  expect(button("本图实体 · 4")).toBeTruthy();
+  const search = screen.getByLabelText("查找正文实体");
+  fireEvent.change(search, { target: { value: q } });
+  await advance(250);
+  await (await request("GET", { q })).finish(projection);
+  const cloud = within(screen.getByRole("region", { name: "正文词云" }));
+  expect(cloud.getAllByRole("button")).toHaveLength(2);
+  expect(cloud.getByRole("button", { name: /栖音堡的春铃家族/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /拜访春铃家族/ })).toBeNull();
+  fireEvent.click(button("本图实体 · 2"));
+  expect(screen.queryByRole("button", { name: /选择实体 .*拜访/ })).toBeNull();
+  fireEvent.click(button("本图实体 · 2"));
+  const summary = () => screen.getByText("其他含此词的片段 · 1");
+  const details = () => summary().closest("details")!;
+  expect(details().open).toBe(false);
+  fireEvent.click(summary());
+  expect(details().open).toBe(true);
+  const area = within(details());
+  expect(area.getByText(/罕见名称/)).toBeTruthy();
+  expect(area.getByRole("blockquote").textContent).toBe(text);
+  expect(area.getByText(q).tagName).toBe("MARK");
+  expect(area.getAllByRole("button")).toHaveLength(1);
+  const read = button("打开原文 山径札记 第4版");
+  read.focus();
+  fireEvent.click(read);
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: evidence.item_id, version: evidence.version, start: evidence.start, end: evidence.end,
+  });
+  workspace.sheet = { type: "detail" };
+  rerender(<BodyPanel space="s" view="cloud" />);
+  read.blur();
+  workspace.sheet = null;
+  rerender(<BodyPanel space="s" view="cloud" />);
+  expect(document.activeElement).toBe(read);
+  expect(details().open).toBe(true);
+  expect(workspace.compose).not.toHaveBeenCalled();
+  rerender(<BodyPanel space="s" view="graph" />);
+  expect(screen.queryByText(/其他含此词的片段/)).toBeNull();
+  expect(button("本图实体 · 4")).toBeTruthy();
+  rerender(<BodyPanel space="s" view="cloud" />);
+  expect(details().open).toBe(false);
+  fireEvent.click(button(/家族 春铃家族，/));
+  await (await request("GET", { q, focus: exact.id })).finish({
+    ...projection, edges: [link(exact, "同段出现", context, text, true)],
+  });
+  expect(screen.queryByText(/其他含此词的片段/)).toBeNull();
+  expect(button(/家族 拜访春铃家族，/)).toBeTruthy();
+  fireEvent.click(button("返回总览"));
+  await advance(250);
+  await (await request("GET", { q })).finish(projection);
+  fireEvent.click(summary());
+  tag("暮卷");
+  expect(screen.queryByText(/其他含此词的片段/)).toBeNull();
+  await advance(250);
+  await (await request("GET", { q, tag: "暮卷" })).finish(projection);
+  expect(details().open).toBe(false);
+  fireEvent.click(summary());
+  fireEvent.change(search, { target: { value: "春铃" } });
+  expect(screen.queryByText(/其他含此词的片段/)).toBeNull();
+  await advance(250);
+  await (await request("GET", { q: "春铃", tag: "暮卷" })).finish(projection);
+  expect(screen.queryByText(/其他含此词的片段/)).toBeNull();
+  expect(button("本图实体 · 4")).toBeTruthy();
+});
+
+it("keeps category-only fragments reviewable with their own highlighted names and original offsets", async () => {
+  const blue = linked("泉笔家族", "house");
+  const fern = linked("风砚家族", "house");
+  const branch = linked("映亭的泉笔家族", "house");
+  const quote = (excerpt: string, start: number) => ({
+    ...blue.evidence[0], title: "云径笔谈", version: 3, excerpt, start, end: start + Array.from(excerpt).length,
+  });
+  const both = quote("🍃 他曾访问泉笔家族，也曾拜访风砚家族。", 19);
+  const one = quote("第二天他又拜访风砚家族。", 68);
+  const pieces = [
+    { ...linked("访问泉笔家族", "house"), context_only: true, context_for: blue.id, evidence: [both] },
+    { ...linked("拜访风砚家族", "house"), context_only: true, context_for: fern.id, evidence: [both, one] },
+  ];
+  const result = { ...sample(), nodes: [...pieces, blue, fern, branch] };
+  const { rerender } = render(<BodyPanel space="s" view="cloud" />);
+  await (await request("GET")).finish(result);
+  expect(button("本图实体 · 5")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("实体类别"), { target: { value: "house" } });
+  await (await request("GET", { kind: "house" })).finish(result);
+  expect(button("本图实体 · 3")).toBeTruthy();
+  expect(button(/家族 映亭的泉笔家族，/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /访问泉笔|拜访风砚/ })).toBeNull();
+  const summary = screen.getByText("待核对的名称片段 · 2");
+  expect(summary.closest("details")!.open).toBe(false);
+  fireEvent.click(summary);
+  const articles = within(summary.closest("details")!).getAllByRole("article");
+  const highlights = (i: number) => Array.from(articles[i].querySelectorAll("mark"), node => node.textContent);
+  expect(highlights(0)).toEqual([blue.label, fern.label]);
+  expect(highlights(1)).toEqual([fern.label]);
+  fireEvent.click(within(articles[1]).getByRole("button", { name: "打开原文 云径笔谈 第3版" }));
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: one.item_id, version: one.version, start: one.start, end: one.end,
+  });
+  rerender(<BodyPanel space="s" view="graph" />);
+  expect(button("本图实体 · 5")).toBeTruthy();
+  expect(screen.queryByText(/待核对的名称片段/)).toBeNull();
+});
+
+it("resets expanded context and its paging on a fresh result even under the same query", async () => {
+  const q = "柳篱家族";
+  const exact = { ...linked(q, "house"), exact: true };
+  const extras = Array.from({ length: 9 }, (_, i) => {
+    const label = "第" + i + "次访柳篱家族";
+    const excerpt = "领航员" + label + "。";
+    return {
+      ...linked(label, "house"), context_only: true,
+      evidence: [{ ...exact.evidence[0], title: "护卫手记" + i, start: 100 * i, end: 100 * i + excerpt.length, excerpt }],
+    };
+  });
+  const result = { ...sample(), nodes: [exact, ...extras] };
+  render(<BodyPanel space="s" view="cloud" />);
+  await (await request("GET")).finish({ ...sample(), total: 4, ready: 4 });
+  fireEvent.change(screen.getByLabelText("查找正文实体"), { target: { value: q } });
+  await advance(250);
+  await (await request("GET", { q })).finish({ ...result, ready: 4 });
+  const summary = screen.getByText("其他含此词的片段 · 9");
+  fireEvent.click(summary);
+  const details = summary.closest("details")!;
+  expect(within(details).getAllByRole("blockquote")).toHaveLength(8);
+  fireEvent.click(button("继续查看片段"));
+  expect(button("打开原文 护卫手记8 第2版")).toBeTruthy();
+  await (await request("POST")).finish(progress(5));
+  await advance(250);
+  await (await request("GET", { q })).finish(result);
+  expect(screen.getByText("其他含此词的片段 · 9").closest("details")!.open).toBe(false);
+  fireEvent.click(screen.getByText("其他含此词的片段 · 9"));
+  expect(button("继续查看片段")).toBeTruthy();
+  expect(screen.queryByText("护卫手记8")).toBeNull();
+});
+
 it("debounces corpus search, drops an interrupted focus and retries the current query", async () => {
   render(<BodyPanel space="s" view="graph" />);
   await (await request("GET")).finish(sample());
@@ -538,6 +687,85 @@ it("opens exactly the chosen edge citation, drops earlier hops and limits the lo
   await (await request("GET", { ...base, ...single })).finish(scoped([], []));
   expect(button("解除单篇限制")).toBeTruthy();
   expect(screen.getByText("当前范围暂无可显示的实体。")).toBeTruthy();
+  expect(pending).toHaveLength(0);
+});
+
+it("opens the house fact's Unicode span and refuses mismatched clue citations in a single document", async () => {
+  const family = linked("星梭家族", "house");
+  const profile = scoped([family], []);
+  const excerpt = "星梭家族的家徽是织纹下的一颗🌠。";
+  const evidence = { ...source, excerpt, start: 47, end: 47 + Array.from(excerpt).length, tags: [] };
+  const pinned = { ...first, source: folio, focus: family.id, view: "cloud" as const };
+  const { rerender } = render(<BodyPanel space="s" view="cloud" entry={pinned} />);
+  const respond = async (version: number) => {
+    const house_facts = [{ predicate: "家徽", value: "织纹下的一颗🌠", alternatives: false, evidence: { ...evidence, version } }];
+    await (await request("GET", { ...single, focus: family.id })).finish({
+      ...profile, nodes: [{ ...profile.nodes[0], house_facts }],
+    });
+  };
+  await respond(source.version);
+  const clue = button("查看家徽原文 暮色纪闻 第3版");
+  clue.focus();
+  fireEvent.click(clue);
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: source.item_id, version: source.version, start: evidence.start, end: evidence.end,
+  });
+  workspace.sheet = { type: "detail" };
+  rerender(<BodyPanel space="s" view="cloud" entry={pinned} />);
+  clue.blur();
+  workspace.sheet = null;
+  rerender(<BodyPanel space="s" view="cloud" entry={pinned} />);
+  expect(document.activeElement).toBe(clue);
+  workspace.revision++;
+  rerender(<BodyPanel space="s" view="cloud" entry={pinned} />);
+  await respond(source.version + 1);
+  expect(screen.getByRole("alert").textContent).toContain("未能核对单篇范围");
+  expect(screen.queryByText(/织纹|星梭/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /查看家徽原文|打开原文|提问/ })).toBeNull();
+  expect(button("解除单篇限制")).toBeTruthy();
+  expect(pending).toHaveLength(0);
+});
+
+it("opens a same-title lead in the selected revision, restores focus, and verifies even unopened themes", async () => {
+  const family = linked("云钟家族", "house");
+  const article = { ...source, title: family.label };
+  const selected = { ...first, view: "cloud" as const, source: folio, focus: family.id };
+  const { rerender } = render(<BodyPanel space="s" view="cloud" entry={selected} />);
+  const excerpt = "🌄 据传，这片草场曾有另一位主人。";
+  const evidence = { ...article, excerpt, start: 42, end: 42 + Array.from(excerpt).length, tags: ["初稿"] };
+  const response = async (override = {}) => {
+    const profile = scoped([family], []);
+    await (await request("GET", { ...single, focus: family.id })).finish({
+      ...profile, source: article, nodes: [{
+        ...profile.nodes[0], evidence: [{ ...profile.nodes[0].evidence[0], ...article }],
+        article_passages: [{ topic: "领地", evidence }, { topic: "史事", evidence: { ...evidence, ...override } }],
+      }],
+    });
+  };
+  await response();
+  fireEvent.click(button("查同名条目"));
+  const read = button("查看同名条目原文 云钟家族 第3版");
+  read.focus();
+  fireEvent.click(read);
+  expect(workspace.open).toHaveBeenCalledExactlyOnceWith({
+    type: "detail", id: source.item_id, version: source.version, start: evidence.start, end: evidence.end,
+  });
+  workspace.sheet = { type: "detail" };
+  rerender(<BodyPanel space="s" view="cloud" entry={selected} />);
+  read.blur();
+  workspace.sheet = null;
+  rerender(<BodyPanel space="s" view="cloud" entry={selected} />);
+  expect(document.activeElement).toBe(read);
+  for (const bad of [{ version: 1 }, { item_id: "11111111-1111-1111-1111-111111111111" }, { title: "混入的旧标题" }]) {
+    workspace.revision++;
+    rerender(<BodyPanel space="s" view="cloud" entry={selected} />);
+    expect(screen.queryByText("初稿")).toBeNull();
+    await response(bad);
+    expect(screen.getByRole("alert").textContent).toContain("未能核对单篇范围");
+    expect(screen.queryByRole("button", { name: /同名条目|打开原文|提问/ })).toBeNull();
+    expect(screen.queryByText(/混入的旧标题|这片草场/)).toBeNull();
+    expect(button("解除单篇限制")).toBeTruthy();
+  }
   expect(pending).toHaveLength(0);
 });
 

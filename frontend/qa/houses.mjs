@@ -1,5 +1,6 @@
 // One synthetic source, exercised via both the built workspace and the installed client.
 import assert from "node:assert/strict";
+import { checkHeraldry } from "./heraldry.mjs";
 
 const letters = [
   "赤海槐家族和连溪·海槐家族。",
@@ -137,4 +138,5 @@ export async function checkHouses({ page, scan, snapshot, narrow = false }) {
     await page.setViewportSize({ width: 1366, height: 858 });
   }
   console.log("PASS exact house names and counts, distinct branches, family contacts and places with original evidence");
+  await checkHeraldry({ page, scan, snapshot, narrow });
 }

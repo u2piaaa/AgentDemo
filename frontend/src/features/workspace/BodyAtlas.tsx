@@ -5,8 +5,8 @@ import {
   Waypoints, type LucideIcon,
 } from "lucide-react";
 import {
-  bodyCloud, bodyGraph, filterProjection, officeNote, rankNames, relation, relationChoices,
-  type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection,
+  articleReadings, bodyCloud, bodyGraph, filterProjection, houseClues, officeNote, rankNames, relation, relationChoices,
+  type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection, type CloudFragment,
 } from "./bodyLayout";
 import { findMatches } from "./passages";
 import { validSource } from "./bodyLink";
@@ -27,6 +27,7 @@ type Filters = {
 };
 type Props = {
   data: BodyProjection;
+  fragments?: { query: string; sources: CloudFragment[] };
   view: "graph" | "cloud";
   focus: string;
   browse?: Browse;
@@ -253,10 +254,13 @@ function Canvas({ data, focus, view, edge, select, onFocus, clear }: CanvasProps
                   </button>
                 );
               })}
-              {words.map(({ node, label, font, x, y, w, h }) => (
+              {words.map(({ node, label, font, x, y, w, h, caption }, i) => (
                 <button type="button" key={node.id} className="map-word atlas-word"
+                  aria-describedby={caption ? marker + "-hint-" + i : undefined}
                   style={{ left: x, top: y, width: w, height: h, fontSize: font }} {...actions(node)}>
                   <span>{label}</span>
+                  {caption && <small className="atlas-house-hint" id={marker + "-hint-" + i}
+                    data-predicate={caption.label}>{caption.label} · {caption.text}</small>}
                 </button>
               ))}
             </div>
@@ -317,9 +321,10 @@ function markedExcerpt(text: string, labels: string[]) {
   return [...parts, text.slice(offset)];
 }
 
-function Sources({ evidence, labels, onOpen, onAsk, onLimit }: {
+function Sources({ evidence, labels, onOpen, onAsk, onLimit, openLabel = "打开原文" }: {
   evidence: BodyEvidence[];
   labels: string[];
+  openLabel?: string;
   onOpen: Props["onOpen"];
   onAsk?: Props["onAsk"];
   onLimit?: (source: BodyEvidence) => void;
@@ -330,7 +335,7 @@ function Sources({ evidence, labels, onOpen, onAsk, onLimit }: {
     const canLimit = onLimit && validSource(e);
     return (
       <article className="atlas-source" key={i}>
-        <button id={id} type="button" onClick={() => onOpen(e)} aria-label={"打开原文 " + e.title + " 第" + e.version + "版"}>
+        <button id={id} type="button" onClick={() => onOpen(e)} aria-label={openLabel + " " + e.title + " 第" + e.version + "版"}>
           <BookOpen size={15} aria-hidden="true" />
           <strong>{e.title}</strong>
           <span>第{e.version}版</span>
@@ -383,7 +388,96 @@ function EntityLink({ node, onFocus, frequency }: {
   );
 }
 
-function Inspector({ data, focus, view, edge, onOpen, onAsk, onLimit, select, onFocus }: Props & {
+function HouseClues({ node, onOpen }: { node: BodyNode; onOpen: Props["onOpen"] }) {
+  const base = useId();
+  const clues = houseClues(node);
+  if (!clues.length) return null;
+  return (
+    <section className="atlas-house-facts" aria-label="家族线索">
+      <h4>家族线索</h4>
+      {clues.map(({ predicate, readings, alternatives }, i) => (
+        <div key={predicate} data-predicate={predicate}>
+          <strong>{predicate}</strong>
+          <div>
+            {alternatives && <p className="muted">当前范围内有多种记述，最多展示两种。</p>}
+            {readings.map(({ value, evidence: e }, j) => {
+              const id = base + "-" + i + "-" + j;
+              return (
+                <button type="button" key={e.item_id + "/" + e.version + "/" + e.start + "/" + j}
+                  aria-label={"查看" + predicate + "原文 " + e.title + " 第" + e.version + "版"}
+                  aria-describedby={id} onClick={() => onOpen(e)}>
+                  <span id={id}>{value}</span>
+                  <small><BookOpen size={13} aria-hidden="true" />{e.title} · 第{e.version}版</small>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+function ArticlePassages({ node, onOpen }: { node: BodyNode; onOpen: Props["onOpen"] }) {
+  const id = useId();
+  const topics = useMemo(() => articleReadings(node), [node]);
+  const [topic, setTopic] = useState("");
+  useLayoutEffect(() => setTopic(""), [node.article_passages]);
+  if (!topics.length) return null;
+  const current = topics.find(t => t.topic === topic);
+  return (
+    <div className="atlas-articles">
+      <button type="button" className="atlas-articles-toggle" aria-label="查同名条目"
+        aria-describedby={id + "-topics"} aria-expanded={!!current} aria-controls={id}
+        onClick={() => setTopic(current ? "" : topics[0].topic)}>
+        查同名条目
+        <ChevronRight size={16} aria-hidden="true" />
+        <small id={id + "-topics"}>{topics.map(t => t.topic).join(" · ")}</small>
+      </button>
+      <div id={id} hidden={!current}>
+        {current && <>
+          <p className="muted">这些同名条目中的段落可能涉及传闻、其他对象或过往设定，未据此连线。</p>
+          <label>主题
+            <select aria-label="同名条目主题" value={topic} onChange={e => setTopic(e.target.value)}>
+              {topics.map(t => <option key={t.topic} value={t.topic}>{t.topic} · {t.sources.length} 段</option>)}
+            </select>
+          </label>
+          {current.sources.map(e => (
+            <Sources key={[topic, e.item_id, e.version, e.start].join("/")} evidence={[e]}
+              labels={[node.label, topic]} onOpen={onOpen} openLabel="查看同名条目原文" />
+          ))}
+        </>}
+      </div>
+    </div>
+  );
+}
+
+function OtherFragments({ fragments, onOpen }: {
+  fragments: NonNullable<Props["fragments"]>;
+  onOpen: Props["onOpen"];
+}) {
+  const details = useRef<HTMLDetailsElement>(null);
+  const [limit, setLimit] = useState(8);
+  useLayoutEffect(() => {
+    if (details.current) details.current.open = false;
+    setLimit(8);
+  }, [fragments]);
+  const { query, sources } = fragments;
+  return (
+    <details ref={details} className="atlas-more atlas-context">
+      <summary>{query ? "其他含此词的片段" : "待核对的名称片段"} · {sources.length}</summary>
+      <p className="muted">这些片段可能包含罕见名称，请以原文为准。</p>
+      {sources.slice(0, limit).map(({ evidence: e, labels }) => (
+        <Sources key={[e.item_id, e.version, e.start, e.end].join("/")} evidence={[e]} labels={labels} onOpen={onOpen} />
+      ))}
+      {sources.length > limit && (
+        <button type="button" className="text-link" onClick={() => setLimit(limit + 8)}>继续查看片段</button>
+      )}
+    </details>
+  );
+}
+
+function Inspector({ data, focus, view, fragments, edge, onOpen, onAsk, onLimit, select, onFocus }: Props & {
   edge?: BodyEdge;
   select: (next?: BodyEdge) => void;
 }) {
@@ -438,8 +532,11 @@ function Inspector({ data, focus, view, edge, onOpen, onAsk, onLimit, select, on
         </>
       ) : (
         <>
+          {subject?.kind === "house" && <HouseClues node={subject} onOpen={onOpen} />}
+          {subject?.kind === "house" && <ArticlePassages node={subject} onOpen={onOpen} />}
           {subject && <Sources evidence={subject.evidence} labels={[subject.label]} onOpen={onOpen} onAsk={onAsk}
             onLimit={onLimit && (e => onLimit(e, subject.id))} />}
+          {!focus && view === "cloud" && fragments && <OtherFragments fragments={fragments} onOpen={onOpen} />}
           {!!list.length && (
             <div className="atlas-links">
               <h4>{showEdges ? "关系" : "实体"} · {list.length}</h4>

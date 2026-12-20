@@ -161,6 +161,153 @@ function selectRelation(value: string) {
 }
 const labels = () => panel().getAllByRole("button", { name: /查看关系依据/ }).map(b => b.getAttribute("aria-label"));
 
+const crest = ledger("crest", "红帆下的双翎鹭", "object");
+const motto = ledger("motto", "We weave the dawn", "culture");
+function fact(predicate: "家徽" | "驻地" | "族语", value: string, title: string, alternatives = false) {
+  const excerpt = reed.label + "的" + predicate + "是" + value + "。";
+  return { predicate, value, alternatives, evidence: {
+    item_id: "22222222-2222-2222-2222-222222222222", title, version: 3,
+    excerpt, start: 13, end: 13 + Array.from(excerpt).length, tags: ["图志"],
+  } };
+}
+const emblem = fact("家徽", crest.label, "织苇图志");
+const seat = fact("驻地", reef.label, "港务笔录");
+const saying = fact("族语", motto.label, "织苇述闻");
+const familyData = (...facts: typeof emblem[]) => ({
+  nodes: [{ ...reed, house_facts: facts }, crest, reef, motto],
+  edges: [entry(reed, "家徽", crest), entry(reed, "驻地", reef), entry(reed, "族语", motto)],
+});
+
+it("adds one described hint per house even without graph edges, leaving the name and keyboard navigation intact", () => {
+  const props = { ...params(), view: "cloud" as const };
+  const projection = { ...familyData(saying, seat, emblem), edges: [] };
+  const { rerender } = render(<BodyAtlas {...props} data={projection} />);
+  const node = by("家族 织苇家族，2 次提及，1 份资料");
+  const hint = node.querySelector("small")!;
+  expect(hint.dataset.predicate).toBe("家徽");
+  expect(hint.textContent).toContain(crest.label);
+  expect(node.getAttribute("aria-describedby")).toBe(hint.id);
+  expect(node.querySelector("button")).toBeNull();
+  node.focus();
+  fireEvent.keyDown(node, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(by(/器物 红帆下的双翎鹭/));
+  fireEvent.click(hint);
+  expect(props.onFocus).toHaveBeenCalledExactlyOnceWith(reed.id);
+  rerender(<BodyAtlas {...props} data={familyData(saying, seat)} />);
+  expect(node.querySelector("small")?.dataset.predicate).toBe("驻地");
+  rerender(<BodyAtlas {...props} data={familyData(saying)} />);
+  expect(node.querySelector("small")?.dataset.predicate).toBe("族语");
+});
+
+it("skips disputed cloud clues and opens only the cited reading, not an arbitrary occurrence", () => {
+  const props = { ...params(), view: "cloud" as const, focus: reed.id };
+  const other = fact("家徽", "双翎鹭飞过白帆", "帆纹记", true);
+  const data = familyData({ ...emblem, alternatives: true }, other, fact("家徽", "白羽", "第三份", true), seat);
+  const { rerender } = render(<BodyAtlas {...props} data={data} />);
+  const node = by(/家族 织苇家族，/);
+  expect(node.querySelector("small")?.dataset.predicate).toBe("驻地");
+  const details = within(panel().getByRole("region", { name: "家族线索" }));
+  expect(details.getByText(/当前范围内有多种记述.*最多展示两种/)).toBeTruthy();
+  expect(details.getByText(crest.label)).toBeTruthy();
+  expect(details.getByText(other.value)).toBeTruthy();
+  expect(details.queryByText("白羽")).toBeNull();
+  fireEvent.click(details.getByRole("button", { name: "查看家徽原文 帆纹记 第3版" }));
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(other.evidence);
+  rerender(<BodyAtlas {...props} data={familyData({ ...emblem, alternatives: true })} />);
+  expect(node.querySelector("small")).toBeNull();
+  expect(node.hasAttribute("aria-describedby")).toBe(false);
+  expect(panel().getByText(/多种记述/)).toBeTruthy();
+  const stale = { ...emblem, value: "未经记载的纹样" };
+  rerender(<BodyAtlas {...props} data={familyData(stale)} />);
+  expect(panel().queryByRole("region", { name: "家族线索" })).toBeNull();
+  expect(node.querySelector("small")).toBeNull();
+});
+
+it("opens same-title article passages by theme without asserting a fact, including on isolated houses", () => {
+  const props = { ...params(), focus: reed.id, onAsk: vi.fn(), onLimit: vi.fn() };
+  const lead = (message: string, title: string, i: number) => ({
+    ...emblem.evidence, item_id: "11111111-1111-1111-1111-11111111111" + i,
+    title, excerpt: message, start: 46, end: 46 + Array.from(message).length, tags: ["志书", "校注" + i],
+  });
+  const prior = lead("  旧时有人用星纹作家徽。🌙\n图案归属有争议。", "织苇家族 · 日录", 1);
+  const rumor = lead("据说附近商队的家徽上有蓝花。", "织苇家族 · 月刊", 2);
+  const tools = lead("The wheels were carried through the pass.", "织苇家族 · 绘图记", 3);
+  const house: BodyNode = { ...reed, article_passages: [
+    { topic: "器物", evidence: tools }, { topic: "家徽", evidence: prior }, { topic: "家徽", evidence: rumor },
+  ] };
+  const { rerender } = render(<BodyAtlas {...props} data={{ nodes: [house], edges: [] }} />);
+  expect(panel().queryByRole("region", { name: "家族线索" })).toBeNull();
+  const toggle = by("查同名条目");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toMatch(/家徽.*器物/);
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(panel().getByText(/传闻.*其他对象.*过往设定.*未据此连线/)).toBeTruthy();
+  const topics = screen.getByLabelText("同名条目主题") as HTMLSelectElement;
+  expect(Array.from(topics.options, option => option.value)).toEqual(["家徽", "器物"]);
+  expect(panel().getAllByRole("blockquote").map(e => e.textContent)).toEqual([prior.excerpt, rumor.excerpt]);
+  expect(panel().getByText("校注2")).toBeTruthy();
+  fireEvent.click(by("查看同名条目原文 织苇家族 · 月刊 第3版"));
+  expect(props.onOpen).toHaveBeenCalledExactlyOnceWith(rumor);
+  topics.focus();
+  fireEvent.change(topics, { target: { value: "器物" } });
+  expect(document.activeElement).toBe(topics);
+  expect(panel().getByRole("blockquote").textContent).toBe(tools.excerpt);
+  expect(panel().queryByText("校注2")).toBeNull();
+  expect(screen.queryByRole("button", { name: /只看此文|提问|查看关系依据/ })).toBeNull();
+  fireEvent.click(toggle);
+  expect(panel().queryByRole("blockquote")).toBeNull();
+  fireEvent.click(toggle);
+  const alt: BodyNode = { ...house, article_passages: [{ topic: "器物", evidence: tools }] };
+  rerender(<BodyAtlas {...props} data={{ nodes: [alt], edges: [] }} />);
+  expect(by("查同名条目").getAttribute("aria-expanded")).toBe("false");
+  expect(panel().queryByText("校注1")).toBeNull();
+  rerender(<BodyAtlas {...props} data={{ nodes: [{ ...alt, kind: "person" }], edges: [] }} />);
+  expect(screen.queryByRole("button", { name: "查同名条目" })).toBeNull();
+  rerender(<BodyAtlas {...props} data={{ nodes: [{ ...alt, article_passages: [
+    { topic: "家徽", evidence: { ...prior, excerpt: "" } },
+  ] }], edges: [] }} />);
+  expect(screen.queryByRole("button", { name: "查同名条目" })).toBeNull();
+});
+
+it("keeps article leads separate from direct evidence and unmounts them when reading an edge", () => {
+  const props = { ...params(), focus: reed.id };
+  const family: BodyNode = { ...reed, house_facts: [seat], article_passages: [
+    { topic: "族语", evidence: saying.evidence },
+  ] };
+  const graph = { nodes: [family, reef], edges: [entry(reed, "驻地", reef)] };
+  render(<BodyAtlas {...props} data={graph} />);
+  fireEvent.click(by("查同名条目"));
+  expect(by("查看驻地原文 港务笔录 第3版")).toBeTruthy();
+  expect(by("查看同名条目原文 织苇述闻 第3版")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /查看族语原文/ })).toBeNull();
+  fireEvent.click(by("查看关系依据 织苇家族 驻地 鸣贝堡"));
+  expect(screen.queryByRole("button", { name: "查同名条目" })).toBeNull();
+  expect(panel().getByRole("blockquote").textContent).toBe(graph.edges[0].evidence[0].excerpt);
+  fireEvent.click(by("返回关系列表"));
+  expect(by("查同名条目").getAttribute("aria-expanded")).toBe("false");
+});
+
+it("groups only explicit house emblems and words, keeping relation evidence separate from house clues", () => {
+  const props = { ...params(), focus: reed.id };
+  const projection = familyData(emblem, saying);
+  const invalid = [entry(reed, "族语", motto, true), entry(reed, "族语", reef), entry(crest, "族语", reed)];
+  const { rerender } = render(<BodyAtlas {...props}
+    data={{ ...projection, edges: [projection.edges[0], ...invalid] }} />);
+  expect(screen.queryByRole("option", { name: "家徽与族语" })).toBeNull();
+  rerender(<BodyAtlas {...props} data={{ ...projection, edges: [...projection.edges, ...invalid] }} />);
+  selectRelation("家徽与族语");
+  expect(labels()).toEqual(["查看关系依据 织苇家族 家徽 红帆下的双翎鹭", "查看关系依据 织苇家族 族语 We weave the dawn"]);
+  fireEvent.click(by("查看关系依据 织苇家族 族语 We weave the dawn"));
+  expect(panel().queryByRole("region", { name: "家族线索" })).toBeNull();
+  expect(panel().getByRole("blockquote").textContent).toBe(projection.edges[2].evidence[0].excerpt);
+  fireEvent.click(by("返回关系列表"));
+  expect(by("查看族语原文 织苇述闻 第3版")).toBeTruthy();
+  selectRelation("家徽");
+  expect(labels()).toHaveLength(1);
+});
+
 it("groups explicit family ties and places by both endpoint kinds while keeping every original predicate", () => {
   const ties = ["分支", "联姻", "结盟", "效忠", "封臣", "联合", "敌对", "宣战"];
   const locations = ["封地", "封地所在", "驻地", "昔日驻地", "来自", "地域关联", "统治", "曾统治"];

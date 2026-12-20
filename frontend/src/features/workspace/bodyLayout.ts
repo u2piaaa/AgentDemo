@@ -1,4 +1,5 @@
-import { cloudLayout, graphLayout, type Box } from "./mapLayout";
+import { cloudLayout, graphLayout, type Box, type CloudCaption } from "./mapLayout";
+import { validSource } from "./bodyLink";
 
 export type BodyEvidence = {
   item_id: string;
@@ -9,6 +10,14 @@ export type BodyEvidence = {
   end: number;
   tags: string[];
 };
+const facts = ["家徽", "驻地", "族语"] as const;
+const articleTopics = ["家徽", "族语", "领地", "人物", "史事", "文化", "器物"] as const;
+type HouseFact = {
+  predicate: typeof facts[number];
+  value: string;
+  evidence: BodyEvidence;
+  alternatives: boolean;
+};
 export type BodyNode = {
   id: string;
   label: string;
@@ -16,9 +25,13 @@ export type BodyNode = {
   mentions: number;
   matched?: boolean;
   exact?: boolean;
+  context_only?: boolean;
+  context_for?: string;
   documents: number;
   score: number;
   evidence: BodyEvidence[];
+  house_facts?: HouseFact[];
+  article_passages?: { topic: typeof articleTopics[number]; evidence: BodyEvidence }[];
 };
 export type BodyEdge = {
   left: string;
@@ -63,6 +76,10 @@ export function relationChoices({ nodes, edges }: BodyProjection) {
     e => houseTies.has(e.predicate) && house(e.left) && house(e.right));
   add("家族与地点", "地点关联不代表领有，请核对原词。",
     e => housePlaces.has(e.predicate) && ((house(e.left) && place(e.right)) || (place(e.left) && house(e.right))));
+  add("家徽与族语", "", e => house(e.left) && (
+    (e.predicate === "家徽" && kinds.get(e.right) === "object") ||
+    (e.predicate === "族语" && kinds.get(e.right) === "culture")
+  ));
   return { names: [...groups.keys(), ...exact], groups };
 }
 
@@ -94,6 +111,98 @@ export function filterProjection(
 export const rankNames = (a: BodyNode, b: BodyNode) =>
   Number(!!b.exact) - Number(!!a.exact) || b.score - a.score || b.mentions - a.mentions;
 
+export type CloudFragment = { evidence: BodyEvidence; labels: string[] };
+
+// Only group a fragment when its cited house is also a visible result.
+// With no search term, use the server's reference and verify its suffix.
+export function cloudMatches(nodes: BodyNode[], query: string, kind = "") {
+  const normalize = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const term = normalize(query);
+  if (!term && kind !== "house") return { nodes };
+  const cited = (e: BodyEvidence, text: string) => e.item_id && e.title?.trim() && e.version > 0 && e.start >= 0 &&
+    e.end > e.start && e.excerpt && normalize(e.excerpt).includes(text);
+  const houses = nodes.filter(n => n.kind === "house" && !n.context_only);
+  if (term && !houses.some(n => n.exact === true && normalize(n.label) === term &&
+    n.evidence.some(e => cited(e, term)))) return { nodes };
+  const anchors = new Map(houses.map(n => [n.id, n]));
+  const excerpts = new Map<string, CloudFragment>();
+  const visible = nodes.filter(n => {
+    if (n.context_only !== true || n.kind !== "house" || n.exact) return true;
+    const label = normalize(n.label);
+    let keyword = query;
+    if (!term) {
+      const anchor = n.context_for && anchors.get(n.context_for);
+      if (!anchor || anchor.id === n.id || !/^house:.+/.test(anchor.id)) return true;
+      const name = normalize(anchor.label);
+      if (!name || name === label || !label.endsWith(name) || !anchor.evidence.some(e => cited(e, name))) return true;
+      keyword = anchor.label;
+    } else if (!label.includes(term)) return true;
+    const sources = n.evidence.filter(e => cited(e, term || label));
+    for (const evidence of sources) {
+      const key = [evidence.item_id, evidence.version, evidence.start, evidence.end].join("/");
+      const previous = excerpts.get(key);
+      if (!previous) excerpts.set(key, { evidence, labels: [keyword] });
+      else if (!previous.labels.includes(keyword)) previous.labels.push(keyword);
+    }
+    return !sources.length;
+  });
+  return excerpts.size ? { nodes: visible, fragments: { query, sources: [...excerpts.values()] } } : { nodes };
+}
+
+function readable(e: BodyEvidence) {
+  return !!e && validSource(e) && e.title?.trim() && e.excerpt?.trim() && Number.isInteger(e.start) &&
+    e.start >= 0 && e.end === e.start + Array.from(e.excerpt).length;
+}
+
+// Same-title articles are reading leads, separate from entity descriptions
+// and relationships. The passage itself may discuss another subject.
+export function articleReadings(node: BodyNode) {
+  const rows = node.article_passages;
+  if (node.kind !== "house" || !rows?.length) return [];
+  return articleTopics.flatMap(topic => {
+    const sources = rows.filter(row => row.topic === topic && readable(row.evidence))
+      .slice(0, 2).map(row => row.evidence);
+    return sources.length ? [{ topic, sources }] : [];
+  });
+}
+
+// Only expose verbatim, independently cited descriptions. Neighbour edges
+// and the general mention excerpts need not include the defining sentence.
+export function houseClues(node: BodyNode) {
+  const records = node.house_facts;
+  if (node.kind !== "house" || !records?.length) return [];
+  return facts.flatMap(predicate => {
+    const rows = records.filter(row => row.predicate === predicate);
+    const readings: HouseFact[] = [];
+    for (const row of rows) {
+      const { value, evidence: e } = row;
+      if (!value?.trim() || !readable(e) || !e.excerpt.includes(value)) continue;
+      if (!readings.some(item => item.value === value)) readings.push(row);
+      if (readings.length === 2) break;
+    }
+    const alternatives = readings.length > 1 || rows.some(row => row.alternatives);
+    return readings.length ? [{ predicate, readings, alternatives }] : [];
+  });
+}
+
+const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+function shortClue({ predicate, value }: HouseFact) {
+  const text = value.trim();
+  // The motif often finishes a long description. Keep a literal tail
+  // (or the start of a name/motto), preferring whole words where possible.
+  const chars = graphemes ? Array.from(graphemes.segment(text), part => part.segment) : Array.from(text);
+  const limit = /^[\x20-\x7e]+$/.test(text) ? 13 : 8;
+  if (chars.length <= limit) return text;
+  if (predicate === "家徽") {
+    const tail = chars.slice(-limit + 1).join("");
+    const clipped = /[a-z'-]/i.test(chars.at(-limit)!) ? tail.replace(/^[a-z'-]+\s+/i, "") : tail;
+    return "…" + (clipped.trimStart() || tail);
+  }
+  const head = chars.slice(0, limit - 1).join("");
+  const clipped = /[a-z'-]/i.test(chars[limit - 1]) ? head.replace(/\s+[a-z'-]+$/i, "") : head;
+  return (clipped.trimEnd() || head) + "…";
+}
+
 export function bodyCloud(nodes: BodyNode[], focus: string, width: number, height: number) {
   const ordered = [...nodes].sort(rankNames);
   const selected = ordered.find(n => n.id === focus);
@@ -105,7 +214,15 @@ export function bodyCloud(nodes: BodyNode[], focus: string, width: number, heigh
     score: Math.sqrt(n === selected || n.exact ? largest : n.score), connections: new Map(),
   }));
   const keep = Math.min(16, Math.max(7, Math.floor(width * height / 18000)));
-  const layout = cloudLayout(words, width, height, keep);
+  const captions = new Map<string, CloudCaption>();
+  const maxHints = width < 300 ? 1 : width < 480 ? 2 : 4;
+  for (const node of ordered) {
+    const clue = houseClues(node).find(c => !c.alternatives);
+    if (!clue) continue;
+    captions.set(node.id, { label: clue.predicate, text: shortClue(clue.readings[0]) });
+    if (captions.size >= maxHints) break;
+  }
+  const layout = cloudLayout(words, width, height, keep, captions);
   const maxFont = ordered[0]?.exact && layout[0] ? layout[0].font : Infinity;
   return layout.map(({ topic, ...word }) => ({
     ...word, font: Math.min(word.font, maxFont), node: byId.get(topic.id)!,

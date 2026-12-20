@@ -45,6 +45,11 @@ function examples(title) {
       figure("empty-home", "在新对话首页导入资料，选择本地摘录。"),
       figure("empty-answer", "核对编号 Pine-372，展开摘录来源查看原文。")));
   if (title === "试画第一张图") return figure("knowledge-trial", "点击人物，再选择一个金额，沿共同的项目查看原话。返回我的图谱会清空试画内容。");
+  if (title === "从词云查看家徽和族语") return h("div", { className: "demo" },
+    figure("knowledge-traits-cloud", "按家族查看词云。银松家族的名称下有家徽，待核对的原句可以单独展开。"),
+    figure("knowledge-traits-source", "点家族名称，分别查看家徽、驻地和族语的原文。"),
+    figure("knowledge-traits-graph", "在「家徽与族语」中点一条明确关系，核查原文里提到的双方。"),
+    figure("knowledge-traits-library", "「查同名条目」按主题回到原文，读到的习俗或器物未必属于这个家族。"));
   if (title === "从家族查往来和地点") return h("div", { className: "demo" },
     figure("knowledge-house-names", "同尾的三个名字分开计数。短名的出处指向它独立出现的原句。"),
     figure("knowledge-house-links", "选择「家族往来」，按原文核对谁向谁宣战。联合和联姻分别保留。"),
@@ -118,7 +123,10 @@ try {
   page.on("pageerror", () => errors.push("page error"));
   page.on("request", (r) => { if (/^https?:/.test(r.url())) errors.push("unexpected network request"); });
   await page.goto(pathToFileURL(file).href);
-  assert.equal(await page.locator("figure img").count(), visitor ? 25 : 18);
+  assert.equal(await page.locator("figure img").count(), visitor ? 29 : 22);
+  const clues = page.locator("section").filter({ has: page.getByRole("heading", { name: "从词云查看家徽和族语", exact: true }) });
+  assert.equal(await clues.locator("figure img").count(), 4);
+  assert.match(await clues.locator("figcaption").nth(1).innerText(), /家徽、驻地和族语/);
   const families = page.locator("section").filter({ has: page.getByRole("heading", { name: "从家族查往来和地点", exact: true }) });
   assert.equal(await families.locator("figure img").count(), 3);
   assert.match(await families.locator("figcaption").nth(1).innerText(), /谁向谁宣战/);

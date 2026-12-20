@@ -8,6 +8,7 @@
 | --- | --- |
 | 双击打开客户端或本机网页，核对两边的数据 | [安装与首次使用](desktop/guide.md) |
 | 不配置模型，导入[两份示例日志](../examples/README.md)并核对原文 | [按完整编号查原文](desktop/guide.md#逐个核对工单) |
+| 从家族查家徽、族语、驻地与出处 | [试读《潮汐手札》](memory-workspace/house-clues.md) · [选取原句的过程](memory-workspace/house-clues.md#实现与取舍) |
 | 在正文词云区分长短名字，回看家族之间的往来与地点 | [跟着一封信试用](memory-workspace/family-links.md) · [查原文与判断边界](memory-workspace/body-atlas.md) |
 | 新建空间，查看图谱中的人物和项目，修正错误记忆 | [操作示例](desktop/guide.md#用图谱找回项目决定) · [管理长期记忆](desktop/guide.md#管理长期记忆) |
 | 选择本机模型或自有 API，了解哪些数据会离开电脑 | [模型与服务配置](desktop/model-services.md) · [第三方调用核查](desktop/api-review.md) |

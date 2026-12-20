@@ -10,7 +10,8 @@ import {
 import type { Topic, MapPoint, MapLine } from "./mapData";
 
 export type Box = { x: number; y: number; w: number; h: number };
-export type CloudWord = Box & { topic: Topic; font: number; label: string; color: string };
+export type CloudCaption = { label: string; text: string };
+export type CloudWord = Box & { topic: Topic; font: number; label: string; color: string; caption?: CloudCaption };
 export type Dot = MapPoint & Box & SimulationNodeDatum & { radius: number; short: string };
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
@@ -26,18 +27,27 @@ const shorten = (label: string, max: number) => {
 
 /** Deterministic centred horizontal spiral packing. Keep a clear target around
  * each label. Never place two click targets in the same rectangle. */
-export function cloudLayout(topics: Topic[], width: number, height: number, priority = 0): CloudWord[] {
+export function cloudLayout(
+  topics: Topic[], width: number, height: number, priority = 0, captions?: ReadonlyMap<string, CloudCaption>,
+): CloudWord[] {
   // A large central label can leave no horizontal opening for the next name.
   // Retry with slightly tighter typography before allowing lower ranks to fill gaps.
   const keep = Math.min(priority, topics.length);
+  // Try the top caption alone before dropping extra lines. A clue must
+  // never shrink a name or push a priority match out of the cloud.
+  const first = captions && captions.size > 1 ? new Map([...captions].slice(0, 1)) : undefined;
   for (const scale of [1, 0.88, 0.76, 0.64, 0.52, 0.4]) {
-    const result = tryCloud(topics, width, height, keep, scale);
+    const result = (captions?.size && tryCloud(topics, width, height, keep, scale, captions)) ||
+      (first && tryCloud(topics, width, height, keep, scale, first)) ||
+      tryCloud(topics, width, height, keep, scale);
     if (result) return result;
   }
   return tryCloud(topics, width, height, 0, 0.4)!;
 }
 
-function tryCloud(topics: Topic[], width: number, height: number, keep: number, scale: number) {
+function tryCloud(
+  topics: Topic[], width: number, height: number, keep: number, scale: number, captions?: ReadonlyMap<string, CloudCaption>,
+) {
   const result: CloudWord[] = [];
   const small = width < 480;
   const columns = small ? 22 : 50;
@@ -55,8 +65,10 @@ function tryCloud(topics: Topic[], width: number, height: number, keep: number, 
         Math.min(14 + (large - 14) * (0.75 * intensity + 0.25 / (1 + i / 5)), (width - 42) / length(label)),
       ),
     );
-    const w = Math.ceil(length(label) * font) + 10;
-    const h = Math.max(small ? 38 : 30, Math.ceil(font * 1.34));
+    const caption = captions?.get(topic.id);
+    const line = caption ? Math.ceil(length(caption.label + " · " + caption.text) * 12) + 12 : 0;
+    const w = Math.max(Math.ceil(length(label) * font) + 10, line);
+    const h = Math.max(small ? 38 : 30, Math.ceil(font * 1.34) + (caption ? 18 : 0));
     const color = colors[(i * 7 + Math.floor(i / 4)) % colors.length];
     for (let step = 0; step < 1550; step++) {
       const angle = step * 2.399963 + i * 0.84;
@@ -68,7 +80,7 @@ function tryCloud(topics: Topic[], width: number, height: number, keep: number, 
         result.some((b) => Math.abs(b.x - x) < (b.w + w) / 2 + gap && Math.abs(b.y - y) < (b.h + h) / 2 + gap)
       )
         continue;
-      result.push({ x, y, w, h, topic, label, font, color });
+      result.push({ x, y, w, h, topic, label, font, color, caption });
       break;
     }
     if (i < keep && result.length <= i) return null;

@@ -18,7 +18,7 @@ from app.services.memory_extract import sensitive
 
 # Bump this whenever extraction rules change. Old rows are invisible until their
 # documents have been atomically reprocessed, independently of the DB revision.
-ALGORITHM = 7
+ALGORITHM = 8
 KINDS = {"house", "person", "place", "region", "event", "culture", "object", "group", "topic"}
 BATCH_DOCS = 160
 BATCH_CHARS = 640_000
@@ -112,6 +112,7 @@ def analyze(title: str, body: str):
         mention(term["label"], term["kind"], term["start"], term["end"], term["count"])
 
     explicit = set()
+    descriptions = set()
     for r in claims[:40]:
         start, end = r["start"], r["end"]
         predicate = r["predicate"]
@@ -120,10 +121,25 @@ def analyze(title: str, body: str):
         clause = text[start:end]
         if sensitive(clause) or body[start:end] != clause or predicate == CO_MENTION:
             continue
+        # A label can occur inside the subject ("Silver House ... silver").
+        # For a literal description the extractor pins the actual value span.
+        literal = predicate in ("家徽", "族语")
+        at = r.get("right_start")
+        if literal:
+            value = r["right"]
+            if (
+                type(at) is not int
+                or not start <= at < at + len(value) <= end
+                or text[at : at + len(value)] != value
+                or r["left_kind"] != "house"
+                or r["right_kind"] != ("object" if predicate == "家徽" else "culture")
+                or r["left"] not in text[start:at]
+            ):
+                continue
         pair = []
         for side in ("left", "right"):
             word = r[side]
-            pos = text.find(word, start, end)
+            pos = at if literal and side == "right" else text.find(word, start, end)
             key = mention(word, r[side + "_kind"], pos, pos + len(word))
             if key:
                 pair.append(key)
@@ -142,6 +158,10 @@ def analyze(title: str, body: str):
             },
         )
         explicit.add(tuple(sorted(pair)))
+        if literal and nodes[right]["start_char"] == at:
+            # The words on an emblem or in a motto do not connect it to
+            # every nearby person. Keep the explicit link to its subject.
+            descriptions.add(right)
 
     # Prefer an identified entity to the same unclassified word. Preserve the
     # occurrence count and do not collapse names shared by two specific kinds.
@@ -157,7 +177,7 @@ def analyze(title: str, body: str):
     window: deque[dict] = deque()
     contexts = {}
     for current in sorted(nodes.values(), key=lambda t: t["start_char"]):
-        if current["kind"] == "topic":
+        if current["kind"] == "topic" or current["node"] in descriptions:
             continue
         end = current["end_char"]
         while window and end - window[0]["start_char"] > 160:

@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, CirclePause, CirclePlay, FileSearch, Link2, RefreshCw, Search, X } from "lucide-react";
 import { workspaceApi } from "../../api";
-import { BodyAtlas, BodyKindSelect, type BodyEdge, type BodyEvidence, type BodyProjection } from "./BodyAtlas";
+import { BodyAtlas, BodyKindSelect, type BodyEdge, type BodyEvidence, type BodyNode, type BodyProjection } from "./BodyAtlas";
 import { BodyTrail, MAX_STEPS, type Visit } from "./BodyTrail";
+import { cloudMatches } from "./bodyLayout";
 import { bodyLink, validSource, type BodyEntry, type BodySource } from "./bodyLink";
 import { Empty, Status } from "./Shared";
 import { useWorkspace } from "./Workspace";
@@ -18,14 +19,21 @@ type Projection = BodyProjection & Progress & {
 type Snapshot = { selection: string; run: string; focus: string; neighbor: string; value: Projection };
 type Props = { space: string; view: "graph" | "cloud"; entry?: BodyEntry; onScope?: (entry: BodyEntry) => void };
 
+function citations(row: BodyNode | BodyEdge) {
+  if (!("kind" in row) || (!row.house_facts && !row.article_passages)) return row.evidence;
+  return [...row.evidence, ...(row.house_facts ?? []).map(f => f.evidence),
+    ...(row.article_passages ?? []).map(p => p.evidence)];
+}
+
 // Older servers ignore extra query parameters. Verify the echoed scope and
 // every citation before displaying any title, graph, link or question action.
 function verified(value: Projection, source: BodySource) {
   const doc = value.source;
   if (!doc || doc.item_id !== source.item_id || doc.version !== source.version ||
       !doc.title?.trim() || value.total !== 1 || value.ready !== 1) return false;
+  const matches = (e: BodyEvidence) => e?.item_id === doc.item_id && e.version === doc.version && e.title === doc.title;
   return [...value.nodes, ...value.edges].every(row => row.documents === 1 && row.evidence.length > 0 &&
-    row.evidence.every(e => e.item_id === doc.item_id && e.version === doc.version && e.title === doc.title));
+    citations(row).every(matches));
 }
 
 const unverified = new Error("未能核对单篇范围，结果已隐藏。请确认工作区服务已更新后重试。");
@@ -76,7 +84,8 @@ function LocalLink({ space, entry }: { space: string; entry: BodyEntry }) {
 }
 
 export function BodyPanel({ space, view, entry, onScope }: Props) {
-  const { revision, open, options, compose, server } = useWorkspace();
+  const { revision, open, options, compose, server, sheet } = useWorkspace();
+  const readerTrigger = useRef<HTMLButtonElement>(null);
   const [source, setSource] = useState(entry?.source);
   const banner = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -175,7 +184,7 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
         setTrail(old => {
           if (old?.run !== run) return undefined;
           const versions = new Map([...value.nodes, ...value.edges].flatMap(row =>
-            row.evidence.map(e => [e.item_id, e.version] as const)));
+            citations(row).filter(Boolean).map(e => [e.item_id, e.version] as const)));
           return old.entries.some(step => {
             const evidence = step.via?.evidence[0];
             return evidence && versions.has(evidence.item_id) && versions.get(evidence.item_id) !== evidence.version;
@@ -258,7 +267,16 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
     setFocus(value);
   }
 
+  useEffect(() => {
+    const trigger = readerTrigger.current;
+    if (sheet || !trigger) return;
+    readerTrigger.current = null;
+    if (trigger.isConnected && document.activeElement === document.body) trigger.focus({ preventScroll: true });
+  }, [sheet]);
+
   function openEvidence({ item_id, version, start, end }: BodyEvidence) {
+    const trigger = document.activeElement;
+    if (trigger instanceof HTMLButtonElement && trigger.closest(".atlas-inspector")) readerTrigger.current = trigger;
     open({ type: "detail", id: item_id, version, start, end });
   }
 
@@ -299,9 +317,11 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
   const browse = { kind, change: focus ? setNeighborKind : setAnchorKind };
   // A category search includes related endpoints for navigation in the graph.
   // The cloud shows only matching entries until a reader follows one of them.
-  const projection = useMemo(() => {
-    if (!data || view === "graph" || focus || !(kind || query)) return data;
-    return { nodes: data.nodes.filter(n => n.matched !== false && (!kind || n.kind === kind)), edges: [] };
+  const { projection, fragments } = useMemo(() => {
+    if (!data || view === "graph" || focus || !(kind || query)) return { projection: data };
+    const matches = data.nodes.filter(n => n.matched !== false && (!kind || n.kind === kind));
+    const { nodes, fragments } = cloudMatches(matches, query, kind);
+    return { projection: { nodes, edges: [] }, fragments };
   }, [data, view, focus, kind, query]);
 
   const error = readError || writeError;
@@ -386,7 +406,7 @@ export function BodyPanel({ space, view, entry, onScope }: Props) {
         <p className="muted map-help">首次打开会分批分析正文。离开后保留进度，重新打开即可继续。</p>
       ) : (
         <>
-          <BodyAtlas data={projection} view={view} focus={focus} onFocus={choose} onFollow={choose} browse={browse}
+          <BodyAtlas data={projection} fragments={fragments} view={view} focus={focus} onFocus={choose} onFollow={choose} browse={browse}
             onLimit={source ? undefined : ({ item_id, version }, center) => changeSource({ item_id, version }, center)}
             filters={{ text, change: value => setNeighborInput({ scope, text: value }), pending, failed: !!readError,
               limited: data.limited, explicit, setExplicit }}

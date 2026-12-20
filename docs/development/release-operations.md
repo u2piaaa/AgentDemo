@@ -61,13 +61,15 @@ The required migration is `0016_body_atlas`. The 2.2.0 through 2.2.5
 clients use extraction versions 1 through 6 respectively. Version 6
 distinguishes a period-specific office from a past one. The account server in
 2.3.0 uses version 6 as well. Release 2.3.1 uses version 7 for [house names,
-counts and sourced relations](../memory-workspace/family-links.md). A single-document
+counts and sourced relations](../memory-workspace/family-links.md). Release 2.3.2
+uses version 8 for [house clues](../memory-workspace/house-clues.md) on both the
+desktop and account server. This version changes no table or model file. A single-document
 link needs its exact current revision and index. Let the ordinary, unpinned map
 finish indexing first. Use the same backend and web build. Clients older than
 2.2.4 cannot interpret single-document links. Close the previous
 process and install the verified client. On first visit to each scope, old
 derived rows stay hidden while the app rebuilds them in batches. Rolling
-back to 2.3.0 or an earlier 2.2.x release also triggers this rebuild without changing the
+back to 2.3.1, 2.3.0 or an earlier 2.2.x release also triggers this rebuild without changing the
 database schema. Never point two versions at the same
 database at once. For earlier clients follow the downgrade notes below.
 

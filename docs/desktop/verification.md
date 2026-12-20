@@ -2,6 +2,10 @@
 
 本次验收在 Windows x64 上完成，使用已安装的 .NET Framework 4.8.1、WebView2 Evergreen 和 Chrome。原有项目与新建资料目录分开检查。参考 [构建与维护](architecture.md)、[过程记录](progress.md)、[工作区功能验收](../memory-workspace/verification.md)。
 
+## 2026-12-20 · Windows 2.3.2
+
+用 Chrome 实际保存两篇笔记，限定到各自标签，逐条打开家徽、族语、驻地及七类同名条目出处。检查 Unicode 高亮、Esc 回到原位置、320 像素宽度和可访问性。另验证同段线索与当前称谓分离，忽略跨空间或旧版本的文章。[练习正文、测试过程与结果](../memory-workspace/house-clues.md#验收记录)
+
 ## 2026-12-20 · Windows 2.3.1
 
 用独立安装版写入虚构的《沙港来信》。短名只计八次，两个长名各一次。分组检查家族往来和地点，核对宣战方向，打开原句并恢复筛选。实测修复了指向中心节点的箭头被选中外圈遮住的问题。两个 Python 版本各通过 3,006 项，前端 472 项，Windows 原生 195 项。另验账号服务器和临时访客。见[逐步复现、打包问题与实测成本](../memory-workspace/family-links.md#验证记录)。
