@@ -6,6 +6,7 @@
 
 | 想做的事 | 从这里开始 |
 | --- | --- |
+| 查看 RAG、拒答和长期记忆的实测结果 | [14 项任务对照](agent/rag-2026.md) · [数据与复测](agent/rag-reproduction.md) |
 | 双击打开客户端或本机网页，核对两边的数据 | [安装与首次使用](desktop/guide.md) |
 | 让 Agent 跨文档补查原文，重试时复核依据 | [关联检索](memory-workspace/graph-context.md) · [实施与验证](memory-workspace/graph-context-verification.md) |
 | 不配置模型，导入[两份示例日志](../examples/README.md)并核对原文 | [按完整编号查原文](desktop/guide.md#逐个核对工单) |

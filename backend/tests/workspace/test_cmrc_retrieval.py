@@ -15,25 +15,13 @@ import pytest
 
 from app.schemas import KnowledgeDocumentCreate
 from app.services import local_encoder, memory_recall
-from app.services.rag import RagService
+from rag_probe import ObservedSearch
 from app.workspace_schemas import MemoryScope
 
 pytestmark = pytest.mark.integration
 DATA = os.getenv("AGENTDEMO_CMRC_FILE")
 # https://github.com/ymcui/cmrc2018/blob/c0eb1b6ba219847457e6af3180da722bbeb656af/data/cmrc2018_dev.json
 SHA256 = "5cfe4414c28a8ecbb51670f78c0dc7d1049f286c2d5769b52f1f94bcc0752cf1"
-
-
-class ObservedSearch(RagService):
-    """Read the ranking from the same invocation, including its SQL tie breaks."""
-
-    async def _search_by_keywords(self, *args, **kwargs):
-        self.lexical = await super()._search_by_keywords(*args, **kwargs)
-        return self.lexical
-
-    async def _search_by_local_vector(self, *args, **kwargs):
-        self.dense = await super()._search_by_local_vector(*args, **kwargs)
-        return self.dense
 
 
 @pytest.mark.skipif(not DATA, reason="opt-in CMRC 2018 retrieval benchmark")
