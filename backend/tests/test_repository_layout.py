@@ -28,6 +28,17 @@ def test_repository_links_and_anchors(docs):
     assert not errors, "\n".join(errors)
 
 
+def test_multilingual_readmes_cross_link_consistently():
+    readmes = ("README.md", "README.en.md", "README.zh-TW.md", "README.ja.md")
+    for name in readmes:
+        content = (ROOT / name).read_text(encoding="utf-8")
+        assert "AgentDemo" in content
+        assert "frontend/public/mark.svg" in content
+        for sibling in readmes:
+            if sibling != name:
+                assert f'href="{sibling}"' in content, f"{name} missing switcher link to {sibling}"
+
+
 def test_launch_commands_require_real_files_even_if_mentioned_in_code(tmp_path, docs):
     (tmp_path / "README.md").write_text(
         "```powershell\n.\\Start-AgentDemo.ps1 -Check\n```\n", encoding="utf-8"

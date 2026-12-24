@@ -1,6 +1,6 @@
 # AgentDemo 文档
 
-[项目首页](../README.md) · [Windows 使用指南](desktop/guide.md) · [从源码启动](development/getting-started.md#local-setup) · [参与贡献](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
+[项目首页](../README.md)（[English](../README.en.md) · [繁體中文](../README.zh-TW.md) · [日本語](../README.ja.md)） · [Windows 使用指南](desktop/guide.md) · [从源码启动](development/getting-started.md#local-setup) · [参与贡献](../CONTRIBUTING.md) · [安全报告](../SECURITY.md)
 
 ## 先跑通一次
 
@@ -28,7 +28,7 @@
 | 检查身份、会话与服务可用性 | [鉴权与 API](reference/authentication.md) |
 | 跟踪一次执行或定时任务 | [运行时与工具边界](reference/agent-architecture-roadmap.md) · [后台任务和调度](reference/task-execution.md) |
 | 验证改动并发布 | [回归清单](development/final-regression-checklist.md) · [发布与回退](development/release-operations.md) · [缓存清理](desktop/cache.md) |
-| 查找迁移后的文档 | [目录调整对照表](development/repository-layout.md) |
+| 查找迁移后的文档 | [目录调整对照表](development/repository-layout.md) · [多语言 README 记录](development/readme-multilingual.md) |
 
 ## 资料、记忆与检索
 

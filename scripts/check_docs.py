@@ -15,6 +15,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RUN_BLOB = "https://github.com/u2piaaa/AgentDemo/blob/run/"
 ENTRY_POINTS = (
     "README.md",
+    "README.en.md",
+    "README.zh-TW.md",
+    "README.ja.md",
     "AGENTS.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
