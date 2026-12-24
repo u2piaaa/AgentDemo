@@ -238,8 +238,28 @@ _FOLLOW_UP = re.compile(
 )
 
 
-def contextualize(query: str, history: list[dict]) -> str:
+def contextualize(query: str, history: list[dict], *, local: bool = True) -> str:
     """Use only a short, uninterrupted chain of user follow-ups as context."""
+    if (local and history and re.fullmatch(
+        r"(?:那(?:么)?|这种情况|这样|这时|如果|还可以|向谁|能否|能不能|怎么|如何|需要|要不要|应该|要去).{0,14}[？?]?",
+        query.strip(),
+    ) and not _FOLLOW_UP.match(query.strip()) and not project_names(query)):
+        prior = next((m["content"] for m in reversed(history[-8:]) if m["role"] == "user"), "")
+        if (0 < len(prior) <= 160 and not sensitive(prior) and not actor(prior)
+                and not project_names(prior) and not re.search(r"[-_]\d{2}|https?://", prior, re.I)
+                and re.search(r"[\u3400-\u9fff]{4}", prior)):
+            return query.strip().rstrip("？?") + " " + re.sub(r"[？?]", " ", prior[-64:]).strip()
+    if local and history and len(query) <= 160 and re.search(
+        r"\b(?:it|its|they|them|that|those|these|their|he|she|his|her|there|this)\b"
+        r"|^(?:and |what about |how about |why\?|how so\?)", query.strip(), re.I | re.ASCII,
+    ):
+        previous = next((m["content"] for m in reversed(history[-8:]) if m["role"] == "user"), "")
+        if (previous and len(previous) <= 200 and previous != query and not sensitive(previous)
+                and re.fullmatch(r"[\x20-\x7e]+", previous)
+                and re.search(r"[a-zA-Z]{3}", previous)
+                and not re.search(r"[-_]\d{2}|https?://", previous, re.I)):
+            return query.strip() + " " + previous
+
     if (
         not history
         or len(query) > 36

@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from app.schemas import KnowledgeDocumentCreate
-from app.services import local_encoder, memory_query, memory_recall
+from app.services import local_encoder, memory_query, memory_recall, retrieval_plan
 from app.workspace_schemas import MemoryScope
 from rag2026.datasets import fingerprint
 from rag2026.pools import pools
@@ -53,8 +53,9 @@ def summary(rows):
 
 async def search(rag, query, task, doc_ids):
     start = perf_counter()
-    rag.fused = []
-    hits = await rag.search(query, limit=4)
+    adaptive = os.getenv("AGENTDEMO_RAG_ADAPTIVE") == "1"
+    limit = retrieval_plan.evidence_limit(query) if adaptive else 4
+    hits = await rag.search(query, limit=limit)
     evidence = await memory_recall.supporting_documents(
         rag.session, rag.user_id, rag.scope, query, hits, []
     )
@@ -62,7 +63,9 @@ async def search(rag, query, task, doc_ids):
     assert await rag.local_query(query) is not None
     result = {"ms": ms, "group": task["group"], "id": task["id"], "gold": task["gold"]}
     for key, stage in zip(STAGES, (rag.lexical, rag.dense, rag.fused, hits, evidence), strict=True):
-        result[key] = [doc_ids[doc.title] for doc in stage[:4]]
+        result[key] = [doc_ids[doc.title] for doc in stage[:limit]]
+    if adaptive:
+        result["limit"] = limit
     return result, evidence
 
 
@@ -127,6 +130,12 @@ async def benchmark(db, owner, name, root):
             for g in sorted({r["group"] for r in rows})
         },
     }
+    if os.getenv("AGENTDEMO_RAG_ADAPTIVE") == "1":
+        positives = [r for r in rows if r["gold"]]
+        details["adaptive"] = {
+            "requested": dict(Counter(r["limit"] for r in rows)),
+            "all_returned": sum(set(r["gold"]) <= set(r["evidence"]) for r in positives),
+        }
     if expanded:
         changed = {r["id"] for r in expanded}
         details["paired"] = summary([r for r in rows if r["id"] in changed])

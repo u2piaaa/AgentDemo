@@ -44,7 +44,11 @@ class Match:
         f = self.fact
         label = LABELS.get(f.category, "记忆")
         subject = self.space_name or f.subject
-        state = "历史" if f.retired_at else "当前"
+        state = (
+            f.recorded_at.date().isoformat()
+            if f.category == "event"
+            else ("历史" if f.retired_at else "当前")
+        )
         title = " · ".join(t for t in (subject, label, state) if t)
         return Citation(
             document_id=str(f.id),
@@ -132,6 +136,74 @@ async def from_person(
     return path
 
 
+# Personal questions need content words, not a shared "my", "did" or "when".
+# These terms only rank evidence already permitted by the workspace scope.
+_PERSONAL = re.compile(r"\b(?:I|my|mine)\b|(?<![帮替])我(?!们)", re.I)
+_AGGREGATE = re.compile(
+    r"\b(?:how many|total|between|first|initially|before|compare|over time)\b|"
+    r"一共|总共|多少次|几次|哪些|最初|最早|历次|分别|先后",
+    re.I,
+)
+_FILLER = set(
+    "about after again also any are before been being between can could current currently day days "
+    "did does during event first for from got had has have how initial initially into last latest "
+    "long many mine most much new now old previous recently recent since than that the their then "
+    "this time was were what when where which who why will with would you your".split()
+)
+
+
+def _topic_words(text: str) -> set[str]:
+    # Only compare whole English words. Also compare common plural and tense forms.
+    words = set(re.findall(r"[a-z][a-z0-9]{2,}", text.casefold())) - _FILLER
+    for word in list(words):
+        for suffix in ("ing", "ed", "s"):
+            if word.endswith(suffix) and len(word) >= len(suffix) + 4:
+                words.add(word[: -len(suffix)])
+                break
+    return words
+
+
+def _event_terms(query: str) -> set[str]:
+    if not _PERSONAL.search(query) or re.search(
+        r"previous conversation|you recommended|you mentioned|你(?:曾经|上次|之前)?(?:说|推荐)",
+        query,
+        re.I,
+    ):
+        return set()
+    words = _topic_words(query[:1024])
+    # A shared action alone ("visited") cannot support a different object
+    # ("Madrid" vs "Lisbon"). Keep the verb if there is no other anchor.
+    action = re.search(
+        r"\b(?:did|do|have|had) I (?:recently |just |already )?([a-z]{3,})\b", query, re.I
+    )
+    if action:
+        words = words - _topic_words(action[1]) or words
+    words.update(
+        t
+        for t in RagService._keyword_terms(query)
+        if t not in NOISE
+        and t not in {"去了", "去过", "参加", "加了", "上次", "完成", "成了", "买了", "之前"}
+        and re.fullmatch(r"[\u3400-\u9fff]{2,3}", t)
+        and "我" not in t
+    )
+    return words
+
+
+def _overlap(terms: set[str], text: str) -> int:
+    return len(terms & _topic_words(text)) + sum(
+        term in text for term in terms if "\u3400" <= term[0] <= "\u9fff"
+    )
+
+
+def _distinct_first(matches: list[Match]) -> list[Match]:
+    seen = set()
+    first, rest = [], []
+    for hit in matches:
+        (rest if hit.conversation_id in seen else first).append(hit)
+        seen.add(hit.conversation_id)
+    return first + rest
+
+
 async def recall(
     db: AsyncSession,
     owner: UUID,
@@ -159,6 +231,21 @@ async def recall(
     topic = preference_topic(query)
     terms = [t for t in RagService._keyword_terms(query) if t not in NOISE]
     codes = identifiers(query)
+    event_terms = _event_terms(query) if not (projects or quote or codes) else set()
+    # A generic date question about a personal activity should not recall
+    # every project schedule. Explicit field names still constrain retrieval.
+    date_keys = {"launch", "delivery", "deadline", "meeting"}
+    if event_terms and keys == date_keys:
+        keys = intents(re.sub(r"\bwhen\b|哪天|几月|什么时候|日期|时间|几号", "", query, flags=re.I))
+    if event_terms and keys == {"owner"} and re.search(r"\bi (?:now )?lead\b", query, re.I):
+        keys = set()
+    allow_events = bool(event_terms) and keys <= {
+        "meeting",
+        "habit",
+        "preference",
+        "pet",
+        "occupation",
+    }
     broad = bool(
         re.search(
             r"记住了什么|关于我.{0,3}知道|有哪些记忆|你记得什么|记得哪些|what do you remember",
@@ -168,6 +255,10 @@ async def recall(
     )
     field = func.lower(Fact.content)
     lexical = [field.contains(t, autoescape=True) for t in terms]
+    if allow_events:
+        lexical.extend(
+            field.contains(t, autoescape=True) for t in sorted(event_terms - set(terms))[:8]
+        )
     focus = (Fact.subject != "") & (func.strpos(normalized, func.lower(Fact.subject)) > 0)
     space_named = func.strpos(normalized, func.lower(MemorySpace.name)) > 0
     filters = [*lexical, focus, space_named]
@@ -193,6 +284,8 @@ async def recall(
     stmt = memory_facts.visible(stmt, owner, scope)
     if codes:
         stmt = stmt.where(identifier_match(codes, Fact.content))
+    if not (allow_events or broad):
+        stmt = stmt.where(Fact.category != "event")
     if history == "current":
         stmt = stmt.where(Fact.retired_at.is_(None))
     elif history == "previous":
@@ -222,6 +315,14 @@ async def recall(
         if projects and not projects.intersection(subjects):
             if subjects or not any(p in text for p in projects):
                 continue
+        if f.category == "event" and not broad:
+            # A general semantic neighbour or project match alone is never
+            # sufficient reason to inject a personal event into an answer.
+            overlap = _overlap(event_terms, f.content) if allow_events else 0
+            if not overlap:
+                continue
+            hits.append(Match(f, cid, space_name, min(overlap, 5) * 0.65 + dense, dense))
+            continue
         relevant = f.category in keys
         matched = {term for term in terms if term in f.content.casefold()}
         topical = topic and topic == preference_topic(f.content)
@@ -278,10 +379,57 @@ async def recall(
             grouped.setdefault((hit.fact.space_id, hit.fact.slot), hit)
         hits = list(grouped.values())
     hits.sort(key=lambda h: (h.score, h.fact.recorded_at), reverse=True)
+    if allow_events and any(h.fact.category == "event" for h in hits):
+        if _AGGREGATE.search(query):
+            hits = _distinct_first(hits)
+        if all(h.fact.category == "event" for h in hits):
+            if history == "first":
+                hits.sort(key=lambda h: h.fact.recorded_at)
+            elif re.search(r"\b(?:most recent|latest|last time)\b|最近一次|上一次", query, re.I):
+                hits.sort(key=lambda h: h.fact.recorded_at, reverse=True)
     hits = hits[:limit]
     if history == "timeline":
         hits.sort(key=lambda h: h.fact.recorded_at)
     return [hit.citation() for hit in hits]
+
+
+def _rank_exchanges(query: str, documents: list[Citation]) -> list[Citation]:
+    """Prefer saved user evidence on personal questions, not model speculation.
+
+    Only reorder dialogue slots already selected by scoped RAG. A conversation
+    reference helps diversify answers, never authorizes another history lookup.
+    """
+    if not _PERSONAL.search(query) or identifiers(query):
+        return documents
+    terms = _event_terms(query)
+    exchanges = []
+    for index, doc in enumerate(documents):
+        if doc.source_type != "dialogue" or not (doc.source_uri or "").startswith("conversation:"):
+            continue
+        # Only the start of a saved exchange has a labelled user side. The
+        # answer may itself contain quoted questions or first-person text.
+        prompt = ""
+        if doc.chunk_index == 0 and doc.content.startswith("问题\n"):
+            prompt = doc.content[3:].partition("\n\n回答\n")[0]
+        score = _overlap(terms, prompt) if prompt else 0
+        exchanges.append((index, score, doc.source_uri.partition("#")[0]))
+    if len(exchanges) < 2 or not any(score for _, score, _ in exchanges):
+        return documents
+    ordered = sorted(exchanges, key=lambda item: -item[1])
+    if _AGGREGATE.search(query):
+        seen = set()
+        diverse = []
+        for index, score, source in ordered:
+            if score and source not in seen:
+                seen.add(source)
+                diverse.append(index)
+        order = diverse + [idx for idx, _, _ in ordered if idx not in diverse]
+    else:
+        order = [idx for idx, _, _ in ordered]
+    result = list(documents)
+    for (target, _, _), origin in zip(exchanges, order, strict=True):
+        result[target] = documents[origin]
+    return result
 
 
 async def supporting_documents(
@@ -296,6 +444,8 @@ async def supporting_documents(
     if not documents:
         return []
     names, person, keys = project_names(query), actor(query), intents(query)
+    if not (names or person) and any(doc.source_type == "dialogue" for doc in documents):
+        documents = _rank_exchanges(query, documents)
     relation = recognize(query) if "owner" in keys else None
     dependency = (
         relation.start.removeprefix("group:") if relation and relation.first == ("依赖",) else ""
@@ -333,8 +483,10 @@ async def supporting_documents(
         if evidence.get("attachment"):
             return True
         text = doc.title + "\n" + doc.content
-        if dependency and normalize(dependency) in normalize(doc.content) and re.search(
-            r"依赖|\bdepends on\b", doc.content, re.I
+        if (
+            dependency
+            and normalize(dependency) in normalize(doc.content)
+            and re.search(r"依赖|\bdepends on\b", doc.content, re.I)
         ):
             # The original service and its dependency can be relevant even
             # before an owner has been identified, including with graph off.

@@ -13,7 +13,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeDocument
 from app.models.workspace import SpaceLink
 from app.schemas import KnowledgeDocumentCreate
 from app.workspace_schemas import MemoryScope
-from app.services import local_encoder, memory_query, multilingual
+from app.services import local_encoder, local_precision, memory_query, multilingual, retrieval_plan
 from app.services.identifier_matching import (
     IDENTIFIER,
     MAX_KEYWORD_TERMS,
@@ -377,12 +377,17 @@ class RagService:
         candidates = min(MAX_CANDIDATES, max(24, limit * 6))
         # One AsyncSession cannot execute concurrent SQL operations. No query
         # or citation is forwarded for remote reranking in offline mode.
+        general = self.scope and self.scope.mode in {"spaces", "universal"}
+        if general and self.offline:
+            query = retrieval_plan.focus(query)
         keyword = await self._search_by_keywords(query, conversation_id, candidates)
         local = await self._search_by_local_vector(query, conversation_id, candidates)
         vector = await self._search_by_vector(query, conversation_id, candidates)
         codes = identifiers(query) if self.scope else ()
-        fused = self._fuse(vector, keyword, candidates, local)
+        fused = self._fuse(vector, keyword, candidates, local, query=query if general and not codes else "")
         ranked = await self._rerank(query, fused, limit) if fused else []
+        if self.offline and general and not codes and limit >= 3 and retrieval_plan.relational(query):
+            ranked = await self._follow_links(query, conversation_id, ranked, limit)
         if self.offline and len(codes) > 1 and limit > 1:
             ranked = self._cover_identifiers(ranked, [*fused, *keyword, *local], codes, limit)
         if self.scope and self.scope.mode == "items":
@@ -820,7 +825,7 @@ class RagService:
 
         for code in identifiers(query):
             add(code)
-        for token in QUERY_TOKEN_RE.findall(query.casefold()):
+        for token in QUERY_TOKEN_RE.findall(retrieval_plan.keyword_order(query).casefold()):
             if CJK_TOKEN_RE.fullmatch(token):
                 for size in (3, 2):
                     if len(token) < size:
@@ -1017,8 +1022,13 @@ class RagService:
 
     def _fuse(
         self, vector: list[Citation], keyword: list[Citation], limit: int,
-        local: list[Citation] | None = None,
+        local: list[Citation] | None = None, *, query: str = "",
     ) -> list[Citation]:
+        script = multilingual.script(query)
+        # A high K lets a weak, one-channel semantic tail displace an exact
+        # name. For Latin text the local Chinese encoder is only supporting evidence.
+        k = {"latin": 4, "han": 12}.get(script, RRF_K)
+        semantic = {"latin": 0.55, "han": 1.45}.get(script, 1.25)
         channels = [("vector", vector), ("keyword", keyword), ("local", local or [])]
         if sum(bool(results) for _, results in channels) <= 1:
             return (vector or keyword or local or [])[:limit]
@@ -1047,8 +1057,8 @@ class RagService:
                 }
                 # Overlapping Chinese n-grams can all represent one proper noun.
                 # Break near ties in favour of a strong full-sentence match.
-                weight = 1.25 if channel == "local" else 1.0
-                scores[key] = scores.get(key, 0.0) + weight / (RRF_K + rank)
+                weight = semantic if channel == "local" else 1.0
+                scores[key] = scores.get(key, 0.0) + weight / (k + rank)
                 merged[key] = replace(
                     existing, score=scores[key], retrieval_method="hybrid_rrf", evidence=evidence
                 )
@@ -1092,6 +1102,81 @@ class RagService:
             contexts.append(" > ".join(dict.fromkeys(labels))[:700])
         return contexts
 
+    async def _follow_links(
+        self, query: str, conversation_id: UUID | None, ranked: list[Citation], limit: int,
+    ) -> list[Citation]:
+        """One extra local hop using names in the best two authorized passages."""
+        if not ranked:
+            return ranked
+        seeds = ranked[:2]
+        names = retrieval_plan.anchors(query, [hit.content for hit in seeds])
+        if not names:
+            return ranked
+        # Call the lexical channel directly. Do not recurse, forward document
+        # text to an embedding service, or change the original retrieval scope.
+        lookup = " ".join(names)
+        extra = await self._search_by_keywords(lookup, conversation_id, 16)
+        used = {hit.document_id for hit in seeds}
+        terms = set(self._keyword_terms(query))
+        links = []
+        for hit in extra:
+            if hit.document_id in used:
+                continue
+            text = hit.content.casefold()
+            match = next((name for name in names if name.casefold() in text), None)
+            if not match:
+                continue
+            # Require a literal link plus evidence for another part of the
+            # question. Prefer a source about the entity over another mention.
+            other = sum(t in text for t in terms if t not in match.casefold())
+            focus = match.casefold() in (hit.title + " " + text[:80]).casefold()
+            if not other and not focus:
+                continue
+            links.append((other + 2 * focus, hit, match))
+        if not links:
+            return ranked
+        _, link, name = max(links, key=lambda row: row[0])
+        if any(hit.document_id == link.document_id for hit in ranked):
+            return ranked
+        link = replace(link, retrieval_method="local_link", evidence={
+            **(link.evidence or {}), "bridge_source": next(
+                s.document_id for s in seeds if name in s.content
+            ),
+        })
+        return [*ranked[:limit - 1], link]
+
+    async def _local_rank(
+        self, query: str, pool: list[Citation], limit: int,
+    ) -> list[Citation]:
+        script = multilingual.script(query)
+        many = retrieval_plan.broad(query)
+        if script == "latin" or many:
+            pool = retrieval_plan.unique_first(pool, min(limit, 6))
+        if script != "latin":
+            return pool
+        width = min(len(pool), local_precision.MAX_CANDIDATES, max(10, limit * 3))
+        texts = [hit.content for hit in pool[:width]]
+        method = "cross_encoder"
+        values = await local_precision.scores(query, texts)
+        if not values and multilingual.supported(query):
+            method = "multilingual_e5"
+            values = await multilingual.rank(query, texts)
+        if not values or len(values) != width or max(values) == min(values):
+            return pool
+        # Fuse by *position*, not by adding unrelated model score scales.
+        order = sorted(range(width), key=lambda i: -values[i])
+        positions = {i: rank for rank, i in enumerate(order)}
+        strength = 2.5 if method == "cross_encoder" else 1.4
+        order.sort(key=lambda i: -(strength / (4 + positions[i]) + 1 / (4 + i)))
+        revised = [
+            replace(pool[i], evidence={
+                **(pool[i].evidence or {}), "local_reranker": method,
+                "local_rerank_score": values[i],
+            })
+            for i in order
+        ]
+        return retrieval_plan.unique_first(revised, limit if many else min(3, limit)) + pool[width:]
+
     async def _rerank(self, query: str, candidates: list[Citation], limit: int) -> list[Citation]:
         settings = self.model_gateway.settings
         pool = candidates[: settings.rag_rerank_candidates]
@@ -1112,6 +1197,9 @@ class RagService:
                 )
                 for index, score in ranked
             ]
+        elif (self.offline and self.scope and self.scope.mode in {"spaces", "universal"}
+              and not identifiers(query) and len(pool) >= 2):
+            pool = await self._local_rank(query, pool, limit)
         selected = diverse_indices(
             [item.content for item in pool],
             limit,

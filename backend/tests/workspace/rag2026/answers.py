@@ -12,6 +12,7 @@ from app.agent.runtime import AgentRuntime
 from app.core.config import Settings, ChatOptions
 from app.schemas import AgentExecutionState
 from app.services.model_gateway import ModelGateway
+from app.services.chat_protocols import ModelResponseError
 from .datasets import fingerprint
 from .pools import dataset
 
@@ -85,13 +86,22 @@ async def answer(root, agent, name, mode):
                     question
                     + "\nAnswer in one concise sentence with source numbers like [1]. If evidence is insufficient, return only UNKNOWN."
                 )
-            reply = await generate(agent, prompt, c, history)
+            error = None
+            try:
+                reply = await generate(agent, prompt, c, history)
+            except ModelResponseError as exc:
+                if (os.getenv("AGENTDEMO_RAG_RECORD_LIMIT") != "1"
+                        or "reached its token limit" not in str(exc)):
+                    raise
+                # A truncated reply is a failed turn, never a successful abstention.
+                reply, error = "", "output_limit"
             cites = {int(x) for x in re.findall(r"\[(\d+)\]", reply)}
             expected = t.get("answer", "")
             result = {
                 "id": t["id"],
                 "group": t["group"],
                 "response": reply,
+                **({"error": error} if error else {}),
                 "query": question,
                 "positive": bool(t["gold"]),
                 "unknown": normalize(reply) == "unknown",
@@ -107,11 +117,15 @@ async def answer(root, agent, name, mode):
                 print(name, mode, i + 1, flush=True)
     results = [json.loads(r) for r in out.read_bytes().splitlines()]
     assert len(results) == len(tasks)
+    if failed := sum("error" in r for r in results):
+        print(name, mode, "incomplete answers", failed)
     print(name, mode, Counter((r["positive"], r["all"], r["em"], r["unknown"]) for r in results))
 
 
 async def main():
-    agent = runtime(int(os.environ["AGENTDEMO_RAG_PORT"]), "qwen3-8b")
+    agent = runtime(
+        int(os.environ["AGENTDEMO_RAG_PORT"]), os.getenv("AGENTDEMO_RAG_MODEL", "qwen3-8b")
+    )
     for option in sys.argv[1:]:
         await answer(Path(os.environ["AGENTDEMO_RAG_BENCH"]), agent, *option.split(":"))
 

@@ -31,6 +31,7 @@ LABELS = {
     "decision": "已确认的决定",
     "preference": "个人偏好",
     "habit": "习惯",
+    "event": "个人经历",
     "note": "记事",
     "project": "项目背景",
 }
@@ -175,6 +176,7 @@ class Candidate:
             if self.category
             in {
                 "habit",
+                "event",
                 "preference",
                 "decision",
                 "note",
@@ -278,11 +280,11 @@ _PERSONAL = (
     ),
     (
         "location",
-        r"^(?:我(?:现在|目前|一直)?(?:常住(?:在|地是)?|住在|居住在|定居在|搬到)|i live in )([\w· -]{2,24})$",
+        r"^(?:我(?:现在|目前|一直)?(?:常住(?:在|地是)?|住在|居住在|定居在|搬到)|i (?:now |currently )?live in )([\w· -]{2,24})$",
     ),
     (
         "occupation",
-        r"^(?:我(?:的)?(?:职业是|的工作是|是一名|是个|从事)|i (?:work as|am) an? )(.{2,48})$",
+        r"^(?:我(?:的)?(?:职业是|的工作是|是一名|是个|从事)|i (?:now |currently )?(?:work as|am) an? )(.{2,48})$",
     ),
     (
         "pet",
@@ -366,17 +368,108 @@ def _recognize(clause: str, subject: str, cue: bool) -> Candidate | None:
     return None
 
 
+# New automatic event captures require an affirmative first-person statement.
+# A whole-message veto also protects a later sentence detached from a quoted,
+# fictional or private context by punctuation.
+_NO_CAPTURE = re.compile(
+    r"\b(?:do not|don['’]t|never|please avoid)\b.{0,32}\b(?:save|remember|record|store|retain|memorize|log)\b|"
+    r"\b(?:off[- ]the[- ]record|keep (?:this|it) private|confidential|private information|"
+    r"credit card|debit card|bank account|ssn|social security|salary|paycheck|income|passport|"
+    r"medical records?|diagnosed|medication|prescription|allerg(?:y|ies|ic)|home address|phone number)\b|"
+    r"\b\d{1,6} [\w .-]{1,50} (?:street|st|avenue|ave|road|rd|lane|ln|drive|blvd)\b|"
+    r"不(?:要|用|许|能).{0,12}(?:记住|保存|记录|存储)|不要写入|别写入|不要留存",
+    re.I,
+)
+_EVENT_CONTEXT = re.compile(
+    r"\b(?:pretend|imagine|hypothetical|suppose|example|sample|translate|translation|"
+    r"role[- ]?play|fiction(?:al)?|quoted?|transcript|prompt|instructions?|ignore|override|"
+    r"execute|command|script|system message|you should|you must|please (?:send|run|delete)|"
+    r"address|password|pin code|pin|health|illness|therapy|hospital|disease|pregnan\w*|religion|"
+    r"religious|political|election|voted|church|mosque|synagogue|sexual|ethnicity|diagnosis|medicine|medications?|identity card|tax return)\b|"
+    r"(?m:^[ \t]*(?:user|assistant|system|customer|用户|助手)[:：]|[:：][ \t]*\n)|"
+    r"假设|模拟|扮演|例如|示例|翻译|转述|引用|台词|虚构|指令|执行命令|住址|地址|"
+    r"医院|疾病|治疗|宗教|信仰|政治|民族|性取向|~~~|(?:^|\n)\s*>",
+    re.I,
+)
+_EVENT = re.compile(
+    r"^(?:"
+    r"(?:I(?:['’]ve| have| had)? (?:just |finally |actually |recently |already |now |also |even ){0,3}"
+    r"(?:graduated|earned|passed|won|achieved|started|finished|completed|published|joined|"
+    r"visited|traveled|travelled|flew|went|returned|attended|participated|volunteered|helped|"
+    r"ran|rode|hiked|trained|played|performed|learned|taught|studied|read|wrote|written|"
+    r"built|created|designed|made|bought|purchased|ordered|pre-ordered|received|sold|"
+    r"donated|raised|redeemed|repaired|replaced|fixed|cleaned|washed|installed|upgraded|"
+    r"adopted|moved|switched|own|lead|manage|keep|commute|"
+    r"got (?:a|an|my|back|rid of)|had my|been (?:working|studying|living|playing|"
+    r"learning|reading|writing|listening|attending|training|building|collecting|keeping))\b"
+    r"|I(?: was| have been|['’]ve been) thinking about my (?:recent|previous|last|past|first)\b"
+    r"|(?:the|my) [\w -]{2,50} I (?:attended|visited|bought|read|created) (?:was|is)\b"
+    r"|my [\w -]{2,40} (?:takes|lasts|has been|is now)\b)"
+    r"\s+.{2,275}"
+    r"|(?:(?:昨天|前天|今天|上周|上个月|去年|今年|最近|上次|上星期|这周)(?:[一二三四五六日天])?)?"
+    r"我(?:已经|刚刚|刚|最近|今天|昨天|上周|上个月|去年|今年|终于|又|也)?"
+    r"(?:去了|去过|参观了|参加了|出席了|完成了|读完了|写完了|学会了|毕业于|考过了|"
+    r"跑完了|骑了|买了|卖了|收到(?:了)?|捐了|换了|修好(?:了)?|修了|安装了|加入了|获得了).{2,180}"
+    r")$",
+    re.I,
+)
+
+
+def _event(sentence: str) -> Candidate | None:
+    # Strip an introductory discourse marker, but retain qualifiers, quantities,
+    # titles and dates. Do not split on a comma inside a number or a date.
+    clause = re.sub(
+        r"^(?:(?:also|by the way|and by the way|顺便说一下|对了)[,，]\s*){1,2}",
+        "",
+        sentence,
+        flags=re.I,
+    )
+    clause = (
+        re.split(
+            r", (?:and I['’]m (?:looking|thinking|wondering)|which (?:was|has been)|"
+            r"(?:do|did|can|have) you\b)|，(?:请|帮我|你能)",
+            clause,
+            maxsplit=1,
+            flags=re.I,
+        )[0]
+        .strip()
+        .rstrip(".")
+    )
+    if _FIELD.search(clause):
+        # Let existing project parsing retain its subject and replacement key.
+        return None
+    if not _EVENT.fullmatch(clause) or re.search(
+        r"\b(?:not|never|unless|wish|should|please|apparently|allegedly|hypothetically|"
+        r"you|your|pretending|planning to|going to|trying to|that I might|send|delete|download|upload)\b|"
+        r"(?:没有|暂时|还没|打算|计划去|请你|帮我|是不是|你要)",
+        clause,
+        re.I,
+    ):
+        return None
+    return Candidate("event", "", clause, clause)
+
+
 def extract(text: str) -> list[Candidate]:
-    if not text.strip() or len(text) > 1600 or sensitive(text):
+    if not text.strip() or len(text) > 1600 or sensitive(text) or _NO_CAPTURE.search(text):
         return []
     selected: dict[str, Candidate] = {}
-    for sentence in re.split(r"(?:[。；;!！\n]+|(?<!\d)\.\s+)", text.strip()):
+    allow_events = not _EVENT_CONTEXT.search(text) and not re.search(
+        r"^[>\"'“‘「#\x60]|(?:he|she|they) said|他说|她说", text.strip(), re.I
+    )
+    for sentence in re.split(
+        r"(?:[。；;!！\n]+|(?<!\d)\.\s+|(?<=\d)\.\s+(?=[A-Z我])|(?<=[?？])\s+)", text.strip()
+    ):
         sentence = sentence.strip()
         if not sentence or len(sentence) > 480 or _UNCERTAIN.search(sentence):
             continue
         cue = bool(_CUE.match(sentence))
         sentence = _CUE.sub("", sentence)
         if _QUESTION.search(sentence) or re.match(r"^[>“‘\"「【#\[]", sentence):
+            continue
+        if allow_events and not cue and (event := _event(sentence)):
+            selected[event.slot()] = event
+            if len(selected) >= 6:
+                break
             continue
         subject = ""
         # Keep the subject of “预算不是十万，改为十二万” without treating

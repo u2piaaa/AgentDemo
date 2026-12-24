@@ -36,6 +36,7 @@ from app.schemas import (
 )
 from app.services import graph_context, memory_facts, memory_query, memory_recall
 from app.services.memory import MemoryService
+from app.services.retrieval_plan import evidence_limit
 from app.services.memory_extract import Candidate, extract
 from app.services.library import remember_exchange
 from app.services.model_gateway import ModelGateway, ModelResponseError
@@ -364,12 +365,17 @@ class AgentRuntime(AgentResponsePolicy):
             not self.task_id and scope.mode != "items"
             and self.turn.snapshot.get("auto_memory") and memory_facts.permitted(scope)
         )
-        query = memory_query.contextualize(message, history or []) if automatic else message
+        query = (
+            memory_query.contextualize(message, history or [], local=not self.turn.options.semantic)
+            if automatic else message
+        )
         checkpoint = await RetrievalCheckpoint.start(self.task_id, self.rag, conversation_id, query)
         sources = await checkpoint.restore() if checkpoint else None
         if sources is None:
             if scope.mode == "items":
                 sources = await self.rag.search(query, conversation_id, limit=8)
+            elif scope.mode in {"spaces", "universal"} and evidence_limit(query) > 4:
+                sources = await self.rag.search(query, conversation_id, limit=evidence_limit(query))
             else:
                 sources = await self.rag.search(query, conversation_id)
         facts = []
