@@ -51,4 +51,7 @@
   - `uv run --locked --extra dev ruff check app tests scripts`：`All checks passed!`
   - `uv run --locked --extra dev pytest -q tests/test_repository_layout.py tests/test_read_file_plugin.py`：`15 passed`（含新增的 `test_multilingual_readmes_cross_link_consistently` 互链回归与 `read_file` 插件读取 `README.md` 用例；缓存目录使用统一清理目录下的进程级路径，未污染仓库）。
 - **结构与格式核对**：校验四份 README 均为 LF 换行，HTML `<div align="center">` 与 `<details>` 标签成对闭合，各含 1 组 Mermaid 架构图且无外部脚本依赖。
-- **CI 验收**：推送至 `test` 并跟踪对应提交的 [Quality](../../.github/workflows/quality.yml) 全量作业（`backend` 3.11/3.12/3.14、`server`、`frontend`、`windows`），通过后再合入 `run` 并单独核实 `run` 分支的同名提交检查结果。
+- **CI 首次运行与故障修复**：
+  - `test` 首次提交 `93bdc6d`（[Quality #51553921287](https://github.com/u2piaaa/AgentDemo/actions/runs/51553921287)）：`backend`（3.11 / 3.12 / 3.14）、`server` 与 `windows` 全部通过；`frontend` 在 `Audit frontend dependencies` 步骤因新披露的 `parse5` 高危公告（[GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)，仅影响 `jsdom` 测试开发依赖）失败。
+  - 复现与修复：本地 `npm audit --audit-level=high` 复现一致，通过 `npm audit fix --package-lock-only` 将 `frontend/package-lock.json` 中的开发依赖 `parse5` 由 `8.0.1` 升级至 `8.1.1`（`entities` 由 `8.1.0` 升级至 `9.0.0`），不涉及运行时构建产物。使用 Node `v24.14.0` 本地重跑 `npm ci`、`npm test`（41 个文件 553 项全部通过）、`npm run build`（个人工作区与访客页两次构建均通过）与 `npm audit --audit-level=high`（`found 0 vulnerabilities`）。
+  - 修复后重新推送 `test` 并复核全量 [Quality](../../.github/workflows/quality.yml) 作业，通过后再合入 `run` 并单独核实 `run` 分支对应提交的检查结果。
